@@ -1,6 +1,7 @@
-<Application x:Class="PulsePC.App"
+﻿<Application x:Class="PulsePC.App"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime">
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
@@ -30,6 +31,9 @@
             <SolidColorBrush x:Key="WarnTint" Color="#F1E3C8"/>
             <SolidColorBrush x:Key="Bad" Color="#9E1B32"/>
             <SolidColorBrush x:Key="BadTint" Color="#F1D9DC"/>
+            <!-- «В порядке» (страницы: пилюли, чипы, шкалы). -->
+            <SolidColorBrush x:Key="Good" Color="#2E7D4F"/>
+            <SolidColorBrush x:Key="GoodTint" Color="#DCEBDF"/>
             <SolidColorBrush x:Key="OnRed" Color="#FBF8F2"/>
             <!-- Рамка окна (в тёмной теме — темнее, см. Theme.cs) -->
             <SolidColorBrush x:Key="WindowEdge" Color="#BDB5A6"/>
@@ -42,6 +46,30 @@
             <FontFamily x:Key="Icons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
 
             <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+
+            <!-- ============ Материал окна ============
+                 У «Чертежа» — как было: плоский лист, тонкие скругления. Стили оформления (Theme.ApplyMaterials) подставляют свои:
+                 скругления кнопок и карточек, лаковый кант и тень ячеек «Обзора», полосы заголовка, подвала и правой колонки. -->
+            <CornerRadius x:Key="BtnCorner">2</CornerRadius>
+            <sys:Double x:Key="BtnRadius">2</sys:Double>
+            <CornerRadius x:Key="PriCorner">2</CornerRadius>
+            <CornerRadius x:Key="ItemCorner">3</CornerRadius>
+            <sys:Double x:Key="ToggleRadius">0</sys:Double>
+            <sys:Double x:Key="ThumbRadius">0</sys:Double>
+            <CornerRadius x:Key="CardCorner">0</CornerRadius>
+            <Thickness x:Key="CardMargin">0</Thickness>
+            <sys:Double x:Key="StripSepOpacity">1</sys:Double>
+            <SolidColorBrush x:Key="CardFace" Color="Transparent"/>
+            <SolidColorBrush x:Key="CardEdge" Color="Transparent"/>
+            <SolidColorBrush x:Key="CardBracket" Color="Transparent"/>
+            <SolidColorBrush x:Key="BtnSheen" Color="Transparent"/>
+            <SolidColorBrush x:Key="PrimaryPixel" Color="Transparent"/>
+            <SolidColorBrush x:Key="ItemBar" Color="Transparent"/>
+            <SolidColorBrush x:Key="TitleBand" Color="Transparent"/>
+            <SolidColorBrush x:Key="FootBand" Color="Transparent"/>
+            <SolidColorBrush x:Key="RailBand" Color="Transparent"/>
+            <SolidColorBrush x:Key="SceneBand" Color="Transparent"/>
+            <SolidColorBrush x:Key="HeaderBand" Color="Transparent"/>
 
             <!-- Пунктир «линия построения»: фокус с клавиатуры -->
             <Style x:Key="FocusDash">
@@ -73,11 +101,12 @@
                 <Setter Property="TextWrapping" Value="NoWrap"/>
             </Style>
             <!-- Метка группы: капс с разрядкой первого уровня -->
+            <!-- Подпись раздела: обычными буквами (LabelCase), размер и цвет вместо заглавных с разрядкой. -->
             <Style x:Key="Label" TargetType="TextBlock">
                 <Setter Property="FontFamily" Value="{StaticResource Din}"/>
-                <Setter Property="FontWeight" Value="SemiBold"/>
-                <Setter Property="FontSize" Value="11"/>
-                <Setter Property="LineHeight" Value="14"/>
+                <Setter Property="FontWeight" Value="Medium"/>
+                <Setter Property="FontSize" Value="12.5"/>
+                <Setter Property="LineHeight" Value="16"/>
                 <Setter Property="Foreground" Value="{DynamicResource Ink3}"/>
                 <Setter Property="TextWrapping" Value="NoWrap"/>
             </Style>
@@ -268,9 +297,10 @@
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
                             <Grid x:Name="root">
-                                <Border x:Name="face" Background="{TemplateBinding Background}" CornerRadius="2"/>
-                                <Rectangle x:Name="frame" Stroke="{TemplateBinding BorderBrush}" StrokeThickness="1" RadiusX="2" RadiusY="2"/>
-                                <Border x:Name="hover" Background="{DynamicResource Track}" CornerRadius="2" Opacity="0" Margin="1"/>
+                                <Border x:Name="face" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource BtnCorner}"/>
+                                <Border x:Name="sheen" Background="{DynamicResource BtnSheen}" CornerRadius="{DynamicResource BtnCorner}" IsHitTestVisible="False"/>
+                                <Rectangle x:Name="frame" Stroke="{TemplateBinding BorderBrush}" StrokeThickness="1" RadiusX="{DynamicResource BtnRadius}" RadiusY="{DynamicResource BtnRadius}"/>
+                                <Border x:Name="hover" Background="{DynamicResource Track}" CornerRadius="{DynamicResource BtnCorner}" Opacity="0" Margin="1"/>
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
                             </Grid>
                             <ControlTemplate.Triggers>
@@ -308,7 +338,15 @@
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
                             <Grid x:Name="root">
-                                <Border x:Name="face" Background="{TemplateBinding Background}" CornerRadius="2"/>
+                                <!-- «Аркада»: пиксельная рамка со срезанными углами вокруг главной кнопки -->
+                                <Grid Margin="-3" IsHitTestVisible="False">
+                                    <Rectangle Height="3" VerticalAlignment="Top" Margin="3,0" Fill="{DynamicResource PrimaryPixel}"/>
+                                    <Rectangle Height="3" VerticalAlignment="Bottom" Margin="3,0" Fill="{DynamicResource PrimaryPixel}"/>
+                                    <Rectangle Width="3" HorizontalAlignment="Left" Margin="0,3" Fill="{DynamicResource PrimaryPixel}"/>
+                                    <Rectangle Width="3" HorizontalAlignment="Right" Margin="0,3" Fill="{DynamicResource PrimaryPixel}"/>
+                                </Grid>
+                                <Border x:Name="face" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource PriCorner}"/>
+                                <Border Background="{DynamicResource BtnSheen}" CornerRadius="{DynamicResource PriCorner}" IsHitTestVisible="False"/>
                                 <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
                             </Grid>
                             <ControlTemplate.Triggers>
@@ -375,10 +413,20 @@
                     <Setter.Value>
                         <ControlTemplate TargetType="Button">
                             <Grid x:Name="root" Background="Transparent">
-                                <Border x:Name="hover" Background="{DynamicResource Track}" Opacity="0"/>
-                                <Rectangle Width="1" Fill="{DynamicResource Line}" HorizontalAlignment="Right" Margin="0,12"/>
+                                <!-- Карточка стиля (лак, перламутр, камень, стекло); у «Чертежа» — прозрачная -->
+                                <Border x:Name="card" Background="{DynamicResource CardFace}" BorderBrush="{DynamicResource CardEdge}" BorderThickness="1"
+                                        CornerRadius="{DynamicResource CardCorner}" Margin="{DynamicResource CardMargin}" Effect="{DynamicResource CardShadow}"/>
+                                <Border x:Name="hover" Background="{DynamicResource Track}" Opacity="0" CornerRadius="{DynamicResource CardCorner}" Margin="{DynamicResource CardMargin}"/>
+                                <Rectangle Width="1" Fill="{DynamicResource Line}" HorizontalAlignment="Right" Margin="0,12" Opacity="{DynamicResource StripSepOpacity}"/>
+                                <!-- «Орбита»: угловые скобки -->
+                                <Grid Margin="{DynamicResource CardMargin}" IsHitTestVisible="False">
+                                    <Path Data="M0,8 L0,0 L8,0" Stroke="{DynamicResource CardBracket}" StrokeThickness="1" HorizontalAlignment="Left" VerticalAlignment="Top" SnapsToDevicePixels="True"/>
+                                    <Path Data="M0,0 L8,0 L8,8" Stroke="{DynamicResource CardBracket}" StrokeThickness="1" HorizontalAlignment="Right" VerticalAlignment="Top" SnapsToDevicePixels="True"/>
+                                    <Path Data="M0,0 L0,8 L8,8" Stroke="{DynamicResource CardBracket}" StrokeThickness="1" HorizontalAlignment="Left" VerticalAlignment="Bottom" SnapsToDevicePixels="True"/>
+                                    <Path Data="M8,0 L8,8 L0,8" Stroke="{DynamicResource CardBracket}" StrokeThickness="1" HorizontalAlignment="Right" VerticalAlignment="Bottom" SnapsToDevicePixels="True"/>
+                                </Grid>
                                 <ContentPresenter Margin="16,14,18,12"/>
-                                <Rectangle x:Name="mark" Height="2" Fill="{DynamicResource Accent}" VerticalAlignment="Bottom" Opacity="0"/>
+                                <Rectangle x:Name="mark" Height="2" Fill="{DynamicResource Accent}" VerticalAlignment="Bottom" Opacity="0" Margin="{DynamicResource CardMargin}"/>
                             </Grid>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
@@ -524,9 +572,10 @@
                         <ControlTemplate TargetType="ListBoxItem">
                             <Grid>
                                 <Rectangle Style="{StaticResource Hairline}" VerticalAlignment="Bottom" x:Name="sep"/>
-                                <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="3" MinHeight="44">
+                                <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="{DynamicResource ItemCorner}" MinHeight="44">
                                     <ContentPresenter Margin="12,9,12,9" VerticalAlignment="Center"/>
                                 </Border>
+                                <Rectangle x:Name="bar" Width="3" HorizontalAlignment="Left" Margin="1,7" Fill="{DynamicResource ItemBar}" Opacity="0" IsHitTestVisible="False"/>
                             </Grid>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
@@ -535,6 +584,7 @@
                                 <Trigger Property="IsSelected" Value="True">
                                     <Setter TargetName="b" Property="Background" Value="{DynamicResource RedTint}"/>
                                     <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                    <Setter TargetName="bar" Property="Opacity" Value="1"/>
                                     <Setter TargetName="sep" Property="Visibility" Value="Hidden"/>
                                     <Setter Property="Foreground" Value="{DynamicResource RedHover}"/>
                                 </Trigger>
@@ -591,12 +641,12 @@
                     <Setter.Value>
                         <ControlTemplate TargetType="CheckBox">
                             <Grid Width="36" Height="18" Background="Transparent" SnapsToDevicePixels="True">
-                                <Rectangle x:Name="track" Stroke="{DynamicResource Ink2}" StrokeThickness="1"/>
-                                <Rectangle x:Name="on" Fill="{DynamicResource Ink1}" Opacity="0"/>
-                                <Rectangle x:Name="thumbOff" Width="12" Height="12" Stroke="{DynamicResource Ink2}" StrokeThickness="1" HorizontalAlignment="Left" Margin="3,0,0,0">
+                                <Rectangle x:Name="track" Stroke="{DynamicResource Ink2}" StrokeThickness="1" RadiusX="{DynamicResource ToggleRadius}" RadiusY="{DynamicResource ToggleRadius}"/>
+                                <Rectangle x:Name="on" Fill="{DynamicResource Ink1}" Opacity="0" RadiusX="{DynamicResource ToggleRadius}" RadiusY="{DynamicResource ToggleRadius}"/>
+                                <Rectangle x:Name="thumbOff" Width="12" Height="12" Stroke="{DynamicResource Ink2}" StrokeThickness="1" HorizontalAlignment="Left" Margin="3,0,0,0" RadiusX="{DynamicResource ThumbRadius}" RadiusY="{DynamicResource ThumbRadius}">
                                     <Rectangle.RenderTransform><TranslateTransform/></Rectangle.RenderTransform>
                                 </Rectangle>
-                                <Rectangle x:Name="thumbOn" Width="12" Height="12" Fill="{DynamicResource Base}" HorizontalAlignment="Left" Margin="3,0,0,0" Opacity="0">
+                                <Rectangle x:Name="thumbOn" Width="12" Height="12" Fill="{DynamicResource Base}" HorizontalAlignment="Left" Margin="3,0,0,0" Opacity="0" RadiusX="{DynamicResource ThumbRadius}" RadiusY="{DynamicResource ThumbRadius}">
                                     <Rectangle.RenderTransform><TranslateTransform/></Rectangle.RenderTransform>
                                 </Rectangle>
                             </Grid>
@@ -682,6 +732,165 @@
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
+            </Style>
+
+            <!-- ═══════ Набор страниц (утверждённый язык «Подсветки»): карточки, плитки, сегменты, пилюли, крупные числа. ═══════ -->
+            <Style x:Key="PkCard" TargetType="Border">
+                <Setter Property="Background" Value="{DynamicResource Raised}"/>
+                <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="CornerRadius" Value="{DynamicResource CardCorner}"/>
+                <Setter Property="Padding" Value="16"/>
+            </Style>
+            <!-- Карточка «выбрано / рекомендуется». -->
+            <Style x:Key="PkCardOn" TargetType="Border" BasedOn="{StaticResource PkCard}">
+                <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                <Setter Property="BorderThickness" Value="2"/>
+                <Setter Property="Padding" Value="15"/>
+            </Style>
+            <!-- Плитка выбора (радио): рамка, выбранная — акцентом в 2 px. Содержимое — что угодно. -->
+            <Style x:Key="PkTile" TargetType="RadioButton">
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Margin" Value="0,0,8,8"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusDash}"/>
+                <Setter Property="Foreground" Value="{DynamicResource Ink1}"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="RadioButton">
+                            <Border x:Name="b" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                                    CornerRadius="{DynamicResource CardCorner}" Padding="12,11,12,11">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource LineStrong}"/></Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                    <Setter TargetName="b" Property="BorderThickness" Value="2"/>
+                                    <Setter TargetName="b" Property="Padding" Value="11,10,11,10"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.5"/></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- Плитка-флажок (можно отметить несколько): вид как у PkTile. -->
+            <Style x:Key="PkTileCheck" TargetType="CheckBox">
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Margin" Value="0,0,8,8"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusDash}"/>
+                <Setter Property="Foreground" Value="{DynamicResource Ink1}"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="CheckBox">
+                            <Border x:Name="b" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                                    CornerRadius="{DynamicResource CardCorner}" Padding="12,11,12,11">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource LineStrong}"/></Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                    <Setter TargetName="b" Property="BorderThickness" Value="2"/>
+                                    <Setter TargetName="b" Property="Padding" Value="11,10,11,10"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.5"/></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- Сегменты: RadioButton Style=PkSeg внутри Border Style=PkSegBox > StackPanel Horizontal; выбранный — тушью. -->
+            <Style x:Key="PkSegBox" TargetType="Border">
+                <Setter Property="BorderBrush" Value="{DynamicResource LineStrong}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="CornerRadius" Value="{DynamicResource BtnCorner}"/>
+                <Setter Property="HorizontalAlignment" Value="Left"/>
+                <Setter Property="ClipToBounds" Value="True"/>
+            </Style>
+            <Style x:Key="PkSeg" TargetType="RadioButton">
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Foreground" Value="{DynamicResource Ink2}"/>
+                <Setter Property="FontSize" Value="13"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusDash}"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="RadioButton">
+                            <Border x:Name="b" Background="Transparent" Padding="14,7">
+                                <ContentPresenter HorizontalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource Track}"/></Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="b" Property="Background" Value="{DynamicResource Ink1}"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource Base}"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- Пилюля-выбор (фильтры, периоды): выбранная — акцентом. -->
+            <Style x:Key="PkPill" TargetType="RadioButton">
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Margin" Value="0,0,6,6"/>
+                <Setter Property="Foreground" Value="{DynamicResource Ink2}"/>
+                <Setter Property="FontSize" Value="12.5"/>
+                <Setter Property="FocusVisualStyle" Value="{StaticResource FocusDash}"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="RadioButton">
+                            <Border x:Name="b" Background="Transparent" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="13" Padding="11,4">
+                                <ContentPresenter/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource LineStrong}"/></Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- Пояснение под заголовком страницы. -->
+            <Style x:Key="PkSub" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+                <Setter Property="MaxWidth" Value="760"/>
+                <Setter Property="HorizontalAlignment" Value="Left"/>
+                <Setter Property="Margin" Value="0,6,0,0"/>
+            </Style>
+            <!-- Главное число страницы и числа в карточках (шрифт цифр). -->
+            <Style x:Key="PkBig" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{StaticResource Din}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="FontSize" Value="52"/>
+                <Setter Property="LineHeight" Value="54"/>
+                <Setter Property="Foreground" Value="{DynamicResource Ink1}"/>
+            </Style>
+            <Style x:Key="PkNum" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{StaticResource Din}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="FontSize" Value="22"/>
+                <Setter Property="Foreground" Value="{DynamicResource Ink1}"/>
+            </Style>
+            <!-- Единица рядом с числом («ГБ», «мс»). -->
+            <Style x:Key="PkUnit" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{StaticResource Din}"/>
+                <Setter Property="FontSize" Value="14"/>
+                <Setter Property="Margin" Value="4,0,0,0"/>
+                <Setter Property="Foreground" Value="{DynamicResource Ink3}"/>
+            </Style>
+            <!-- Заголовок карточки. -->
+            <Style x:Key="PkCardTitle" TargetType="TextBlock">
+                <Setter Property="FontFamily" Value="{StaticResource TextFont}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+                <Setter Property="FontSize" Value="14"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+                <Setter Property="Foreground" Value="{DynamicResource Ink1}"/>
             </Style>
         </ResourceDictionary>
     </Application.Resources>

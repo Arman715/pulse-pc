@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -12,10 +12,14 @@ public class StutterRow
     public string Count { get; set; } = "";
     public string Advice { get; set; } = "";
     public Brush Ink { get; set; }
+    /// <summary>Цвет вида в общей полосе долей и квадратик у названия.</summary>
+    public Brush Swatch { get; set; }
 }
 
 public class EventRow
 {
+    /// <summary>Вид отметки (minimized, pause, driver, ping, culprit) — для значка, как на графике.</summary>
+    public string Kind { get; set; } = "";
     public string Time { get; set; } = "";
     public string Text { get; set; } = "";
     public Brush Ink { get; set; }
@@ -26,6 +30,16 @@ public class BackgroundRow
     public string Name { get; set; } = "";
     public string Text { get; set; } = "";
     public Brush Ink { get; set; }
+    /// <summary>Пик нагрузки шкалой: большее из «процессор, %» и «диск, МБ/с» на 100.</summary>
+    public double Peak { get; set; }
+    public Brush BarInk { get; set; }
+}
+
+/// <summary>Строка таблицы «от сессии к сессии» в новом виде: плавность ниже 60 — охрой, отступ даты без отметки.</summary>
+public class CompareRowA : CompareRow
+{
+    public Brush SmoothInk { get; set; }
+    public Thickness WhenPad { get; set; }
 }
 
 public class PairRow
@@ -72,6 +86,8 @@ public partial class MainWindow
 
     private void ShowNote(GameSession s)
     {
+        // Открыли другую сессию, не выходя из поля: недописанная заметка сохраняется к своей.
+        if (noteSession != null && !ReferenceEquals(noteSession, s)) SaveNote();
         noteSession = s;
         noteLoading = true;
         SessNoteBox.Text = s.UserNote ?? "";
@@ -141,7 +157,7 @@ public partial class MainWindow
     {
         var f = s.Frames;
         bool show = s.AvgFps > 0 && f?.Median?.Length >= 2;
-        SessFrameBlock.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        SessFrameBlock.Visibility = SessSmoothBlock.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show) return;
         SessFrameChart.SetData(f, Math.Max(1, (s.End - s.Start).TotalSeconds));
         double ratio = f.MedianMs > 0 ? f.P99Ms / f.MedianMs : 1;
@@ -182,7 +198,9 @@ public partial class MainWindow
         double total = Math.Max(1, (s.End - s.Start).TotalSeconds);
         double U(DateTime t) => Math.Clamp((t - s.Start).TotalSeconds / total, 0, 1);
         bool strip = events.Count > 0 && SessFpsChartBlock.Visibility == Visibility.Visible;
-        SessEventStrip.Visibility = SessEventLegend.Visibility = strip ? Visibility.Visible : Visibility.Collapsed;
+        bool dipsLeg = s.AvgFps > 0 && s.Dips is { Count: > 0 } && SessFpsChartBlock.Visibility == Visibility.Visible;
+        SessEventStrip.Visibility = strip ? Visibility.Visible : Visibility.Collapsed;
+        SessEventLegend.Visibility = strip || dipsLeg ? Visibility.Visible : Visibility.Collapsed;
         SessEventStrip.SetItems(events.Select(e => new EventStrip.Item
         {
             Kind = e.Kind, From = U(e.At), To = U(e.At.AddSeconds(e.Seconds)),
@@ -192,10 +210,12 @@ public partial class MainWindow
         LegDrv.Visibility = events.Any(e => e.Kind == "driver") ? Visibility.Visible : Visibility.Collapsed;
         LegPing.Visibility = events.Any(e => e.Kind == "ping") ? Visibility.Visible : Visibility.Collapsed;
         LegBg.Visibility = events.Any(e => e.Kind == "culprit") ? Visibility.Visible : Visibility.Collapsed;
+        LegDip.Visibility = dipsLeg ? Visibility.Visible : Visibility.Collapsed;
 
         SessEventsBlock.Visibility = events.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         SessEventList.ItemsSource = events.Take(40).Select(e => new EventRow
         {
+            Kind = e.Kind,
             Time = e.At.ToString("HH:mm:ss"),
             Text = EventText(e, s),
             Ink = e.Kind == "driver" ? Palette.Bad : e.Kind == "culprit" ? Palette.Ink1 : Palette.Ink2,
@@ -213,8 +233,16 @@ public partial class MainWindow
         SessStutterNote.Text = L.T("Вид определяется по тому, что показывали датчики в момент рывка, — это оценка, а не точный диагноз.");
         bool rough = s.Smoothness < 70;
         var main = kinds.FirstOrDefault(k => k.Kind != "other");
+        // Цвета видов по порядку: главный — акцентом, дальше тушью светлее; «причина не видна» — линией.
+        string[] keys = { "Accent", "Ink2", "Ink3", "Ink4", "Ink4" };
+        var swatch = new Dictionary<StutterGroup, string>();
+        int n = 0;
+        foreach (var k in kinds) swatch[k] = k.Kind == "other" ? "LineStrong" : keys[Math.Min(n++, keys.Length - 1)];
+        SessStutterStack.Set(kinds.Select(k => ((double)k.Count, swatch[k])));
+        SessStutterHead.Note = L.F("{0} за игру", s.Stutters ?? total);
         SessStutters.ItemsSource = kinds.Select(k => new StutterRow
         {
+            Swatch = (Brush)FindResource(swatch[k]),
             Title = Cap(SessionAnalysis.StutterTitle(k.Kind)),
             Count = L.F("рывков: {0} ({1:0} %)", k.Count, 100.0 * k.Count / total),
             Advice = SessionAnalysis.StutterAdvice(k),
@@ -233,6 +261,8 @@ public partial class MainWindow
             Name = SessionCulprits.Pretty(c.Name),
             Text = L.F("в среднем: {0}; пик: {1}", SessionCulprits.Load(c.Cpu, c.DiskMBs), SessionCulprits.Load(c.PeakCpu, c.PeakDiskMBs)),
             Ink = c.PeakCpu >= 15 || c.PeakDiskMBs >= 30 ? Palette.Warn : Palette.Ink1,
+            Peak = Math.Clamp(Math.Max(c.PeakCpu, c.PeakDiskMBs) / 100, 0, 1),
+            BarInk = c.PeakCpu >= 15 || c.PeakDiskMBs >= 30 ? Palette.Warn : Palette.Ink3,
         }).ToList();
     }
 
@@ -242,10 +272,12 @@ public partial class MainWindow
         if (same.Count < 2) { SessCompare.ItemsSource = null; return; }
         var rows = same.Take(8).ToList();
         if (comparePartner != null && !rows.Contains(comparePartner) && same.Contains(comparePartner)) rows.Add(comparePartner);
-        SessCompare.ItemsSource = rows.Select(x => new CompareRow
+        SessCompare.ItemsSource = rows.Select(x => new CompareRowA
         {
             Session = x,
-            When = x.Start.ToString(L.Pick("d MMM, HH:mm", "MMM d, HH:mm"), L.Culture),
+            When = x.Start.ToString(L.Pick("d MMM, HH:mm", "MMM d, HH:mm"), L.Culture) + (ReferenceEquals(x, s) ? L.T(" · эта") : ""),
+            WhenPad = ReferenceEquals(x, comparePartner) ? new Thickness(0) : new Thickness(14, 0, 0, 0),
+            SmoothInk = x.Smoothness < 60 ? Palette.Warn : ReferenceEquals(x, s) || ReferenceEquals(x, comparePartner) ? Palette.Ink1 : Palette.Ink2,
             Length = Fmt.Duration(x.Duration),
             Fps = x.AvgFps > 0 ? x.AvgFps.Value.ToString("0") : "—",
             Low = x.Low1Fps > 0 ? x.Low1Fps.Value.ToString("0") : "—",
@@ -288,7 +320,7 @@ public partial class MainWindow
         bool show = o != null && !ReferenceEquals(o, s) && o.Game == s.Game;
         SessPairBlock.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show) return;
-        SessPairLabel.Source = L.F("СРАВНЕНИЕ С СЕССИЕЙ {0}", SessionCompare.When(o)).ToUpper(L.Culture);
+        SessPairLabel.Title = L.F("СРАВНЕНИЕ С СЕССИЕЙ {0}", SessionCompare.When(o)).ToUpper(L.Culture);
         SessPairThis.Text = L.T("эта");
         SessPairOther.Text = SessionCompare.When(o);
         SessPair.ItemsSource = SessionCompare.Lines(s, o).Skip(1).Select(l => new PairRow
@@ -315,6 +347,7 @@ public partial class MainWindow
         bool inPair = r.Best != null && ReferenceEquals(r.Best, comparePartner) && SessPairBlock.Visibility == Visibility.Visible;
         SessBestDiff.ItemsSource = inPair ? new List<string> { L.T("Чем она отличалась — в сравнении выше.") } : r.Differences;
         BtnBestCompare.Tag = r.Best;
+        SessBestRing.Set(r.Best?.Smoothness ?? s.Smoothness, ReferenceEquals(r.Best, s) ? null : s.Smoothness);
         BtnBestCompare.Visibility = r.Best != null && !ReferenceEquals(r.Best, s) && !ReferenceEquals(r.Best, comparePartner) ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -324,5 +357,168 @@ public partial class MainWindow
         SessAppLoad.Visibility = s.AppCpuPct != null ? Visibility.Visible : Visibility.Collapsed;
         if (s.AppCpuPct is double p)
             SessAppLoad.Text = L.F("Сама программа во время записи занимала в среднем {0} процессора (вместе с записью кадров).", SessionCulprits.Pct(p));
+    }
+}
+
+/// <summary>
+/// Новый вид «Сессий» (утверждённый макет): дни в списке, пилюля плавности, шкалы плиток, разброс FPS, ось времени графиков,
+/// раскладка колонок по ширине. Данные — те же, что и раньше.
+/// </summary>
+public partial class MainWindow
+{
+    // ================================================================== список по дням
+    private bool sessionGroups;
+
+    private void SessionList_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sessionGroups || SessionList.ItemsSource == null) return;
+        sessionGroups = true;
+        var view = System.Windows.Data.CollectionViewSource.GetDefaultView(SessionList.ItemsSource);
+        view?.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(GameSession.Start), new SessionDayConverter()));
+    }
+
+    // ================================================================== подписи «к прошлой сессии»
+    /// <summary>Подпись числа и вторая строка «±N к прошлой сессии» с точкой: лучше — зелёной, хуже — охрой, без оценки — серой.</summary>
+    private void SetCap(TextBlock tb, string label, double? now, double? before, double min, string format, string unit = "", int higherBetter = 0)
+    {
+        string delta = Delta(now, before, min, format, unit).TrimStart('\n');
+        tb.Inlines.Clear();
+        tb.Inlines.Add(new System.Windows.Documents.Run(label));
+        if (delta.Length == 0) return;
+        double d = (now ?? 0) - (before ?? 0);
+        string key = higherBetter == 0 ? "Ink3" : (d > 0) == (higherBetter > 0) ? "Good" : "Warn";
+        tb.Inlines.Add(new System.Windows.Documents.LineBreak());
+        var dot = new System.Windows.Documents.Run("●  ") { FontSize = 9, BaselineAlignment = BaselineAlignment.Center };
+        dot.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, key);
+        tb.Inlines.Add(dot);
+        var text = new System.Windows.Documents.Run(delta);
+        text.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Ink2");
+        tb.Inlines.Add(text);
+    }
+
+    /// <summary>Пилюля плавности, разброс FPS, шкалы плиток и ось времени — по выбранной сессии.</summary>
+    private void ShowSessionLook(GameSession s)
+    {
+        sessShown = s;
+        HdrSessions.Line2 = L.T("ОТЧЁТ О ЗАПИСИ");
+        SessSmoothPill.Visibility = s.Smoothness is double && s.AvgFps > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (s.Smoothness is double sm)
+        {
+            SessSmoothPill.Text = L.F("плавность {0:0} из 100", sm);
+            SessSmoothPill.Kind = sm < 60 ? PkKind.Warn : sm < 70 ? PkKind.Neutral : PkKind.Good;
+        }
+        SessLadder.Set(s.Low01Fps, s.Low1Fps, s.AvgFps);
+
+        double hot = SessionAnalysis.HotMaxTempC(LaptopCheck.Applies);
+        SessMaxTempBar.Value = s.MaxTemp / 100;
+        SessMaxTempBar.Marker = hot / 100;
+        SessMaxTempBar.Kind = s.MaxTemp >= hot ? PkKind.Warn : PkKind.Neutral;
+        SessAvgGpuBar.Value = s.AvgGpu / 100;
+        SessAvgCpuBar.Value = s.AvgCpu / 100;
+        double ram = total > 0 ? total : 16;
+        SessMinRamBar.Value = s.MinRamGb / ram;
+        SessMinRamBar.Kind = s.MinRamGb < 1.0 ? PkKind.Warn : PkKind.Neutral;
+        bool vramKnown = s.VramTotalGb > 0;
+        SessMaxVramBar.Value = vramKnown ? s.MaxVramGb / s.VramTotalGb : 0;
+        SessMaxVramBar.Kind = vramKnown && s.MaxVramGb / s.VramTotalGb >= 0.9 ? PkKind.Warn : PkKind.Neutral;
+        SessMaxVramCap.Text = vramKnown ? L.F("макс. видеопамять · из {0:0.#} ГБ", s.VramTotalGb) : L.T("макс. видеопамять");
+
+        SessNotesBlock.Visibility = s.Notes is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+        HookSessAxis();
+        UpdateSessAxis();
+        ArrangeSessionReport();
+    }
+
+    // ================================================================== ось времени графиков сессии
+    private GameSession sessShown;
+    private bool sessAxisHooked;
+
+    private void HookSessAxis()
+    {
+        if (sessAxisHooked || SessChart.Zoom == null) return;
+        sessAxisHooked = true;
+        SessChart.Zoom.Changed += _ => UpdateSessAxis();
+    }
+
+    private void UpdateSessAxis()
+    {
+        var s = sessShown;
+        var z = SessChart.Zoom;
+        if (s == null || z == null) return;
+        double sec = Math.Max(1, (s.End - s.Start).TotalSeconds);
+        DateTime At(double u) => s.Start.AddSeconds(sec * u);
+        SessAxFrom.Text = At(z.Start).ToString("HH:mm");
+        SessAxMid.Text = At(z.Start + z.Span / 2).ToString("HH:mm");
+        SessAxTo.Text = At(z.Start + z.Span).ToString("HH:mm");
+    }
+
+    // ================================================================== «как считается плавность»
+    private void BtnSmoothRule_Click(object sender, RoutedEventArgs e)
+    {
+        bool open = SessSmoothRule.Visibility != Visibility.Visible;
+        SessSmoothRule.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        BtnSmoothRuleText.Text = open ? L.T("Скрыть, как считается плавность") : L.T("Как считается плавность");
+    }
+
+    // ================================================================== раскладка по ширине
+    private double sessWidth;
+
+    private void SessionScroll_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (Math.Abs(e.NewSize.Width - sessWidth) < 1) return;
+        sessWidth = e.NewSize.Width;
+        ArrangeSessionReport();
+    }
+
+    /// <summary>Две карточки рядом или друг под другом; если одной нет — вторая на всю ширину.</summary>
+    private static void PlacePair(FrameworkElement a, FrameworkElement b, bool wide)
+    {
+        bool side = wide && a.Visibility == Visibility.Visible && b.Visibility == Visibility.Visible;
+        Grid.SetRow(a, 0); Grid.SetColumn(a, 0); Grid.SetColumnSpan(a, side ? 1 : 2);
+        Grid.SetRow(b, side ? 0 : 1); Grid.SetColumn(b, side ? 1 : 0); Grid.SetColumnSpan(b, side ? 1 : 2);
+        a.Margin = new Thickness(0, 0, side ? 9 : 0, 0);
+        b.Margin = new Thickness(side ? 9 : 0, 0, 0, 0);
+    }
+
+    private void ArrangeSessionReport()
+    {
+        double w = sessWidth > 0 ? sessWidth - 60 : 1000;     // ширина содержимого (без полей отчёта)
+        bool wide = w >= 820;
+        PlacePair(SessBoundBlock, SessClockBlock, wide);
+        PlacePair(SessEventsBlock, SessBgBlock, wide);
+        PlacePair(SessPairBlock, SessBestBlock, wide);
+        SessTiles.Columns = w >= 760 ? 5 : 3;
+        SessServerNums.Columns = w >= 640 ? 5 : 3;
+        SessGhostNums.Columns = w >= 640 ? 5 : 3;
+        // Главное число и тройка: рядом или тройка под числом
+        bool heroWide = w >= 700;
+        Grid.SetRow(SessHeroSide, heroWide ? 0 : 1); Grid.SetColumn(SessHeroSide, heroWide ? 1 : 0); Grid.SetColumnSpan(SessHeroSide, heroWide ? 1 : 2);
+        SessHeroSide.Margin = new Thickness(0, heroWide ? 0 : 16, 0, 0);
+    }
+
+    // ================================================================== история: раскладка и вид
+    private void HistScroll_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        HistTiles.Columns = e.NewSize.Width - 64 >= 760 ? 4 : 2;
+
+    /// <summary>Заголовок, пилюля и шкалы плиток «Истории» по выбранному периоду.</summary>
+    private void ShowHistoryLook(bool any, double maxTemp, double avgCpu, double avgGpu, double maxRam)
+    {
+        HistTitle.Text = histMinutes switch
+        {
+            60 => L.T("Показатели за час"), 360 => L.T("Показатели за 6 часов"), 1440 => L.T("Показатели за сутки"), _ => L.T("Показатели за двое суток"),
+        };
+        if (!any) { HistPill.Visibility = Visibility.Visible; HistPill.Text = L.T("записей нет"); HistPill.Kind = PkKind.Warn; return; }
+        bool hasTemp = !double.IsNaN(maxTemp);
+        HistPill.Visibility = hasTemp ? Visibility.Visible : Visibility.Collapsed;
+        if (hasTemp)
+        {
+            HistPill.Text = L.F("видеокарта до {0:0} °C", maxTemp);
+            HistPill.Kind = maxTemp >= 83 ? PkKind.Warn : PkKind.Good;
+        }
+        HistMaxTempBar.Value = hasTemp ? maxTemp / 100 : 0;
+        HistMaxTempBar.Kind = maxTemp >= 83 ? PkKind.Warn : PkKind.Neutral;
+        HistAvgCpuBar.Value = double.IsNaN(avgCpu) ? 0 : avgCpu / 100;
+        HistAvgGpuBar.Value = double.IsNaN(avgGpu) ? 0 : avgGpu / 100;
+        HistMaxRamBar.Value = double.IsNaN(maxRam) || total <= 0 ? 0 : maxRam / total;
     }
 }

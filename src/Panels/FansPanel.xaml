@@ -4,368 +4,461 @@
              xmlns:local="clr-namespace:PulsePC"
              xmlns:panels="clr-namespace:PulsePC.Panels">
     <UserControl.Resources>
-        <!-- Выбор режима: строка с кружком слева, как в разделе «Питание». -->
-        <Style x:Key="Choice" TargetType="RadioButton">
+        <!-- Выбор режима: плитка с кружком, выбранная — рамкой акцента. -->
+        <Style x:Key="ModeTile" TargetType="RadioButton">
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="FocusVisualStyle" Value="{StaticResource FocusDash}"/>
             <Setter Property="GroupName" Value="FanMode"/>
+            <Setter Property="Foreground" Value="{DynamicResource Ink1}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border Background="Transparent" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
-                            <Grid Margin="0,12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <Grid Width="14" Height="14" VerticalAlignment="Top" Margin="0,3,14,0">
-                                    <Ellipse x:Name="ring" Stroke="{StaticResource Ink2}" StrokeThickness="1.2"/>
-                                    <Ellipse x:Name="dot" Width="6" Height="6" Fill="{StaticResource Accent}" Opacity="0"/>
+                        <Border x:Name="b" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                                CornerRadius="{DynamicResource CardCorner}" Padding="14">
+                            <Grid>
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <Grid Width="16" Height="16" VerticalAlignment="Top" Margin="0,2,12,0">
+                                    <Ellipse x:Name="ring" Stroke="{DynamicResource LineStrong}" StrokeThickness="1"/>
+                                    <Ellipse x:Name="dot" Width="8" Height="8" Fill="{DynamicResource Accent}" Opacity="0"/>
                                 </Grid>
                                 <ContentPresenter Grid.Column="1"/>
                             </Grid>
                         </Border>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource LineStrong}"/></Trigger>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="dot" Property="Opacity" Value="1"/>
-                                <Setter TargetName="ring" Property="Stroke" Value="{StaticResource Ink1}"/>
-                            </Trigger>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="ring" Property="Stroke" Value="{StaticResource Ink1}"/>
+                                <Setter TargetName="ring" Property="Stroke" Value="{DynamicResource Accent}"/>
+                                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                <Setter TargetName="b" Property="BorderThickness" Value="2"/>
+                                <Setter TargetName="b" Property="Padding" Value="13"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Cursor" Value="Arrow"/>
-                                <Setter TargetName="ring" Property="Stroke" Value="{StaticResource Ink4}"/>
+                                <Setter TargetName="ring" Property="Opacity" Value="0.5"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="Tip" TargetType="TextBlock" BasedOn="{StaticResource Body}">
-            <Setter Property="Margin" Value="18,0,0,8"/>
+        <Style x:Key="SmallBtn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="MinHeight" Value="0"/>
+        </Style>
+        <Style x:Key="Kpi" TargetType="local:NumberText" BasedOn="{StaticResource PkNum}">
+            <Setter Property="FontSize" Value="34"/>
+            <Setter Property="UnitSize" Value="15"/>
+        </Style>
+        <!-- Заголовок колонки таблицы: справа, переносится -->
+        <Style x:Key="Th" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="TextAlignment" Value="Right"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="VerticalAlignment" Value="Bottom"/>
+            <Setter Property="Margin" Value="6,0,0,0"/>
+        </Style>
+        <Style x:Key="Td" TargetType="TextBlock" BasedOn="{StaticResource PkNum}">
+            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+        </Style>
+        <Style x:Key="Tip" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Setter Property="Margin" Value="20,0,0,8"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Foreground" Value="{DynamicResource Ink2}"/>
         </Style>
         <local:ChartZoom x:Key="FanZoom" Full="01:00:00"/>
         <!-- Строка таблицы «по играм» -->
         <DataTemplate x:Key="GameRow">
-            <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
                 <Grid Margin="0,8">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="110"/>
-                        <ColumnDefinition Width="110"/>
-                        <ColumnDefinition Width="110"/>
+                        <ColumnDefinition Width="76"/>
+                        <ColumnDefinition Width="76"/>
+                        <ColumnDefinition Width="80"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel>
-                        <TextBlock Text="{Binding Game}" Style="{StaticResource RowTitle}"/>
-                        <TextBlock Text="{Binding Count}" Style="{StaticResource Caption}"/>
+                        <TextBlock Text="{Binding Game}" Style="{StaticResource RowTitle}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Count}" Style="{StaticResource Caption}" FontSize="12"/>
                     </StackPanel>
-                    <TextBlock Grid.Column="1" Text="{Binding Avg}" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0"/>
-                    <TextBlock Grid.Column="2" Text="{Binding Max}" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0"/>
-                    <TextBlock Grid.Column="3" Text="{Binding Temp}" Style="{StaticResource MonoNum}" Foreground="{Binding TempInk}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0"/>
+                    <TextBlock Grid.Column="1" Text="{Binding Avg}" Style="{StaticResource Td}"/>
+                    <TextBlock Grid.Column="2" Text="{Binding Max}" Style="{StaticResource Td}"/>
+                    <TextBlock Grid.Column="3" Text="{Binding Temp}" Style="{StaticResource Td}" Foreground="{Binding TempInk}"/>
                 </Grid>
             </Border>
         </DataTemplate>
     </UserControl.Resources>
 
-    <StackPanel MaxWidth="780" HorizontalAlignment="Left">
-        <TextBlock x:Name="State" Style="{StaticResource Verdict}" Text="Читаю вентиляторы…"/>
-        <TextBlock x:Name="Intro" Style="{StaticResource Body}" Margin="0,8,0,0"
+    <StackPanel x:Name="Root" HorizontalAlignment="Left">
+        <WrapPanel>
+            <TextBlock x:Name="State" Style="{StaticResource Verdict}" Text="Читаю вентиляторы…" Margin="0,0,16,6" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            <local:StatusPill x:Name="Pill" Margin="0,0,0,6" Visibility="Collapsed"/>
+        </WrapPanel>
+        <TextBlock x:Name="Intro" Style="{StaticResource PkSub}" TextWrapping="Wrap"
                    Text="Обороты вентиляторов видеокарты, сколько они крутятся в играх и вне их, и скорость по вашей кривой. Пока видеокарта холодная, драйвер обычно останавливает вентиляторы совсем — это нормально."/>
         <DockPanel x:Name="DustAlert" Visibility="Collapsed" Margin="0,14,0,0">
             <local:StateMarker Level="Warn" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,5,10,0"/>
             <Button Style="{StaticResource Link}" DockPanel.Dock="Right" VerticalAlignment="Top" Margin="16,0,0,0" Content="Подробнее" Click="DustMore_Click"/>
-            <TextBlock x:Name="DustAlertText" Style="{StaticResource Body}" Foreground="{StaticResource Warn}"/>
+            <TextBlock x:Name="DustAlertText" Style="{StaticResource Body}" Foreground="{DynamicResource Warn}" TextWrapping="Wrap"/>
         </DockPanel>
 
         <!-- ======================================================== сейчас -->
-        <local:TrackedText Source="СЕЙЧАС" Style="{StaticResource Label}" Margin="0,24,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <UniformGrid Columns="4" Margin="0,14,0,0">
-            <StackPanel>
-                <local:NumberText x:Name="NowRpm" Style="{StaticResource Secondary}" Unit="об/мин" UnitSize="14"/>
-                <TextBlock Style="{StaticResource Caption}" Text="обороты"/>
-            </StackPanel>
-            <StackPanel>
-                <local:NumberText x:Name="NowLevel" Style="{StaticResource Secondary}" Unit="%" UnitSize="14"/>
-                <TextBlock Style="{StaticResource Caption}" Text="скорость от максимальной"/>
-            </StackPanel>
-            <StackPanel>
-                <local:NumberText x:Name="NowTemp" Style="{StaticResource Secondary}" Unit="°C" UnitSize="14"/>
-                <TextBlock Style="{StaticResource Caption}" Text="температура видеокарты"/>
-            </StackPanel>
-            <StackPanel>
-                <TextBlock x:Name="NowWho" Style="{StaticResource Secondary}" FontSize="24" LineHeight="40" Text="—"/>
-                <TextBlock Style="{StaticResource Caption}" Text="кто задаёт скорость"/>
-            </StackPanel>
-        </UniformGrid>
-        <TextBlock x:Name="NowReason" Style="{StaticResource Caption}" Margin="0,10,0,0"/>
+        <local:SectionHead Title="Сейчас"/>
+        <Grid x:Name="NowGrid">
+            <Border Style="{StaticResource PkCard}" Padding="16,14">
+                <StackPanel>
+                    <local:NumberText x:Name="NowRpm" Style="{StaticResource Kpi}" Unit="об/мин"/>
+                    <TextBlock Style="{StaticResource Caption}" Text="обороты"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource PkCard}" Padding="16,14">
+                <StackPanel>
+                    <local:NumberText x:Name="NowLevel" Style="{StaticResource Kpi}" Unit="%"/>
+                    <TextBlock Style="{StaticResource Caption}" Text="скорость от максимальной"/>
+                    <local:Meter x:Name="NowLevelBar" Margin="0,8,0,0" Visibility="Collapsed"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource PkCard}" Padding="16,14">
+                <StackPanel>
+                    <local:NumberText x:Name="NowTemp" Style="{StaticResource Kpi}" Unit="°C"/>
+                    <TextBlock Style="{StaticResource Caption}" Text="температура видеокарты"/>
+                    <local:Meter x:Name="NowTempBar" Kind="Neutral" Marker="0.84" Margin="0,8,0,0"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource PkCard}" Padding="16,14">
+                <StackPanel>
+                    <TextBlock x:Name="NowWho" Style="{StaticResource PkNum}" FontSize="26" LineHeight="41" LineStackingStrategy="BlockLineHeight" Text="—"/>
+                    <TextBlock Style="{StaticResource Caption}" Text="кто задаёт скорость"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+        <TextBlock x:Name="NowReason" Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap"/>
 
         <!-- ======================================================== управление -->
-        <local:TrackedText Source="УПРАВЛЕНИЕ" Style="{StaticResource Label}" Margin="0,28,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <DockPanel x:Name="NoControl" Visibility="Collapsed" Margin="0,12,0,0">
+        <local:SectionHead x:Name="ControlHead" Title="Управление"/>
+        <DockPanel x:Name="NoControl" Visibility="Collapsed" Margin="0,0,0,0">
             <local:StateMarker Level="Info" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,5,10,0"/>
-            <TextBlock x:Name="NoControlText" Style="{StaticResource Body}"/>
+            <TextBlock x:Name="NoControlText" Style="{StaticResource Body}" TextWrapping="Wrap"/>
         </DockPanel>
 
         <StackPanel x:Name="ControlBlock">
-            <RadioButton x:Name="ModeDriver" Style="{StaticResource Choice}" Click="Mode_Click">
-                <StackPanel>
-                    <TextBlock Style="{StaticResource RowTitle}" Text="Как решает драйвер"/>
-                    <TextBlock Style="{StaticResource Body}" Margin="0,2,0,0"
-                               Text="Заводская настройка видеокарты: в простое вентиляторы стоят, под нагрузкой разгоняются по кривой производителя. Программа скорость не трогает."/>
-                </StackPanel>
-            </RadioButton>
-            <RadioButton x:Name="ModeCurve" Style="{StaticResource Choice}" Click="Mode_Click">
-                <StackPanel>
-                    <TextBlock Style="{StaticResource RowTitle}" Text="По своей кривой"/>
-                    <TextBlock Style="{StaticResource Body}" Margin="0,2,0,0"
-                               Text="Скорость зависит от температуры видеокарты так, как вы зададите. Прохладнее — видеокарта дольше держит высокую частоту, тише — меньше шума."/>
-                </StackPanel>
-            </RadioButton>
-            <RadioButton x:Name="ModeFixed" Style="{StaticResource Choice}" Click="Mode_Click">
-                <StackPanel>
-                    <TextBlock Style="{StaticResource RowTitle}" Text="Постоянная скорость"/>
-                    <TextBlock Style="{StaticResource Body}" Margin="0,2,0,0"
-                               Text="Вентиляторы крутятся ровно, без разгонов и замедлений: шум один и тот же. Если видеокарта всё же нагреется до 84&#160;°&#x2060;C, скорость станет полной."/>
-                </StackPanel>
-            </RadioButton>
-
-            <!-- Кривая -->
-            <StackPanel x:Name="CurveBlock" Visibility="Collapsed" Margin="0,16,0,0">
-                <WrapPanel>
-                    <TextBlock Style="{StaticResource Caption}" Text="Готовые кривые:" VerticalAlignment="Center" Margin="0,0,12,8"/>
-                    <Button x:Name="PresetQuiet" Content="Тише" Margin="0,0,8,8" Click="Preset_Click" ToolTip="Вентиляторы просыпаются с 50 °C и разгоняются плавно"/>
-                    <Button x:Name="PresetBalanced" Content="Сбалансированно" Margin="0,0,8,8" Click="Preset_Click" ToolTip="Середина между шумом и температурой"/>
-                    <Button x:Name="PresetCool" Content="Прохладнее" Margin="0,0,8,8" Click="Preset_Click" ToolTip="Вентиляторы крутятся раньше и быстрее: видеокарта холоднее, но громче"/>
-                </WrapPanel>
-                <panels:FanCurveView x:Name="Curve" Margin="0,6,0,0"/>
-                <TextBlock x:Name="CurveHint" Style="{StaticResource Caption}" Margin="0,8,0,0"
-                           Text="Перетащите квадраты мышью. С клавиатуры: щёлкните по графику, PageUp и PageDown выбирают точку, стрелки её двигают. Заштриховано — от 84&#160;°&#x2060;C вентиляторы всегда на полной скорости. Серая полоса снизу — медленнее вентиляторы этой видеокарты не крутятся."/>
-                <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Margin="0,8,0,0">
-                    <Grid Margin="0,12">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource RowTitle}" Text="Останавливать вентиляторы, пока видеокарта холодная"/>
-                            <TextBlock x:Name="StopHint" Style="{StaticResource Body}" Margin="0,2,0,0"
-                                       Text="Ниже первой точки кривой скорость снова решает драйвер, и в простое вентиляторы стоят. Если выключить, они будут крутиться всегда, хотя бы медленно."/>
-                        </StackPanel>
-                        <CheckBox x:Name="StopCold" Grid.Column="1" Style="{StaticResource Toggle}" VerticalAlignment="Top" Margin="24,3,2,0" Click="Option_Click"/>
-                    </Grid>
-                </Border>
-            </StackPanel>
-
-            <!-- Постоянная скорость -->
-            <StackPanel x:Name="FixedBlock" Visibility="Collapsed" Margin="0,16,0,0" Orientation="Horizontal">
-                <Button x:Name="FixedDown" Content="−5 %" Width="64" Click="Fixed_Click"/>
-                <local:NumberText x:Name="FixedValue" Style="{StaticResource Secondary}" Unit="%" UnitSize="14" MinWidth="110" TextAlignment="Center" Margin="12,0" VerticalAlignment="Center"/>
-                <Button x:Name="FixedUp" Content="+5 %" Width="64" Click="Fixed_Click"/>
-            </StackPanel>
-
-            <Border x:Name="GamesRow" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Visibility="Collapsed">
-                <Grid Margin="0,12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
+            <Grid x:Name="ModeGrid">
+                <RadioButton x:Name="ModeDriver" Style="{StaticResource ModeTile}" Click="Mode_Click">
                     <StackPanel>
-                        <TextBlock Style="{StaticResource RowTitle}" Text="Только во время игры"/>
-                        <TextBlock Style="{StaticResource Body}" Margin="0,2,0,0"
-                                   Text="Ваша скорость действует, пока запущена игра. В остальное время вентиляторами управляет драйвер."/>
+                        <TextBlock Style="{StaticResource RowTitle}" Text="Как решает драйвер"/>
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                   Text="Заводская настройка видеокарты: в простое вентиляторы стоят, под нагрузкой разгоняются по кривой производителя. Программа скорость не трогает."/>
                     </StackPanel>
-                    <CheckBox x:Name="GamesOnly" Grid.Column="1" Style="{StaticResource Toggle}" VerticalAlignment="Top" Margin="24,3,2,0" Click="Option_Click"/>
+                </RadioButton>
+                <RadioButton x:Name="ModeCurve" Style="{StaticResource ModeTile}" Click="Mode_Click">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource RowTitle}" Text="По своей кривой"/>
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                   Text="Скорость зависит от температуры видеокарты так, как вы зададите. Прохладнее — видеокарта дольше держит высокую частоту, тише — меньше шума."/>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="ModeFixed" Style="{StaticResource ModeTile}" Click="Mode_Click">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource RowTitle}" Text="Постоянная скорость"/>
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                   Text="Вентиляторы крутятся ровно, без разгонов и замедлений: шум один и тот же. Если видеокарта всё же нагреется до 84&#160;°&#x2060;C, скорость станет полной."/>
+                        <!-- Постоянная скорость: −5 % · 45 % · +5 % -->
+                        <StackPanel x:Name="FixedBlock" Orientation="Horizontal" Margin="0,10,0,0">
+                            <Button x:Name="FixedDown" Style="{StaticResource SmallBtn}" Content="−5 %" Click="Fixed_Click"/>
+                            <local:NumberText x:Name="FixedValue" Style="{StaticResource PkNum}" Unit="%" UnitSize="14" MinWidth="70" TextAlignment="Center" Margin="10,0" VerticalAlignment="Center"/>
+                            <Button x:Name="FixedUp" Style="{StaticResource SmallBtn}" Content="+5 %" Click="Fixed_Click"/>
+                        </StackPanel>
+                    </StackPanel>
+                </RadioButton>
+            </Grid>
+
+            <!-- Кривая: график слева, готовые кривые и переключатели справа -->
+            <Border x:Name="CurveBlock" Style="{StaticResource PkCard}" Margin="0,12,0,0" Visibility="Collapsed">
+                <Grid x:Name="CurveGrid">
+                    <StackPanel x:Name="CurveLeft">
+                        <panels:FanCurveView x:Name="Curve"/>
+                        <WrapPanel Margin="0,8,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,18,4">
+                                <Rectangle Width="14" Height="3" Fill="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Style="{StaticResource Caption}" FontSize="12" Text="ваша кривая"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,18,4">
+                                <Rectangle Width="10" Height="10" RadiusX="2" RadiusY="2" Fill="{DynamicResource Track}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Style="{StaticResource Caption}" FontSize="12" Text="медленнее вентиляторы не крутятся"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                <Rectangle x:Name="HatchKey" Width="10" Height="10" RadiusX="2" RadiusY="2" Stroke="{DynamicResource LineStrong}" StrokeThickness="1" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Style="{StaticResource Caption}" FontSize="12" Text="от 84 °C — всегда полная"/>
+                            </StackPanel>
+                        </WrapPanel>
+                    </StackPanel>
+                    <StackPanel x:Name="CurveSide">
+                        <TextBlock Style="{StaticResource Caption}" Text="Готовые кривые:" Margin="0,0,0,8"/>
+                        <Border Style="{StaticResource PkSegBox}">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="PresetQuiet" Style="{StaticResource PkSeg}" GroupName="FanPreset" Content="Тише" Click="Preset_Click" ToolTip="Вентиляторы просыпаются с 50 °C и разгоняются плавно"/>
+                                <RadioButton x:Name="PresetBalanced" Style="{StaticResource PkSeg}" GroupName="FanPreset" Content="Сбалансированно" Click="Preset_Click" ToolTip="Середина между шумом и температурой"/>
+                                <RadioButton x:Name="PresetCool" Style="{StaticResource PkSeg}" GroupName="FanPreset" Content="Прохладнее" Click="Preset_Click" ToolTip="Вентиляторы крутятся раньше и быстрее: видеокарта холоднее, но громче"/>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock x:Name="CurveHint" Style="{StaticResource Caption}" Margin="0,12,0,0" TextWrapping="Wrap"
+                                   Text="Перетащите квадраты мышью. С клавиатуры: щёлкните по графику, PageUp и PageDown выбирают точку, стрелки её двигают."/>
+                        <Grid Margin="0,14,0,0">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource RowTitle}" TextWrapping="Wrap" Text="Останавливать вентиляторы, пока видеокарта холодная"/>
+                                <TextBlock x:Name="StopHint" Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap"
+                                           Text="Ниже первой точки кривой скорость снова решает драйвер, и в простое вентиляторы стоят. Если выключить, они будут крутиться всегда, хотя бы медленно."/>
+                            </StackPanel>
+                            <CheckBox x:Name="StopCold" Grid.Column="1" Style="{StaticResource Toggle}" VerticalAlignment="Top" Margin="16,2,0,0" Click="Option_Click"
+                                      AutomationProperties.Name="Останавливать вентиляторы, пока видеокарта холодная"/>
+                        </Grid>
+                        <StackPanel x:Name="CurveGamesSlot" Margin="0,12,0,0"/>
+                    </StackPanel>
                 </Grid>
             </Border>
 
-            <WrapPanel Margin="0,16,0,0">
-                <Button x:Name="BtnApply" Style="{StaticResource Primary}" Content="Применить" Margin="0,0,10,8" Click="Apply_Click"/>
-                <Button x:Name="BtnTest" Content="Проверить: полная скорость на 6 секунд" Margin="0,0,10,8" Click="Test_Click"
-                        ToolTip="Вентиляторы разгонятся до максимума и вернутся к выбранному режиму — так слышно, что управление работает"/>
-            </WrapPanel>
-            <TextBlock x:Name="Pending" Style="{StaticResource Caption}" Foreground="{StaticResource Warn}" Visibility="Collapsed"
-                       Text="Изменения ещё не применены."/>
-            <TextBlock x:Name="AdminNote" Style="{StaticResource Caption}" Margin="0,8,0,0" Visibility="Collapsed"
-                       Text="Менять скорость можно только с правами администратора."/>
-            <TextBlock x:Name="Result" Style="{StaticResource Caption}" Margin="0,8,0,0" Visibility="Collapsed"/>
+            <!-- «Только во время игры»: в карточке кривой или — при постоянной скорости — отдельной карточкой -->
+            <Border x:Name="FixedGamesCard" Style="{StaticResource PkCard}" Margin="0,12,0,0" Visibility="Collapsed">
+                <StackPanel x:Name="FixedGamesSlot">
+                    <Grid x:Name="GamesRow">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource RowTitle}" Text="Только во время игры"/>
+                            <TextBlock Style="{StaticResource Caption}" Margin="0,2,0,0" TextWrapping="Wrap"
+                                       Text="Ваша скорость действует, пока запущена игра. В остальное время вентиляторами управляет драйвер."/>
+                        </StackPanel>
+                        <CheckBox x:Name="GamesOnly" Grid.Column="1" Style="{StaticResource Toggle}" VerticalAlignment="Top" Margin="16,2,0,0" Click="Option_Click"
+                                  AutomationProperties.Name="Только во время игры"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <DockPanel Margin="0,14,0,0">
+                <StackPanel x:Name="BarNotes" DockPanel.Dock="Right" VerticalAlignment="Center" MaxWidth="440" Margin="16,0,0,0">
+                    <TextBlock x:Name="Pending" Style="{StaticResource Caption}" Foreground="{DynamicResource Warn}" TextAlignment="Right" Visibility="Collapsed"
+                               Text="Изменения ещё не применены."/>
+                    <TextBlock x:Name="AdminNote" Style="{StaticResource Caption}" TextAlignment="Right" TextWrapping="Wrap" Visibility="Collapsed"
+                               Text="Менять скорость можно только с правами администратора."/>
+                </StackPanel>
+                <WrapPanel VerticalAlignment="Center">
+                    <Button x:Name="BtnApply" Style="{StaticResource Primary}" Content="Применить" Margin="0,0,10,6" Click="Apply_Click"/>
+                    <Button x:Name="BtnTest" Content="Проверить: полная скорость на 6 секунд" Margin="0,0,10,6" Click="Test_Click"
+                            ToolTip="Вентиляторы разгонятся до максимума и вернутся к выбранному режиму — так слышно, что управление работает"/>
+                </WrapPanel>
+            </DockPanel>
+            <TextBlock x:Name="Result" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
         </StackPanel>
 
         <!-- ======================================================== статистика -->
-        <Grid Margin="0,28,0,6">
-            <local:TrackedText Source="СТАТИСТИКА" Style="{StaticResource Label}" VerticalAlignment="Bottom"/>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <RadioButton x:Name="RangeHour" Style="{StaticResource Range}" GroupName="FanRange" Content="час" Tag="60" Checked="Range_Checked"/>
-                <RadioButton x:Name="RangeDay" Style="{StaticResource Range}" GroupName="FanRange" Content="сутки" Tag="1440" Checked="Range_Checked" IsChecked="True"/>
-                <RadioButton x:Name="RangeWeek" Style="{StaticResource Range}" GroupName="FanRange" Content="неделя" Tag="10080" Checked="Range_Checked"/>
-            </StackPanel>
-        </Grid>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <TextBlock x:Name="StatsEmpty" Style="{StaticResource Body}" Margin="0,12,0,0" Visibility="Collapsed"
-                   Text="Статистика копится, пока программа запущена, в том числе свёрнутая к часам. Первые точки появятся через минуту."/>
-        <StackPanel x:Name="StatsBody">
-            <local:ChartZoomBar Title="ТЕМПЕРАТУРА И СКОРОСТЬ ВЕНТИЛЯТОРОВ, 0–100" TitleStyle="{StaticResource Label}" Zoom="{StaticResource FanZoom}" Margin="0,16,0,0"/>
-            <local:LoadChart x:Name="StatsChart" Height="120" HatchGaps="True" Threshold="84" Margin="0,8,0,0" Zoom="{StaticResource FanZoom}"/>
-            <Grid Margin="0,6,0,0">
+        <Grid Margin="0,26,0,8">
+            <local:TrackedText Source="СТАТИСТИКА" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+            <Border Style="{StaticResource PkSegBox}" HorizontalAlignment="Right">
                 <StackPanel Orientation="Horizontal">
-                    <Rectangle Width="14" Height="2" Fill="{StaticResource Ink1}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBlock Text="температура видеокарты, °C" Style="{StaticResource Caption}" Margin="0,0,16,0"/>
-                    <Rectangle Width="14" Height="2" Fill="{StaticResource Accent}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                    <TextBlock Text="скорость вентиляторов, %" Style="{StaticResource Caption}"/>
+                    <RadioButton x:Name="RangeHour" Style="{StaticResource PkSeg}" GroupName="FanRange" Content="час" Tag="60" Checked="Range_Checked"/>
+                    <RadioButton x:Name="RangeDay" Style="{StaticResource PkSeg}" GroupName="FanRange" Content="сутки" Tag="1440" Checked="Range_Checked" IsChecked="True"/>
+                    <RadioButton x:Name="RangeWeek" Style="{StaticResource PkSeg}" GroupName="FanRange" Content="неделя" Tag="10080" Checked="Range_Checked"/>
                 </StackPanel>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <TextBlock x:Name="AxisFrom" Style="{StaticResource Caption}" Margin="0,0,10,0"/>
-                    <TextBlock Text="—" Style="{StaticResource Caption}" Margin="0,0,10,0"/>
-                    <TextBlock x:Name="AxisTo" Style="{StaticResource Caption}"/>
+            </Border>
+        </Grid>
+        <Rectangle Style="{StaticResource Hairline}" Margin="0,0,0,12"/>
+        <TextBlock x:Name="StatsEmpty" Style="{StaticResource Body}" Visibility="Collapsed" TextWrapping="Wrap"
+                   Text="Статистика копится, пока программа запущена, в том числе свёрнутая к часам. Первые точки появятся через минуту."/>
+        <Grid x:Name="StatsBody">
+            <Border Style="{StaticResource PkCard}">
+                <StackPanel>
+                    <local:ChartZoomBar Title="ТЕМПЕРАТУРА И СКОРОСТЬ ВЕНТИЛЯТОРОВ, 0–100" TitleStyle="{StaticResource Label}" Zoom="{StaticResource FanZoom}"/>
+                    <local:LoadChart x:Name="StatsChart" Height="130" HatchGaps="True" Threshold="84" Margin="0,8,0,0" Zoom="{StaticResource FanZoom}"/>
+                    <Grid Margin="0,6,0,0">
+                        <WrapPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
+                                <Rectangle Width="14" Height="2" Fill="{DynamicResource Ink1}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="температура видеокарты, °C" Style="{StaticResource Caption}" FontSize="12"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Rectangle Width="14" Height="2" Fill="{DynamicResource Accent}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <TextBlock Text="скорость вентиляторов, %" Style="{StaticResource Caption}" FontSize="12"/>
+                            </StackPanel>
+                        </WrapPanel>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,2,0,0">
+                        <TextBlock x:Name="AxisFrom" Style="{StaticResource Caption}" FontSize="12" Margin="0,0,8,0"/>
+                        <TextBlock Text="—" Style="{StaticResource Caption}" FontSize="12" Margin="0,0,8,0"/>
+                        <TextBlock x:Name="AxisTo" Style="{StaticResource Caption}" FontSize="12"/>
+                    </StackPanel>
                 </StackPanel>
-            </Grid>
+            </Border>
 
             <!-- В играх и вне игр -->
-            <Grid Margin="0,22,0,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="110"/>
-                    <ColumnDefinition Width="110"/>
-                    <ColumnDefinition Width="110"/>
-                    <ColumnDefinition Width="110"/>
-                </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                </Grid.RowDefinitions>
-                <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Text="скорость в среднем" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap"/>
-                <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Text="максимум скорости" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap"/>
-                <TextBlock Grid.Column="3" Style="{StaticResource Caption}" Text="обороты в среднем" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap"/>
-                <TextBlock Grid.Column="4" Style="{StaticResource Caption}" Text="вентиляторы стояли" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap"/>
+            <Border Style="{StaticResource PkCard}">
+                <StackPanel>
+                    <local:TrackedText Source="В ИГРАХ И ВНЕ ИГР" Style="{StaticResource Label}" Margin="0,0,0,10"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="64"/>
+                            <ColumnDefinition Width="66"/>
+                            <ColumnDefinition Width="66"/>
+                            <ColumnDefinition Width="84"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Column="1" Style="{StaticResource Th}" Text="скорость в среднем"/>
+                        <TextBlock Grid.Column="2" Style="{StaticResource Th}" Text="максимум скорости"/>
+                        <TextBlock Grid.Column="3" Style="{StaticResource Th}" Text="обороты в среднем"/>
+                        <TextBlock Grid.Column="4" Style="{StaticResource Th}" Text="вентиляторы стояли"/>
 
-                <Border Grid.Row="1" Grid.ColumnSpan="5" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,1" Margin="0,6,0,0"/>
-                <StackPanel Grid.Row="1" Margin="0,14,0,8">
-                    <TextBlock Style="{StaticResource RowTitle}" Text="В играх"/>
-                    <TextBlock x:Name="GameTime" Style="{StaticResource Caption}"/>
+                        <Border Grid.Row="1" Grid.ColumnSpan="5" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1" Margin="0,6,0,0"/>
+                        <StackPanel Grid.Row="1" Margin="0,14,0,8">
+                            <TextBlock Style="{StaticResource RowTitle}" Text="В играх"/>
+                            <TextBlock x:Name="GameTime" Style="{StaticResource Caption}" FontSize="12"/>
+                        </StackPanel>
+                        <TextBlock x:Name="GameAvg" Grid.Row="1" Grid.Column="1" Style="{StaticResource Td}" Margin="0,15,0,0"/>
+                        <TextBlock x:Name="GameMax" Grid.Row="1" Grid.Column="2" Style="{StaticResource Td}" Margin="0,15,0,0"/>
+                        <TextBlock x:Name="GameRpm" Grid.Row="1" Grid.Column="3" Style="{StaticResource Td}" Margin="0,15,0,0"/>
+                        <TextBlock x:Name="GameStop" Grid.Row="1" Grid.Column="4" Style="{StaticResource Td}" Margin="0,15,0,0"/>
+
+                        <StackPanel Grid.Row="2" Margin="0,10,0,4">
+                            <TextBlock Style="{StaticResource RowTitle}" Text="Вне игр"/>
+                            <TextBlock x:Name="IdleTime" Style="{StaticResource Caption}" FontSize="12"/>
+                        </StackPanel>
+                        <TextBlock x:Name="IdleAvg" Grid.Row="2" Grid.Column="1" Style="{StaticResource Td}" Margin="0,11,0,0"/>
+                        <TextBlock x:Name="IdleMax" Grid.Row="2" Grid.Column="2" Style="{StaticResource Td}" Margin="0,11,0,0"/>
+                        <TextBlock x:Name="IdleRpm" Grid.Row="2" Grid.Column="3" Style="{StaticResource Td}" Margin="0,11,0,0"/>
+                        <TextBlock x:Name="IdleStop" Grid.Row="2" Grid.Column="4" Style="{StaticResource Td}" Margin="0,11,0,0"/>
+                    </Grid>
+                    <TextBlock x:Name="StatsNote" Style="{StaticResource Caption}" Margin="0,12,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
                 </StackPanel>
-                <TextBlock x:Name="GameAvg" Grid.Row="1" Grid.Column="1" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,16,0,0"/>
-                <TextBlock x:Name="GameMax" Grid.Row="1" Grid.Column="2" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,16,0,0"/>
-                <TextBlock x:Name="GameRpm" Grid.Row="1" Grid.Column="3" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,16,0,0"/>
-                <TextBlock x:Name="GameStop" Grid.Row="1" Grid.Column="4" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,16,0,0"/>
+            </Border>
+        </Grid>
 
-                <Border Grid.Row="2" Grid.ColumnSpan="5" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1"/>
-                <StackPanel Grid.Row="2" Margin="0,10,0,8">
-                    <TextBlock Style="{StaticResource RowTitle}" Text="Вне игр"/>
-                    <TextBlock x:Name="IdleTime" Style="{StaticResource Caption}"/>
+        <!-- По играм · пыль -->
+        <Grid x:Name="PairGrid" Margin="0,12,0,0">
+            <Border x:Name="GamesBlock" Style="{StaticResource PkCard}" Visibility="Collapsed">
+                <StackPanel>
+                    <local:TrackedText Source="ПО ИГРАМ" Style="{StaticResource Label}" Margin="0,0,0,10"/>
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="76"/>
+                            <ColumnDefinition Width="76"/>
+                            <ColumnDefinition Width="80"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="1" Style="{StaticResource Th}" Text="скорость в среднем"/>
+                        <TextBlock Grid.Column="2" Style="{StaticResource Th}" Text="максимум скорости"/>
+                        <TextBlock Grid.Column="3" Style="{StaticResource Th}" Text="макс. температура"/>
+                    </Grid>
+                    <Rectangle Style="{StaticResource Hairline}"/>
+                    <ItemsControl x:Name="GameList" ItemTemplate="{StaticResource GameRow}" Focusable="False"/>
                 </StackPanel>
-                <TextBlock x:Name="IdleAvg" Grid.Row="2" Grid.Column="1" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
-                <TextBlock x:Name="IdleMax" Grid.Row="2" Grid.Column="2" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
-                <TextBlock x:Name="IdleRpm" Grid.Row="2" Grid.Column="3" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
-                <TextBlock x:Name="IdleStop" Grid.Row="2" Grid.Column="4" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
-            </Grid>
-            <TextBlock x:Name="StatsNote" Style="{StaticResource Body}" Margin="0,12,0,0" Visibility="Collapsed"/>
-        </StackPanel>
+            </Border>
 
-        <!-- По играм — из записанных сессий -->
-        <StackPanel x:Name="GamesBlock" Visibility="Collapsed">
-            <local:TrackedText Source="ПО ИГРАМ" Style="{StaticResource Label}" Margin="0,28,0,6"/>
-            <Rectangle Style="{StaticResource Hairline}"/>
-            <Grid Margin="0,8,0,4">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="110"/>
-                    <ColumnDefinition Width="110"/>
-                    <ColumnDefinition Width="110"/>
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Text="скорость в среднем" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap"/>
-                <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Text="максимум скорости" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap"/>
-                <TextBlock Grid.Column="3" Style="{StaticResource Caption}" Text="макс. температура" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap"/>
-            </Grid>
-            <Rectangle Style="{StaticResource Hairline}"/>
-            <ItemsControl x:Name="GameList" ItemTemplate="{StaticResource GameRow}" Focusable="False"/>
-        </StackPanel>
+            <Border Style="{StaticResource PkCard}">
+                <StackPanel>
+                    <local:TrackedText x:Name="DustHeader" Source="ПЫЛЬ: КАК БЫЛО И КАК СЕЙЧАС" Style="{StaticResource Label}" Margin="0,0,0,10"/>
+                    <Grid x:Name="DustTable" Margin="0,0,0,8" Visibility="Collapsed">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="58"/>
+                            <ColumnDefinition Width="64"/>
+                            <ColumnDefinition Width="62"/>
+                            <ColumnDefinition Width="78"/>
+                            <ColumnDefinition Width="80"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Column="1" Style="{StaticResource Th}" Text="в игре"/>
+                        <TextBlock Grid.Column="2" Style="{StaticResource Th}" Text="в простое"/>
+                        <TextBlock Grid.Column="3" Style="{StaticResource Th}" Text="разница"/>
+                        <TextBlock Grid.Column="4" Style="{StaticResource Th}" Text="вентиляторы"/>
+                        <TextBlock Grid.Column="5" Style="{StaticResource Th}" Text="потребление"/>
 
-        <!-- ======================================================== пыль -->
-        <local:TrackedText x:Name="DustHeader" Source="ПЫЛЬ: КАК БЫЛО И КАК СЕЙЧАС" Style="{StaticResource Label}" Margin="0,28,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <DockPanel Margin="0,12,0,0">
-            <local:StateMarker x:Name="DustMarker" Level="Info" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,5,10,0"/>
-            <TextBlock x:Name="DustText" Style="{StaticResource Body}" Text="Сравниваю с тем, как видеокарта охлаждалась раньше…"/>
-        </DockPanel>
-        <Grid x:Name="DustTable" Margin="0,18,0,0" Visibility="Collapsed">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="96"/>
-                <ColumnDefinition Width="96"/>
-                <ColumnDefinition Width="96"/>
-                <ColumnDefinition Width="96"/>
-                <ColumnDefinition Width="104"/>
-            </Grid.ColumnDefinitions>
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-            <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Text="в игре" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap" VerticalAlignment="Bottom"/>
-            <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Text="в простое" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap" VerticalAlignment="Bottom"/>
-            <TextBlock Grid.Column="3" Style="{StaticResource Caption}" Text="разница" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap" VerticalAlignment="Bottom"/>
-            <TextBlock Grid.Column="4" Style="{StaticResource Caption}" Text="вентиляторы" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap" VerticalAlignment="Bottom"/>
-            <TextBlock Grid.Column="5" Style="{StaticResource Caption}" Text="потребление" HorizontalAlignment="Right" TextAlignment="Right" TextWrapping="Wrap" VerticalAlignment="Bottom"/>
+                        <Border Grid.Row="1" Grid.ColumnSpan="6" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1" Margin="0,6,0,0"/>
+                        <StackPanel Grid.Row="1" Margin="0,14,0,8">
+                            <TextBlock Style="{StaticResource RowTitle}" Text="Как было"/>
+                            <TextBlock x:Name="DustBaseWhen" Style="{StaticResource Caption}" FontSize="12" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <TextBlock x:Name="DustBaseGame" Grid.Row="1" Grid.Column="1" Style="{StaticResource Td}" Margin="0,15,0,0"/>
+                        <TextBlock x:Name="DustBaseIdle" Grid.Row="1" Grid.Column="2" Style="{StaticResource Td}" Margin="0,15,0,0"/>
+                        <TextBlock x:Name="DustBaseDelta" Grid.Row="1" Grid.Column="3" Style="{StaticResource Td}" Margin="0,15,0,0"/>
+                        <TextBlock x:Name="DustBaseFan" Grid.Row="1" Grid.Column="4" Style="{StaticResource Td}" Margin="0,15,0,0"/>
+                        <TextBlock x:Name="DustBaseWatts" Grid.Row="1" Grid.Column="5" Style="{StaticResource Td}" Margin="0,15,0,0"/>
 
-            <Border Grid.Row="1" Grid.ColumnSpan="6" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,1" Margin="0,6,0,0"/>
-            <StackPanel Grid.Row="1" Margin="0,14,0,8">
-                <TextBlock Style="{StaticResource RowTitle}" Text="Как было"/>
-                <TextBlock x:Name="DustBaseWhen" Style="{StaticResource Caption}"/>
-            </StackPanel>
-            <TextBlock x:Name="DustBaseGame" Grid.Row="1" Grid.Column="1" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,16,0,0"/>
-            <TextBlock x:Name="DustBaseIdle" Grid.Row="1" Grid.Column="2" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,16,0,0"/>
-            <TextBlock x:Name="DustBaseDelta" Grid.Row="1" Grid.Column="3" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,16,0,0"/>
-            <TextBlock x:Name="DustBaseFan" Grid.Row="1" Grid.Column="4" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,16,0,0"/>
-            <TextBlock x:Name="DustBaseWatts" Grid.Row="1" Grid.Column="5" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,16,0,0"/>
-
-            <Border Grid.Row="2" Grid.ColumnSpan="6" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1"/>
-            <StackPanel Grid.Row="2" Margin="0,10,0,8">
-                <TextBlock Style="{StaticResource RowTitle}" Text="Как сейчас"/>
-                <TextBlock x:Name="DustNowWhen" Style="{StaticResource Caption}"/>
-            </StackPanel>
-            <TextBlock x:Name="DustNowGame" Grid.Row="2" Grid.Column="1" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
-            <TextBlock x:Name="DustNowIdle" Grid.Row="2" Grid.Column="2" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
-            <TextBlock x:Name="DustNowDelta" Grid.Row="2" Grid.Column="3" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
-            <TextBlock x:Name="DustNowFan" Grid.Row="2" Grid.Column="4" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
-            <TextBlock x:Name="DustNowWatts" Grid.Row="2" Grid.Column="5" Style="{StaticResource MonoNum}" HorizontalAlignment="Right" Margin="0,12,0,0"/>
+                        <StackPanel Grid.Row="2" Margin="0,10,0,4">
+                            <TextBlock Style="{StaticResource RowTitle}" Text="Как сейчас"/>
+                            <TextBlock x:Name="DustNowWhen" Style="{StaticResource Caption}" FontSize="12" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <TextBlock x:Name="DustNowGame" Grid.Row="2" Grid.Column="1" Style="{StaticResource Td}" Margin="0,11,0,0"/>
+                        <TextBlock x:Name="DustNowIdle" Grid.Row="2" Grid.Column="2" Style="{StaticResource Td}" Margin="0,11,0,0"/>
+                        <TextBlock x:Name="DustNowDelta" Grid.Row="2" Grid.Column="3" Style="{StaticResource Td}" Margin="0,11,0,0"/>
+                        <TextBlock x:Name="DustNowFan" Grid.Row="2" Grid.Column="4" Style="{StaticResource Td}" Margin="0,11,0,0"/>
+                        <TextBlock x:Name="DustNowWatts" Grid.Row="2" Grid.Column="5" Style="{StaticResource Td}" Margin="0,11,0,0"/>
+                    </Grid>
+                    <DockPanel>
+                        <local:StateMarker x:Name="DustMarker" Level="Info" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,4,10,0"/>
+                        <TextBlock x:Name="DustText" Style="{StaticResource Body}" TextWrapping="Wrap" Text="Сравниваю с тем, как видеокарта охлаждалась раньше…"/>
+                    </DockPanel>
+                    <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" TextWrapping="Wrap" FontSize="12"
+                               Text="Сравниваются только минуты игры, когда видеокарта загружена от 85&#160;%. Чтобы не принять за пыль летнюю жару, берётся разница между температурой в игре и в простое в те же дни. Опорный период — первые 7 дней, за которые набралось 120 минут такой игры; при смене режима вентиляторов он начинается заново."/>
+                    <WrapPanel Margin="0,12,0,0">
+                        <Button x:Name="BtnCleaned" Style="{StaticResource SmallBtn}" Content="Почистил" Margin="0,0,12,4" Click="Cleaned_Click"
+                                ToolTip="Начать новый опорный период: следующие 7 дней станут образцом «как было»"/>
+                        <TextBlock x:Name="DustAdminNote" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,0,4" TextWrapping="Wrap" Visibility="Collapsed"
+                                   Text="Отметить чистку можно только с правами администратора."/>
+                    </WrapPanel>
+                    <TextBlock x:Name="DustResult" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+                </StackPanel>
+            </Border>
         </Grid>
-        <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0"
-                   Text="Сравниваются только минуты игры, когда видеокарта загружена от 85&#160;%. Чтобы не принять за пыль летнюю жару, берётся разница между температурой в игре и в простое в те же дни. Опорный период — первые 7 дней, за которые набралось 120 минут такой игры; при смене режима вентиляторов он начинается заново."/>
-        <WrapPanel Margin="0,14,0,0">
-            <Button x:Name="BtnCleaned" Content="Почистил" Margin="0,0,10,8" Click="Cleaned_Click"
-                    ToolTip="Начать новый опорный период: следующие 7 дней станут образцом «как было»"/>
-        </WrapPanel>
-        <TextBlock x:Name="DustAdminNote" Style="{StaticResource Caption}" Margin="0,2,0,0" Visibility="Collapsed"
-                   Text="Отметить чистку можно только с правами администратора."/>
-        <TextBlock x:Name="DustResult" Style="{StaticResource Caption}" Margin="0,2,0,0" Visibility="Collapsed"/>
 
-        <!-- ======================================================== корпус -->
-        <local:TrackedText x:Name="CaseLabel" Source="ВЕНТИЛЯТОРЫ КОРПУСА И ПРОЦЕССОРА" Style="{StaticResource Label}" Margin="0,28,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <TextBlock x:Name="CaseText" Style="{StaticResource Body}" Margin="0,12,0,0"/>
-        <TextBlock x:Name="CaseHow" Style="{StaticResource Body}" Margin="0,8,0,0"/>
-
-        <!-- ======================================================== защита -->
-        <local:TrackedText Source="ЧТО ЗАЩИЩАЕТ ВИДЕОКАРТУ" Style="{StaticResource Label}" Margin="0,28,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}" Margin="0,0,0,12"/>
-        <Grid>
-            <TextBlock Style="{StaticResource Body}" Text="—"/>
-            <TextBlock Style="{StaticResource Tip}" Text="От 84&#160;°&#x2060;C вентиляторы крутятся на полной скорости, что бы ни было задано."/>
-        </Grid>
-        <Grid>
-            <TextBlock Style="{StaticResource Body}" Text="—"/>
-            <TextBlock Style="{StaticResource Tip}" Text="Если температура перестаёт читаться дольше 6 секунд, вентиляторы возвращаются драйверу."/>
-        </Grid>
-        <Grid>
-            <TextBlock Style="{StaticResource Body}" Text="—"/>
-            <TextBlock Style="{StaticResource Tip}" Text="При выходе из программы и из Windows управление возвращается драйверу. Если программу закрыли через диспетчер задач, вентиляторы останутся на последней скорости до следующего запуска программы или до перезагрузки."/>
-        </Grid>
-        <Grid>
-            <TextBlock Style="{StaticResource Body}" Text="—"/>
-            <TextBlock Style="{StaticResource Tip}" Margin="18,0,0,0" Text="Сама видеокарта тоже следит за собой: перегревшись, она сбрасывает частоту, а не сгорает."/>
+        <!-- Корпус · защита -->
+        <Grid x:Name="InfoGrid" Margin="0,12,0,0">
+            <Border Style="{StaticResource PkCard}">
+                <StackPanel>
+                    <local:TrackedText x:Name="CaseLabel" Source="ВЕНТИЛЯТОРЫ КОРПУСА И ПРОЦЕССОРА" Style="{StaticResource Label}" Margin="0,0,0,10"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <Border Width="40" Height="40" CornerRadius="10" Background="{DynamicResource Track}" VerticalAlignment="Top" Margin="0,0,12,0">
+                            <Path Data="M5,3 H19 A2,2 0 0 1 21,5 V19 A2,2 0 0 1 19,21 H5 A2,2 0 0 1 3,19 V5 A2,2 0 0 1 5,3 Z M8,8 H16 V16 H8 Z M3,8 H5 M3,12 H5 M3,16 H5 M19,8 H21 M19,12 H21 M19,16 H21"
+                                  Stroke="{DynamicResource Ink2}" StrokeThickness="1.6" Width="22" Height="22" Stretch="Uniform"/>
+                        </Border>
+                        <TextBlock x:Name="CaseText" Grid.Column="1" Style="{StaticResource Body}" Foreground="{DynamicResource Ink1}" TextWrapping="Wrap"/>
+                    </Grid>
+                    <TextBlock x:Name="CaseHow" Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource PkCard}">
+                <StackPanel>
+                    <local:TrackedText Source="ЧТО ЗАЩИЩАЕТ ВИДЕОКАРТУ" Style="{StaticResource Label}" Margin="0,0,0,10"/>
+                    <Grid>
+                        <TextBlock Style="{StaticResource Caption}" Text="—"/>
+                        <TextBlock Style="{StaticResource Tip}" Text="От 84&#160;°&#x2060;C вентиляторы крутятся на полной скорости, что бы ни было задано."/>
+                    </Grid>
+                    <Grid>
+                        <TextBlock Style="{StaticResource Caption}" Text="—"/>
+                        <TextBlock Style="{StaticResource Tip}" Text="Если температура перестаёт читаться дольше 6 секунд, вентиляторы возвращаются драйверу."/>
+                    </Grid>
+                    <Grid>
+                        <TextBlock Style="{StaticResource Caption}" Text="—"/>
+                        <TextBlock Style="{StaticResource Tip}" Text="При выходе из программы и из Windows управление возвращается драйверу. Если программу закрыли через диспетчер задач, вентиляторы останутся на последней скорости до следующего запуска программы или до перезагрузки."/>
+                    </Grid>
+                    <Grid>
+                        <TextBlock Style="{StaticResource Caption}" Text="—"/>
+                        <TextBlock Style="{StaticResource Tip}" Margin="20,0,0,0" Text="Сама видеокарта тоже следит за собой: перегревшись, она сбрасывает частоту, а не сгорает."/>
+                    </Grid>
+                </StackPanel>
+            </Border>
         </Grid>
     </StackPanel>
 </UserControl>

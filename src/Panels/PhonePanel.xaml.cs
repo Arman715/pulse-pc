@@ -1,6 +1,5 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 using System.Windows.Threading;
 using PulsePC.Services;
 
@@ -13,11 +12,21 @@ public partial class PhonePanel : UserControl, ISystemPanel
     private PanelHost host;
     private string shownUrl = "", note = "";
     private bool switching;
+    /// <summary>FPS за последние две минуты для графика на миниатюре: копится, только пока раздел на экране (раз в 2 с).</summary>
+    private readonly Queue<double> fpsTail = new();
+    private string tailGame = "";
 
     public PhonePanel()
     {
         InitializeComponent();
         tick.Tick += (_, _) => Refresh();
+        // Подписи ячеек миниатюры — как на странице телефона (PhoneServer), на языке интерфейса.
+        LCpu.Text = L.Pick("процессор", "CPU");
+        LGpu.Text = L.Pick("видеокарта", "GPU");
+        LVram.Text = L.Pick("видеопамять", "VRAM");
+        LRam.Text = L.Pick("свободно", "free");
+        LPing.Text = L.Pick("пинг", "ping");
+        LUpd.Text = L.Pick("обновление", "refresh");
         // Счётчик устройств и «последнее обращение» обновляются, только пока раздел на экране.
         IsVisibleChanged += (_, _) => { if (IsVisible && host != null) { tick.Start(); Refresh(); } else tick.Stop(); };
     }
@@ -60,8 +69,17 @@ public partial class PhonePanel : UserControl, ISystemPanel
         Result.Foreground = result == note ? Palette.Ink3 : Palette.Warn;
         Result.Visibility = result.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
+        // Пилюля: обращался ли телефон и когда.
+        Pill.Kind = !s.Enabled ? PkKind.Neutral : !s.Running ? (s.Problem.Length > 0 ? PkKind.Bad : PkKind.Warn)
+            : s.LastRequest != default ? PkKind.Good : PkKind.Neutral;
+        Pill.Text = !s.Enabled ? L.T("выключено")
+            : !s.Running ? (s.Problem.Length > 0 ? L.T("не запустилась") : L.T("запускается"))
+            : s.LastRequest == default ? L.T("телефон ещё не обращался")
+            : L.F("телефон обращался {0}", Ago(s.LastRequest));
+
         AddressBlock.Visibility = s.Running ? Visibility.Visible : Visibility.Collapsed;
         ShowTrouble(s);
+        ShowMini();
         if (!s.Running) { shownUrl = ""; return; }
 
         if (s.Url != shownUrl)
@@ -78,6 +96,32 @@ public partial class PhonePanel : UserControl, ISystemPanel
         Devices.Text = s.Devices == 0 ? L.T("пока никто") : Fmt.Plural(s.Devices, "устройство", "устройства", "устройств");
         Last.Text = s.LastRequest == default ? L.T("ещё не было") : Ago(s.LastRequest);
         Adapter.Text = s.Adapter;
+    }
+
+    /// <summary>Миниатюра телефона: те же показания, что видны на странице панели (игра, FPS, загрузка, память, пинг).</summary>
+    private void ShowMini()
+    {
+        var d = host.Live();
+        bool game = d.Recording && d.Game.Length > 0;
+        if (!game || d.Game != tailGame) { fpsTail.Clear(); tailGame = game ? d.Game : ""; }
+        if (game && !double.IsNaN(d.Fps)) { fpsTail.Enqueue(d.Fps); while (fpsTail.Count > 60) fpsTail.Dequeue(); }
+        // Вне игры страница телефона пишет крупно «игра не запущена» и показывает, как компьютер работает сейчас.
+        MiniGame.Text = game ? d.Game : L.Pick("Числа ниже — как компьютер работает сейчас.", "The numbers below show how the PC is doing right now.");
+        MiniGame.TextWrapping = game ? TextWrapping.NoWrap : TextWrapping.Wrap;
+        MiniIdle.Text = L.Pick("игра не запущена", "no game running");
+        MiniIdle.Visibility = game ? Visibility.Collapsed : Visibility.Visible;
+        MiniFpsRow.Visibility = MiniSpark.Visibility = game ? Visibility.Visible : Visibility.Collapsed;
+        MiniTime.Text = game && d.SessionSeconds > 0 ? Fmt.Duration(TimeSpan.FromSeconds(d.SessionSeconds)) : "";
+        MiniFps.Text = game && !double.IsNaN(d.Fps) ? $"{d.Fps:0}" : "—";
+        MiniSpark.SetValues(fpsTail);
+        string Pct(double v) => double.IsNaN(v) ? "—" : $"{v:0}" + L.Pick(" %", "%");
+        string Gb(double v) => double.IsNaN(v) ? "—" : v.ToString("0.0", L.Culture) + " " + Fmt.GbUnit;
+        VCpu.Text = Pct(d.CpuLoad);
+        VGpu.Text = Pct(d.GpuLoad) + (double.IsNaN(d.GpuTemp) ? "" : $" · {d.GpuTemp:0}°");
+        VVram.Text = Gb(d.VramUsedGb);
+        VRam.Text = Gb(d.RamFreeGb);
+        VPing.Text = double.IsNaN(d.PingMs) ? "—" : $"{d.PingMs:0} " + L.Pick("мс", "ms");
+        VUpd.Text = 1.5.ToString("0.0", L.Culture) + " " + L.Pick("с", "s");
     }
 
     /// <summary>
@@ -160,48 +204,5 @@ public partial class PhonePanel : UserControl, ISystemPanel
             note = L.T("Ключ сменён: прежний адрес больше не открывается. На телефоне откройте новый.");
             Refresh();
         }));
-    }
-}
-
-/// <summary>
-/// Рисунок QR-кода: тушь на светлой бумаге, поле в четыре модуля вокруг (без него камеры код не находят).
-/// Модуль — целое число точек экрана при любом обычном масштабе Windows, поэтому края не размываются.
-/// </summary>
-public sealed class QrView : FrameworkElement
-{
-    private const double Module = 4;
-    private const int Quiet = 4;
-    private bool[,] matrix;
-
-    public QrView()
-    {
-        SnapsToDevicePixels = true;
-        RenderOptions.SetEdgeMode(this, EdgeMode.Aliased);
-    }
-
-    /// <summary>Модули [строка, столбец]; null — кода нет, элемент занимает ноль места.</summary>
-    public bool[,] Matrix
-    {
-        get => matrix;
-        set { matrix = value; InvalidateMeasure(); InvalidateVisual(); }
-    }
-
-    private double Side => matrix == null ? 0 : (matrix.GetLength(0) + 2 * Quiet) * Module;
-
-    protected override Size MeasureOverride(Size availableSize) => new(Side, Side);
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        if (matrix == null) return;
-        int n = matrix.GetLength(0);
-        dc.DrawRectangle(Palette.Raised, null, new Rect(0, 0, Side, Side));
-        for (int y = 0; y < n; y++)
-            for (int x = 0; x < n; x++)
-            {
-                if (!matrix[y, x]) continue;
-                int from = x;
-                while (x + 1 < n && matrix[y, x + 1]) x++;          // соседние тёмные модули — одним прямоугольником, без швов
-                dc.DrawRectangle(Palette.Ink1, null, new Rect((from + Quiet) * Module, (y + Quiet) * Module, (x - from + 1) * Module, Module));
-            }
     }
 }

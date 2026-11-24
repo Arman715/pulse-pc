@@ -108,7 +108,13 @@ public static class NetPower
 
     private static bool IsZero(string value) => value.Split(',').All(v => v.Trim() == "0");
 
-    public static bool IsOff() => Read().All(x => IsZero(x.Value));
+    /// <summary>Энергосбережение выключено. Нет проводной карты с такими настройками или Windows не ответила — исключение: это не «выключено».</summary>
+    public static bool IsOff()
+    {
+        var all = Read();
+        if (all.Count == 0) throw new InvalidOperationException("нет проводной сетевой карты с настройками энергосбережения");
+        return all.All(x => IsZero(x.Value));
+    }
 
     // ------------------------------------------------------------------ запись
 
@@ -131,7 +137,23 @@ public static class NetPower
     private const string Bounce =
         "Disable-NetAdapter -Name $w -Confirm:$false -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; " +
         "for ($i = 0; $i -lt 10; $i++) { Enable-NetAdapter -Name $w -Confirm:$false -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; " +
-        "if ((Get-NetAdapter -Name $w -ErrorAction SilentlyContinue).Status -ne 'Disabled') { break } }";
+        "if ((Get-NetAdapter -Name $w -ErrorAction SilentlyContinue).Status -ne 'Disabled') { 'PULSE-UP'; break } }";
+
+    /// <summary>Отметка «карта сейчас перезапускается»: имя адаптера. Пока она есть, карта могла остаться выключенной.</summary>
+    private static string BounceMark => SecureStore.PathOf("nic-bounce.txt");
+
+    /// <summary>Питание пропало посреди перезапуска карты: включить её обратно. Только карту из отметки.</summary>
+    public static void RecoverAfterCrash()
+    {
+        if (!File.Exists(BounceMark)) return;
+        string name = File.ReadAllText(BounceMark).Trim();
+        if (!ValidName(name)) { File.Delete(BounceMark); return; }
+        if (!Adapters().Contains(name)) return;       // адаптера сейчас не видно — попробуем в следующий раз
+        var (_, output) = Shell.PowerShell("$n = \"$env:PULSE_NIC\"; $w = [Management.Automation.WildcardPattern]::Escape($n); " +
+            "for ($i = 0; $i -lt 10; $i++) { Enable-NetAdapter -Name $w -Confirm:$false -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2; " +
+            "if ((Get-NetAdapter -Name $w -ErrorAction SilentlyContinue).Status -ne 'Disabled') { 'PULSE-UP'; break } }", 60000, new Dictionary<string, string> { ["PULSE_NIC"] = name });
+        if ((output ?? "").Contains("PULSE-UP")) { File.Delete(BounceMark); Log.Info($"сетевая карта «{name}» включена после сбоя"); }
+    }
 
     /// <summary>Записать пары адаптеру и перезапустить его. Возвращает ключи, которые точно получили нужное значение.</summary>
     private static HashSet<string> Set(string adapter, IEnumerable<(string Key, string Value)> items)
@@ -141,7 +163,9 @@ public static class NetPower
             ["PULSE_NIC"] = adapter,
             ["PULSE_ITEMS"] = string.Join("\n", items.Select(x => x.Key + "|" + x.Value)),
         };
+        AtomicFile.WriteAllText(BounceMark, adapter);      // не удалось записать отметку — исключение, карту не трогаем
         var (_, output) = Shell.PowerShell(SetScript + Bounce, 90000, env);
+        if ((output ?? "").Contains("PULSE-UP")) foreach (var f in new[] { BounceMark, BounceMark + ".bak" }) { try { File.Delete(f); } catch { } }
         return new HashSet<string>((output ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(l => l.StartsWith("PULSE-OK|", StringComparison.Ordinal)).Select(l => l[9..]), StringComparer.Ordinal);
     }

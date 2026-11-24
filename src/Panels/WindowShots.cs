@@ -24,6 +24,10 @@ public static class WindowShots
         int s = Array.IndexOf(args, "--size");
         if (s >= 0 && s + 1 < args.Length && args[s + 1].Split('x') is { Length: 2 } wh && int.TryParse(wh[0], out int ww) && int.TryParse(wh[1], out int hh)) { w = ww; h = hh; }
         var jobs = args.Skip(i + 2).Where(a => a.Contains('>') && !a.StartsWith("--")).ToList();
+        // Ошибки привязок WPF (их не видно на снимке) — в bindings.log рядом со снимками.
+        System.Diagnostics.PresentationTraceSources.Refresh();
+        System.Diagnostics.PresentationTraceSources.DataBindingSource.Switch.Level = System.Diagnostics.SourceLevels.Warning;
+        System.Diagnostics.PresentationTraceSources.DataBindingSource.Listeners.Add(new System.Diagnostics.TextWriterTraceListener(new StreamWriter(Path.Combine(dir, "bindings.log")) { AutoFlush = true }));
         _ = Run(app, dir, w, h, jobs);
         return true;
     }
@@ -44,6 +48,10 @@ public static class WindowShots
             {
                 var parts = job.Split('>', 2);
                 string target = parts[0], element = null;
+                // «цель~900» — снять через 900 мс после перехода (середина анимации), а не когда всё успокоилось
+                int wait = -1;
+                int tilde = target.IndexOf('~');
+                if (tilde >= 0) { int.TryParse(target[(tilde + 1)..], out wait); target = target[..tilde]; }
                 int at = target.IndexOf('@');
                 if (at >= 0) { element = target[(at + 1)..]; target = target[..at]; }
                 // «log:<вид>» — окно «Подробнее и что делать» для записей журнала этого вида (настоящие журналы Windows, только чтение).
@@ -62,8 +70,9 @@ public static class WindowShots
                     extra = fw;
                 }
                 else window.ShotTarget(target);
-                await Task.Delay(extra != null ? 9000 : 3500);
-                var visual = extra != null ? extra.Content as FrameworkElement : element != null ? window.FindName(element) as FrameworkElement : window.Content as FrameworkElement;
+                await Task.Delay(wait >= 0 ? wait : extra != null ? 9000 : 3500);
+                var visual = extra != null ? extra.Content as FrameworkElement : target == "theme" ? window.ThemePickerVisual
+                    : element != null ? window.FindName(element) as FrameworkElement : window.Content as FrameworkElement;
                 if (visual == null) { log.Add($"{job}: нет элемента"); extra?.Close(); continue; }
                 Save(visual, Path.Combine(dir, parts[1] + ".png"));
                 log.Add($"{job}: {visual.ActualWidth:0}×{visual.ActualHeight:0}");

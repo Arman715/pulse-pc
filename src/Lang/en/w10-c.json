@@ -68,7 +68,7 @@
   "Открыть «Параметры → Приложения»": "Open Settings → Apps",
   "Не удалось открыть «Параметры»: {0}": "Couldn't open Settings: {0}",
   "Защитная программа: удаляйте её средством самого производителя, иначе в системе останутся её драйверы.": "Security software: remove it with the vendor's own removal tool, otherwise its drivers stay in the system.",
-  "Драйвер: удаляйте и обновляйте его установщиком производителя (для видеокарты — раздел «Драйвер»).": "Driver: remove and update it with the manufacturer's installer (for the graphics card — the Driver section).",
+  "Драйвер: удаляйте и обновляйте его установщиком производителя (для видеокарты — раздел «Драйверы»).": "Driver: remove and update it with the manufacturer's installer (for the graphics card — the Driver failures section).",
   "Сам «Пульс ПК» удаляется в «Параметрах» Windows: «Приложения → Установленные приложения».": "Pulse PC itself is uninstalled in Windows Settings: Apps → Installed apps.",
   "Программа не оставила деинсталлятора — удалить её можно только в «Параметрах» Windows или её установщиком.": "The program has no uninstaller — it can only be removed in Windows Settings or with its installer.",
   "Программа установлена для всех пользователей — удалять её можно только с правами администратора.": "The program is installed for all users — it can only be uninstalled with administrator rights.",

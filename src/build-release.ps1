@@ -13,7 +13,6 @@
 #
 #   .\build-release.ps1              - дистрибутив в dist\ (требует прав администратора при запуске, как и программа; нужен ключ подписи)
 #   .\build-release.ps1 -NoElevate   - то же без запроса прав, в папку -Out (только для проверки сборки, не для раздачи; подпись — если есть ключ)
-#   .\build-release.ps1 -NoElevate -Out C:\temp\pulse -ReadyToRun   - проверить, что даёт ReadyToRun
 #   .\build-release.ps1 -Notes 'Первое изменение', 'Второе'           - что нового (иначе строки из release-notes.txt рядом со скриптом)
 #   .\build-release.ps1 -NewSigningKey                                - ОДИН РАЗ: создать ключ подписи и вписать открытую часть в Services\VersionCheck.cs
 #   .\build-release.ps1 -Out <папка>                                  - сборка без ключа подписи (так собирает GitHub Actions, .github\workflows\build.yml)
@@ -22,7 +21,7 @@
 # Подпись. Закрытый ключ ECDSA P-256 лежит вне репозитория: %USERPROFILE%\.pulsepc\release-signing.key (другое место — -SigningKey).
 # Подписывается текст «PulsePC-Setup\n<версия из 4 частей>\n<sha256 установщика>»; подпись (64 байта r||s, Base64) — в <файл>.sig.
 # Программа новее 1.4.2 без верной подписи не обновляется. Выкладывать в выпуск GitHub все четыре файла: .exe, .exe.sha256, .exe.sig, update.json.
-param([switch]$NoElevate, [string]$Out, [switch]$ReadyToRun, [string[]]$Notes, [switch]$NewSigningKey, [string]$SignDir,
+param([switch]$NoElevate, [string]$Out, [string[]]$Notes, [switch]$NewSigningKey, [string]$SignDir,
       [string]$SigningKey = (Join-Path $env:USERPROFILE '.pulsepc\release-signing.key'))
 
 $ErrorActionPreference = 'Stop'
@@ -164,7 +163,6 @@ if ($key -and ($embedded.X -ne $key.X -or $embedded.Y -ne $key.Y)) {
 
 # Свои промежуточные папки: не мешаем обычной сборке (PulsePC-build) и не тащим манифест прав из другого режима.
 $mode = if ($NoElevate) { 'noelevate' } else { 'release' }
-if ($ReadyToRun) { $mode += '-r2r' }
 $artifacts = Join-Path $env:LOCALAPPDATA "PulsePC-release\$mode"
 # Фоновый компилятор (VBCSCompiler, узлы MSBuild) держит файлы прошлой сборки: если папка не удалится целиком,
 # в сборку попадёт старый код разметки (ошибки «имя … не существует» для новых элементов окна).
@@ -175,13 +173,14 @@ if (Test-Path $artifacts) {
     Write-Host "Прошлая сборка занята — собираю в новую папку $artifacts"
 }
 
-function Publish([string]$name, [bool]$extractNatives, [string[]]$more) {
+function Publish([string]$name, [bool]$extractNatives, [bool]$compress, [string[]]$more) {
     $out = Join-Path $artifacts "$name-out"
     $props = @(
         '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true',
         '-p:PublishSingleFile=true',
         "-p:IncludeNativeLibrariesForSelfExtract=$($extractNatives.ToString().ToLowerInvariant())",
-        '-p:EnableCompressionInSingleFile=true',
+        "-p:EnableCompressionInSingleFile=$($compress.ToString().ToLowerInvariant())",
+        "-p:PublishReadyToRun=$((-not $compress).ToString().ToLowerInvariant())",
         '-p:DebugType=none',
         # Обрезку не включаем: WPF и Windows Forms её не поддерживают.
         '-p:PublishTrimmed=false',
@@ -189,7 +188,6 @@ function Publish([string]$name, [bool]$extractNatives, [string[]]$more) {
         '-o', $out, '--nologo', '-v', 'q'
     )
     if ($NoElevate) { $props += '-p:NoElevate=true' }
-    if ($ReadyToRun) { $props += '-p:PublishReadyToRun=true' }
     if ($more) { $props += $more }
     dotnet publish $proj @props | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish ($name) завершился с кодом $LASTEXITCODE" }
@@ -199,7 +197,9 @@ function Publish([string]$name, [bool]$extractNatives, [string[]]$more) {
 
 # 1. Установленная программа: exe и библиотеки рядом, ничего не распаковывается при запуске.
 Write-Host "Пульс ПК $version — программа для установки ($mode)…"
-$appOut = Publish 'app' $false @()
+# Без сжатия внутри exe и с готовым кодом: на диске больше (187 вместо 74 МБ), зато в памяти на ~90 МБ меньше и окно открывается
+# на треть быстрее (замер 24.11.2026). Установщик и архив сжаты сами.
+$appOut = Publish 'app' $false $false @()
 $appFiles = @(Get-ChildItem $appOut -File | Where-Object { $_.Extension -in '.exe', '.dll' })
 $other = @(Get-ChildItem $appOut -File | Where-Object { $_.Extension -notin '.exe', '.dll' })
 if ($other) { Write-Warning ("В установленную программу не входят файлы: " + ($other.Name -join ', ')) }
@@ -216,7 +216,7 @@ try {
 
 # 2. Установщик: один файл, внутри — архив из шага 1.
 Write-Host "Пульс ПК $version — установщик…"
-$publish = Publish 'setup' $true @("-p:AppPayload=$payload")
+$publish = Publish 'setup' $true $true @("-p:AppPayload=$payload")
 $exe = Join-Path $publish 'PulsePC.exe'
 $extra = Get-ChildItem $publish -File | Where-Object { $_.Name -ne 'PulsePC.exe' }
 if ($extra) { Write-Warning ("Кроме exe в публикации установщика лежат файлы: " + ($extra.Name -join ', ')) }
@@ -257,7 +257,7 @@ else {
 }
 # ------------------------------------------------------------------ переносная версия
 # Те же файлы, что ставит установщик (сборка 1), в папке PulsePC-Portable архива, и portable.txt рядом с программой.
-# Подписи нет: переносная версия не обновляется сама (раздел «Новые версии» даёт ссылку на страницу выпусков).
+# Подписи нет: переносная версия не обновляется сама (раздел «Обновление программы» даёт ссылку на страницу выпусков).
 function New-PortableZip([System.IO.FileInfo[]]$files, [string]$zipPath, [string]$ver) {
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
     $bom = New-Object System.Text.UTF8Encoding $true

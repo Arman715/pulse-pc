@@ -285,6 +285,8 @@ public sealed class HealthWatch : Notifier
             string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (profile.Length > 3) text = Regex.Replace(text, Regex.Escape(profile), "%USERPROFILE%", RegexOptions.IgnoreCase);
             // Профили других учётных записей (программа могла записать путь, запущенная от имени администратора).
+            // Сначала имя папки целиком (в имени бывает пробел), потом — как есть до пробела.
+            text = Regex.Replace(text, @"[A-Za-z]:\\Users\\[^\\""'<>|:\r\n]{1,60}(?=\\)", "%USERPROFILE%", RegexOptions.IgnoreCase);
             text = Regex.Replace(text, @"[A-Za-z]:\\Users\\[^\\\s""'<>|:]+", "%USERPROFILE%", RegexOptions.IgnoreCase);
             Word(ref text, Environment.UserName, "%USERNAME%");
             Word(ref text, Environment.MachineName, "%COMPUTERNAME%");

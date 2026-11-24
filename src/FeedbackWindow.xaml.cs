@@ -124,10 +124,13 @@ public partial class FeedbackWindow : Window
 
     private async void ShotScreen_Click(object sender, RoutedEventArgs e)
     {
+        var (state, left, top) = (WindowState, Left, Top);
+        if (state == WindowState.Maximized) (left, top) = (RestoreBounds.Left, RestoreBounds.Top);
         try
         {
-            // Окно отзыва на снимке не нужно: прячем на время снимка.
-            Opacity = 0;
+            // Окно отзыва на снимке не нужно: на время снимка уводим его за край экрана (непрозрачность у такого окна даёт чёрный прямоугольник).
+            WindowState = WindowState.Normal;
+            Left = -32000; Top = -32000;
             await Task.Delay(350);
             var area = System.Windows.Forms.SystemInformation.VirtualScreen;
             using var bmp = new System.Drawing.Bitmap(area.Width, area.Height);
@@ -137,7 +140,7 @@ public partial class FeedbackWindow : Window
             AddPng(L.T("Весь экран"), ms.ToArray());
         }
         catch (Exception ex) { Note(L.T("Не удалось снять экран: ") + ex.Message); }
-        finally { Opacity = 1; Activate(); }
+        finally { Left = left; Top = top; WindowState = state; Activate(); }
     }
 
     private void ShotFile_Click(object sender, RoutedEventArgs e)
@@ -146,7 +149,7 @@ public partial class FeedbackWindow : Window
         {
             Title = L.T("Снимки экрана"),
             Filter = L.T("Картинки") + " (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp",
-            Multiselect = true,
+            Multiselect = true, RestoreDirectory = true,
         };
         if (dialog.ShowDialog(this) != true) return;
         foreach (string file in dialog.FileNames)
@@ -169,11 +172,11 @@ public partial class FeedbackWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && kind == Feedback.Kind.Problem && Clipboard.ContainsImage())
+        if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && kind == Feedback.Kind.Problem)
         {
             try
             {
-                var img = Clipboard.GetImage();
+                var img = Clipboard.ContainsImage() ? Clipboard.GetImage() : null;
                 if (img != null) { AddImage(L.T("Из буфера обмена"), img); e.Handled = true; }
             }
             catch { }
@@ -302,7 +305,7 @@ public partial class FeedbackWindow : Window
         Scroll.ScrollToTop();
     }
 
-    /// <summary>Кнопки почт: последняя выбранная — первой и красной, остальные — обычные.</summary>
+    /// <summary>Кнопки почт: последняя выбранная — первой. Все обычные: главная (красная) кнопка — «Написать в Telegram».</summary>
     private void BuildMailButtons()
     {
         MailServices.Children.Clear();
@@ -313,7 +316,6 @@ public partial class FeedbackWindow : Window
         foreach (var s in order)
         {
             var b = new Button { Content = Feedback.ServiceName(s), Margin = new Thickness(0, 0, 10, 8) };
-            if (s == order[0] && settings?.Get("feedback.mail") is { Length: > 0 }) b.Style = (Style)FindResource("Primary");
             if (s == Feedback.Service.App) b.ToolTip = L.T("Outlook, Thunderbird, «Почта» Windows — если письма вы отправляете из программы на компьютере");
             b.Click += (_, _) =>
             {

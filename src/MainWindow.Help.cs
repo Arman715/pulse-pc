@@ -157,6 +157,8 @@ public partial class MainWindow
     {
         if (target == "scan") { ShowScan(); return; }
         if (target == "whyslow") { WhySlow_Click(this, new RoutedEventArgs()); return; }
+        if (target == "bot") { try { Services.Feedback.OpenTelegram(); } catch { } return; }
+        if (target.StartsWith("url:https://", StringComparison.Ordinal)) { try { Services.GameLibrary.OpenAsUser(target[4..]); } catch { } return; }
         OpenTarget(target);
     }
 }

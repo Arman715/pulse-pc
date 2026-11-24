@@ -51,9 +51,24 @@ public sealed class HistoryLog
     public void Save()
     {
         lastSave = DateTime.Now;        // и при ошибке: следующая попытка — через 5 минут, а не на каждом такте
+        Write(points.ToArray());
+    }
+
+    private static readonly object fileGate = new();
+    private static long written;
+
+    private static void Write(HistoryPoint[] copy)
+    {
         try
         {
-            AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(points, Json));
+            lock (fileGate)
+            {
+                // Запоздавшая фоновая запись не затирает более свежую (при выходе).
+                long last = copy.Length > 0 ? copy[^1].T.Ticks : 0;
+                if (last < written) return;
+                written = last;
+                AtomicFile.WriteAllText(FilePath, JsonSerializer.Serialize(copy, Json));
+            }
             Health.Ok("История");
         }
         catch (Exception ex) { Health.Fail("История", L.F("сохранение: {0}", ex.Message)); }
@@ -74,7 +89,13 @@ public sealed class HistoryLog
         if (!double.IsNaN(temp) && temp > tempMax) tempMax = temp;
         if (ramUsedGb > 0) { ramSum += ramUsedGb; ramN++; }
 
-        if ((now - lastSave).TotalMinutes >= 5) Save();
+        if ((now - lastSave).TotalMinutes >= 5)
+        {
+            // На ходу — в фоне: запись на медленный диск не должна задерживать окно.
+            lastSave = now;
+            var copy = points.ToArray();
+            Task.Run(() => Write(copy));
+        }
     }
 
     private void Flush()

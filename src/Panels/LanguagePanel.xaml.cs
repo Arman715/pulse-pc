@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using PulsePC.Services;
 
@@ -32,6 +32,21 @@ public partial class LanguagePanel : UserControl, ISystemPanel
         AutoCaption.Text = L.En
             ? (winEn ? "now: English · сейчас: английский" : "now: Russian · сейчас: русский")
             : (winEn ? "сейчас: английский · now: English" : "сейчас: русский · now: Russian");
+        // Строка меню на языке плитки — рисуется сама и переводом интерфейса не меняется.
+        string[] ru = { "Обзор", "Сессии", "История", "Сеть" }, en = { "Overview", "Sessions", "History", "Network" };
+        RuMenu.Items = ru;
+        EnMenu.Items = en;
+        AutoMenu.Items = winEn ? en : ru;
+    }
+
+    /// <summary>Пилюля у заголовка: язык выбран вручную или берётся из Windows (на обоих языках).</summary>
+    private void ShowPill()
+    {
+        bool auto = OptAuto.IsChecked == true;
+        Pill.Kind = PkKind.Good;
+        Pill.Text = auto
+            ? (L.En ? "same as Windows · как в Windows" : "как в Windows · same as Windows")
+            : (L.En ? "chosen manually · выбран вручную" : "выбран вручную · chosen manually");
     }
 
     public void Attach(PanelHost host)
@@ -43,6 +58,7 @@ public partial class LanguagePanel : UserControl, ISystemPanel
         OptEn.IsChecked = saved == "en";
         OptAuto.IsChecked = saved is not ("ru" or "en");
         loading = false;
+        ShowPill();
         UpdateRestart();
     }
 
@@ -54,6 +70,7 @@ public partial class LanguagePanel : UserControl, ISystemPanel
         string value = OptRu.IsChecked == true ? "ru" : OptEn.IsChecked == true ? "en" : null;
         host.Settings.Set(L.SettingKey, value);
         host.Settings.Save();
+        ShowPill();
         UpdateRestart();
     }
 

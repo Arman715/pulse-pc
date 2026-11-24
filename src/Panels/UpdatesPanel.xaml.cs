@@ -1,24 +1,35 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using PulsePC.Services;
 
 namespace PulsePC.Panels;
 
-/// <summary>Раздел «Обновления Windows»: пауза обновлений и перезагрузок на время игры, состояние служб сейчас.</summary>
+/// <summary>
+/// Раздел «Обновления Windows»: пауза обновлений и перезагрузок на время игры, состояние служб сейчас.
+/// Вид: вердикт с пилюлей, переключатели карточками, период активности на шкале суток, службы карточками.
+/// </summary>
 public partial class UpdatesPanel : UserControl, ISystemPanel
 {
-    /// <summary>Строка показаний: название, пояснение и состояние справа.</summary>
+    /// <summary>Карточка службы: название, пояснение, состояние и его смысл.</summary>
     public sealed class Fact
     {
         public string Title { get; set; } = "";
         public string Hint { get; set; } = "";
         public string Value { get; set; } = "";
+        public PkKind Kind { get; set; }
+        public bool Held { get; set; }
     }
 
     private PanelHost host;
 
-    public UpdatesPanel() => InitializeComponent();
+    public UpdatesPanel()
+    {
+        InitializeComponent();
+        SizeChanged += (_, _) => Layout();
+    }
 
     public void Attach(PanelHost h)
     {
@@ -45,12 +56,23 @@ public partial class UpdatesPanel : UserControl, ISystemPanel
         });
     }
 
+    private void Layout()
+    {
+        double w = Root.ActualWidth > 0 ? Root.ActualWidth : ActualWidth;
+        if (w <= 0) return;
+        GV.Cols(GuardGrid, w >= 760 ? 2 : 1, 10);
+        GV.Two(LeadGrid, DayCard, LastCard, w >= 820, 16);
+        if (GV.Find<UniformGrid>(ServiceList) is { } g) g.Columns = w >= 820 ? 3 : 1;
+        GV.Cols(NowGrid, w >= 760 ? 2 : 1, 10);
+    }
+
     private void Show(UpdateState st)
     {
         if (st == null)
         {
             State.Text = L.T("Не удалось прочитать состояние обновлений.");
-            NowList.ItemsSource = null;
+            Pill.Visibility = Visibility.Collapsed;
+            ServiceList.ItemsSource = null;
             GuardToggle.IsEnabled = false; NoRebootToggle.IsEnabled = false;
             return;
         }
@@ -61,6 +83,11 @@ public partial class UpdatesPanel : UserControl, ISystemPanel
             : st.Guard ? L.T("В игре обновления ставятся на паузу.")
             : st.NoReboot ? L.T("В игре Windows не перезагрузит компьютер.")
             : L.T("Защита от обновлений во время игры выключена.");
+        (Pill.Text, Pill.Kind) = holding ? (GameHooks.Game.Length > 0 ? L.F("идёт игра · {0}", GameHooks.Game) : L.T("идёт игра"), PkKind.Accent)
+            : st.Guard && st.NoReboot ? (L.T("включена"), PkKind.Good)
+            : st.Guard || st.NoReboot ? (L.T("включена частично"), PkKind.Good)
+            : (L.T("выключена"), PkKind.Warn);
+        Pill.Visibility = Visibility.Visible;
 
         GuardToggle.IsChecked = st.Guard;
         NoRebootToggle.IsChecked = st.NoReboot;
@@ -71,34 +98,45 @@ public partial class UpdatesPanel : UserControl, ISystemPanel
         if (st.Last == null) { LastText.Text = L.T("Ещё не было."); LastWhen.Text = ""; }
         else { LastText.Text = st.LastText; LastWhen.Text = When(st.Last.Value); }
 
-        var now = new List<Fact>();
-        foreach (var x in st.Services) now.Add(new Fact { Title = x.Title, Hint = x.Hint, Value = x.Value });
+        // Службы карточками.
+        ServiceList.ItemsSource = st.Services.Select(x => new Fact
+        {
+            Title = x.Title, Hint = x.Hint, Value = x.Value, Held = x.Held && x.State == "stopped",
+            Kind = x.Held && x.State == "stopped" ? PkKind.Accent : x.State == "running" ? PkKind.Good : x.State is "unknown" ? PkKind.Warn : PkKind.Neutral,
+        }).ToList();
 
         bool loaderOff = st.Services.Any(x => x.Name == "DoSvc" && x.State is "stopped" or "missing");
-        now.Add(new Fact
-        {
-            Title = L.T("Загрузка обновлений"),
-            Hint = st.Downloading < 0 ? L.T("Windows не ответила, качает ли она что-нибудь.")
-                : st.Downloading == 0 ? (loaderOff ? L.T("Служба загрузки не запущена, Windows сейчас ничего не качает.") : L.T("Windows сейчас ничего не качает."))
-                : L.F("Windows качает {0}, осталось {1}. В игре это отнимает скорость интернета и нагружает диск.", Fmt.Plural(st.Downloading, "файл", "файла", "файлов"), Fmt.Size(st.DownloadLeftBytes)),
-            Value = st.Downloading < 0 ? L.T("не удалось узнать") : st.Downloading == 0 ? L.T("не идёт") : L.T("идёт"),
-        });
-        now.Add(new Fact
-        {
-            Title = L.T("Перезагрузка для установки"),
-            Hint = st.RebootPending ? L.T("Обновления скачаны и ждут перезагрузки. Перезагрузите компьютер сами, когда будет удобно, — тогда Windows не выберет время за вас.")
-                : L.T("Для установки обновлений перезагрузка не нужна."),
-            Value = st.RebootPending ? L.T("нужна") : L.T("не нужна"),
-        });
-        now.Add(new Fact
-        {
-            Title = L.T("Период активности"),
-            Hint = L.T("В эти часы Windows не перезагружает компьютер ради обновлений.")
-                   + (st.HoursShifted ? " " + L.F("Сейчас сдвинут на время игры; был {0}.", st.HoursWas) : "")
-                   + (st.HoursPolicy ? " " + L.T("Задан политикой организации — программа его не меняет.") : ""),
-            Value = st.HoursStart == null || st.HoursEnd == null ? L.T("не задан") : $"{st.HoursStart:00}:00–{st.HoursEnd:00}:00",
-        });
-        NowList.ItemsSource = now;
+        LoadCard.Text = st.Downloading < 0 ? L.T("Windows не ответила, качает ли она что-нибудь.")
+            : st.Downloading == 0 ? (loaderOff ? L.T("Служба загрузки не запущена, Windows сейчас ничего не качает.") : L.T("Windows сейчас ничего не качает."))
+            : L.F("Windows качает {0}, осталось {1}. В игре это отнимает скорость интернета и нагружает диск.", Fmt.Plural(st.Downloading, "файл", "файла", "файлов"), Fmt.Size(st.DownloadLeftBytes));
+        LoadWord.Text = st.Downloading < 0 ? L.T("не удалось узнать") : st.Downloading == 0 ? L.T("не идёт") : L.T("идёт");
+        LoadWord.Kind = st.Downloading > 0 ? PkKind.Warn : PkKind.Neutral;
+        LoadCard.Tone = st.Downloading > 0 ? PkKind.Warn : PkKind.Neutral;
+
+        RebootCard.Text = st.RebootPending ? L.T("Обновления скачаны и ждут перезагрузки. Перезагрузите компьютер сами, когда будет удобно, — тогда Windows не выберет время за вас.")
+            : L.T("Для установки обновлений перезагрузка не нужна.");
+        RebootWord.Text = st.RebootPending ? L.T("нужна") : L.T("не нужна");
+        RebootWord.Kind = st.RebootPending ? PkKind.Warn : PkKind.Good;
+        RebootCard.Tone = st.RebootPending ? PkKind.Warn : PkKind.Neutral;
+
+        // Период активности: число, шкала суток, подписи.
+        var now = DateTime.Now;
+        HoursText.Text = st.HoursStart == null || st.HoursEnd == null ? L.T("не задан") : $"{st.HoursStart:00}:00–{st.HoursEnd:00}:00";
+        (int? A, int? B) was = (null, null);
+        if (st.HoursShifted && Regex.Match(st.HoursWas ?? "", @"(\d{1,2}):\d{2}\D+(\d{1,2}):\d{2}") is { Success: true } m)
+            was = (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) % 24, int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) % 24);
+        bool inGame = st.InGame && GameHooks.InGame && GameHooks.StartedAt != DateTime.MinValue;
+        double nowH = now.Hour + now.Minute / 60.0;
+        double gameH = inGame ? (now - GameHooks.StartedAt).TotalHours >= 24 ? (nowH + 0.01) % 24 : GameHooks.StartedAt.Hour + GameHooks.StartedAt.Minute / 60.0 : double.NaN;
+        Day.Set(st.HoursStart, st.HoursEnd, was.A, was.B, nowH, gameH);
+        KeyWas.Visibility = st.HoursShifted && st.HoursWas.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        KeyWasText.Text = L.F("был до игры: {0}", st.HoursWas);
+        KeyGame.Visibility = inGame ? Visibility.Visible : Visibility.Collapsed;
+        KeyNowText.Text = L.F("сейчас {0:HH:mm}", now);
+        HoursNote.Text = L.T("В эти часы Windows не перезагружает компьютер ради обновлений.")
+                         + (st.HoursShifted ? " " + L.F("Сейчас сдвинут на время игры; был {0}.", st.HoursWas) : "")
+                         + (st.HoursPolicy ? " " + L.T("Задан политикой организации — программа его не меняет.") : "");
+        Layout();
     }
 
     private void GuardToggle_Click(object sender, RoutedEventArgs e)

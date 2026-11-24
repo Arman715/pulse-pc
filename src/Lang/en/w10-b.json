@@ -14,7 +14,7 @@
   "Диск занимал {0} ({1})": "The disk was busy with {0} ({1})",
   "Диспетчер окон Windows": "Desktop Window Manager",
   "Для сравнения — самая неровная, {0} (плавность {1:0}):": "For comparison, the roughest one, {0} (smoothness {1:0}):",
-  "Драйвер видеокарты сбрасывался во время игры ({0}): экран на секунду гас, игра могла вылететь. Если это повторяется — смотрите раздел «Драйвер» на вкладке «Система».": "The graphics driver reset during the game ({0}): the screen went dark for a second and the game could crash. If it keeps happening, see the “Driver” section on the “System” tab.",
+  "Драйвер видеокарты сбрасывался во время игры ({0}): экран на секунду гас, игра могла вылететь. Если это повторяется — смотрите раздел «Сбои драйвера» на вкладке «Система».": "The graphics driver reset during the game ({0}): the screen went dark for a second and the game could crash. If it keeps happening, see the “Driver” section on the “System” tab.",
   "Драйвер видеокарты: тогда {0}, в этой — {1}.": "Graphics driver: {0} then, {1} in this one.",
   "Заметка к той сессии: «{0}».": "Note on that session: “{0}”.",
   "Заметных отличий в условиях нет: драйвер, схема питания и свободная память те же. Разница — скорее в самой игре (карта, режим, сервер).": "No noticeable difference in conditions: same driver, power plan and free memory. The difference is more likely in the game itself (map, mode, server).",

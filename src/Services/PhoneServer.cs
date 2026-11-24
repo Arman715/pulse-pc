@@ -340,7 +340,7 @@ public static class PhoneServer
             {
                 string exe = Environment.ProcessPath ?? "";
                 string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-                string script =
+                string script = Shell.SafeModules +
                     "$p = '" + exe.Replace("'", "''") + "'; " +
                     "$r = Get-NetFirewallApplicationFilter -All | Where-Object { [Environment]::ExpandEnvironmentVariables($_.Program) -ieq $p } | Get-NetFirewallRule | " +
                     "Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' }; " +
@@ -381,7 +381,7 @@ public static class PhoneServer
             if (!categoriesStale && categories != null && (now - categoriesAt).TotalMinutes < 5) return categories;
             if ((now - categoriesFailedAt).TotalSeconds < 60) return categories;      // недавно не вышло — не дёргаем PowerShell каждые 20 секунд
             string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
-            const string script = "Get-NetConnectionProfile | ForEach-Object { '' + $_.InterfaceIndex + ' ' + [int]$_.NetworkCategory }";
+            const string script = Shell.SafeModules + "Get-NetConnectionProfile | ForEach-Object { '' + $_.InterfaceIndex + ' ' + [int]$_.NetworkCategory }";
             string b64 = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             var (code, output) = Shell.Run(ps, "-NoProfile -NonInteractive -EncodedCommand " + b64, 20000);
             var map = new Dictionary<int, int>();

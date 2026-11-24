@@ -25,13 +25,18 @@ public sealed class TrayIcon : IDisposable
         alertsItem.CheckedChanged += (_, _) => { settings.AlertsEnabled = alertsItem.Checked; settings.Save(); };
         closeToTrayItem = new WinForms.ToolStripMenuItem(L.T("При закрытии сворачивать к часам")) { CheckOnClick = true, Checked = settings.CloseToTray };
         closeToTrayItem.CheckedChanged += (_, _) => { settings.CloseToTray = closeToTrayItem.Checked; settings.Save(); };
+        // «Записывать игры» можно переключить и на вкладке «Сессии»: отметка берётся из настроек при каждом открытии меню.
+        var recordItem = new WinForms.ToolStripMenuItem(L.T("Записывать игры")) { CheckOnClick = true, Checked = settings.RecordSessions };
         var fpsItem = new WinForms.ToolStripMenuItem(L.T("Записывать FPS в играх")) { CheckOnClick = true, Checked = settings.RecordFps };
+        recordItem.Click += (_, _) => { settings.RecordSessions = recordItem.Checked; settings.Save(); fpsItem.Enabled = recordItem.Checked; SettingsChanged?.Invoke(); };
         fpsItem.CheckedChanged += (_, _) => { settings.RecordFps = fpsItem.Checked; settings.Save(); SettingsChanged?.Invoke(); };
+        menu.Opening += (_, _) => { recordItem.Checked = settings.RecordSessions; fpsItem.Enabled = settings.RecordSessions; };
         // Оверлей поверх игры: настройка программы, состояние берётся у службы при каждом открытии меню.
         var overlayItem = new WinForms.ToolStripMenuItem(L.T("Оверлей поверх игры")) { CheckOnClick = true };
         overlayItem.Click += (_, _) => { try { Overlay.SetEnabled(overlayItem.Checked); } catch (Exception ex) { Log.Error("оверлей из меню у часов", ex); } };
         menu.Opening += (_, _) => { overlayItem.Checked = Overlay.Enabled; overlayItem.Enabled = Overlay.Ready; };
         menu.Items.Add(alertsItem);
+        menu.Items.Add(recordItem);
         menu.Items.Add(fpsItem);
         menu.Items.Add(overlayItem);
         menu.Items.Add(closeToTrayItem);

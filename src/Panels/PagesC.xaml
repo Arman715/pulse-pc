@@ -1,0 +1,174 @@
+<!-- Общие детали страниц группы c (макет c-clean-tune): «Очистка», «Оптимизация», «Автозагрузка», «Установленные программы».
+     Подключается в Resources этих страниц: <ResourceDictionary Source="/PulsePC;component/Panels/PagesC.xaml"/>. -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:pn="clr-namespace:PulsePC.Panels">
+
+    <pn:SizePartConverter x:Key="SizePart"/>
+    <pn:TweakIconConverter x:Key="TweakIcon"/>
+    <pn:RevertedConverter x:Key="Reverted"/>
+    <pn:InitialConverter x:Key="Initial"/>
+    <pn:StartupMarkConverter x:Key="StartupMark"/>
+    <pn:AppInkConverter x:Key="AppInk"/>
+    <pn:TuneMarkConverter x:Key="TuneMark"/>
+
+    <!-- Флажок карточки: квадрат 18, отмеченный — залит акцентом (как .cbx в макете). -->
+    <Style x:Key="CCheck" TargetType="CheckBox">
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="VerticalAlignment" Value="Top"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusDash}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <Grid Background="Transparent">
+                        <Border x:Name="box" Width="18" Height="18" BorderBrush="{DynamicResource LineStrong}" BorderThickness="1" CornerRadius="3" Background="Transparent"/>
+                        <Path x:Name="tick" Width="18" Height="18" Data="M 5,9.2 L 7.8,12 L 13.2,6.2" Stroke="{DynamicResource OnRed}" StrokeThickness="2" Visibility="Collapsed"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Ink2}"/></Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="box" Property="Background" Value="{DynamicResource Accent}"/>
+                            <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                            <Setter TargetName="tick" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="box" Property="Opacity" Value="0.45"/><Setter TargetName="tick" Property="Opacity" Value="0.6"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Квадрат-значок 36×36 с контуром (карточки настроек, плановая очистка). -->
+    <Style x:Key="CIconBox" TargetType="Border">
+        <Setter Property="Width" Value="36"/>
+        <Setter Property="Height" Value="36"/>
+        <Setter Property="CornerRadius" Value="10"/>
+        <Setter Property="Background" Value="{DynamicResource Track}"/>
+        <Setter Property="VerticalAlignment" Value="Top"/>
+        <Setter Property="Margin" Value="0,0,12,0"/>
+    </Style>
+    <Style x:Key="CIcon" TargetType="Path">
+        <Setter Property="Width" Value="18"/>
+        <Setter Property="Height" Value="18"/>
+        <Setter Property="Stretch" Value="Uniform"/>
+        <Setter Property="Stroke" Value="{DynamicResource Ink2}"/>
+        <Setter Property="StrokeThickness" Value="1.5"/>
+        <Setter Property="StrokeStartLineCap" Value="Round"/>
+        <Setter Property="StrokeEndLineCap" Value="Round"/>
+        <Setter Property="StrokeLineJoin" Value="Round"/>
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <!-- Текст под заголовком карточки. -->
+    <Style x:Key="CCap" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+        <Setter Property="FontSize" Value="12.5"/>
+        <Setter Property="LineHeight" Value="18"/>
+    </Style>
+
+    <!-- Подпись-строка страницы: «ОЧИСТКА · ВРЕМЕННЫЕ ФАЙЛЫ И КЭШ» с линией снизу. -->
+    <Style x:Key="CCrumb" TargetType="Border">
+        <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+        <Setter Property="BorderThickness" Value="0,0,0,1"/>
+        <Setter Property="Padding" Value="0,0,0,10"/>
+        <Setter Property="Margin" Value="0,0,0,18"/>
+    </Style>
+
+    <!-- Плитка списка (игры, игры с настройками): рамка, выбранная — акцентом в 2 px, название акцентом. -->
+    <Style x:Key="CTile" TargetType="ListBoxItem">
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="Foreground" Value="{DynamicResource Ink1}"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                    <Border x:Name="b" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                            CornerRadius="{DynamicResource CardCorner}" Padding="12,9,12,9" Margin="0,0,0,6">
+                        <ContentPresenter/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource LineStrong}"/></Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                            <Setter TargetName="b" Property="BorderThickness" Value="2"/>
+                            <Setter TargetName="b" Property="Padding" Value="11,8,11,8"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <!-- Та же плитка в сетке (без нижнего отступа — промежутки даёт AutoGrid). -->
+    <Style x:Key="CGridTile" TargetType="ListBoxItem" BasedOn="{StaticResource CTile}">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                    <Border x:Name="b" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                            CornerRadius="{DynamicResource CardCorner}" Padding="12,9,12,9">
+                        <ContentPresenter/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource LineStrong}"/></Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                            <Setter TargetName="b" Property="BorderThickness" Value="2"/>
+                            <Setter TargetName="b" Property="Padding" Value="11,8,11,8"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Необратимое действие залитой кнопкой (макет: «Очистить 4,2 ГБ», «Удалить» в подтверждении). -->
+    <Style x:Key="CDanger" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Background" Value="{DynamicResource Bad}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Base}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Bad}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid x:Name="root">
+                        <Border x:Name="face" Background="{TemplateBinding Background}" CornerRadius="{DynamicResource PriCorner}"/>
+                        <Border x:Name="hover" Background="{DynamicResource Base}" CornerRadius="{DynamicResource PriCorner}" Opacity="0"/>
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="hover" Property="Opacity" Value="0.12"/></Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="root" Property="RenderTransform"><Setter.Value><TranslateTransform Y="1"/></Setter.Value></Setter>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="face" Property="Background" Value="{DynamicResource Track}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource Ink4}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Тихая кнопка: рамка сильной линией (макет .btn.ghost). -->
+    <Style x:Key="CGhost" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="BorderBrush" Value="{DynamicResource LineStrong}"/>
+    </Style>
+
+    <!-- Нижняя панель действий страницы. -->
+    <Style x:Key="CActions" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource Base}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+        <Setter Property="BorderThickness" Value="0,1,0,0"/>
+        <Setter Property="Padding" Value="32,12,32,12"/>
+    </Style>
+
+    <!-- Точка «в порядке». -->
+    <Style x:Key="COk" TargetType="Ellipse">
+        <Setter Property="Width" Value="9"/>
+        <Setter Property="Height" Value="9"/>
+        <Setter Property="Fill" Value="{DynamicResource Good}"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+</ResourceDictionary>

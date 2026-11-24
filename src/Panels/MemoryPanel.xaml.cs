@@ -27,16 +27,26 @@ public partial class MemoryPanel : UserControl, ISystemPanel
         InitializeComponent();
         // Единица у чисел — на языке программы (перевод разметки до частей NumberText не доходит).
         foreach (var n in new[] { NowUsed, NowStandby, NowFree, NowAvail, WorstMin, AvgMin }) n.Unit = Fmt.GbUnit;
-        SwatchStandby.Fill = SegmentBar.Pattern(0, true);
         foreach (int gb in MemoryBoost.Thresholds)
         {
-            var rb = new RadioButton { Style = (Style)FindResource("Range"), GroupName = "MemThreshold", Content = $"{gb}{Nb}{Fmt.GbUnit}", Tag = gb };
+            var rb = new RadioButton { Style = (Style)FindResource("PkSeg"), GroupName = "MemThreshold", Content = $"{gb}{Nb}{Fmt.GbUnit}", Tag = gb, FontSize = 12.5 };
             rb.Checked += Threshold_Checked;
             ThresholdChoice.Children.Add(rb);
         }
         tick.Tick += (_, _) => Refresh(++tickCount % 3 == 0);
         IsVisibleChanged += (_, _) => { if (IsVisible && host != null) { tick.Start(); Refresh(true); } else tick.Stop(); };
         MemoryBoost.Done += r => host?.Ui(() => ShowResult(r));
+        SizeChanged += (_, _) => Layout();
+    }
+
+    /// <summary>Широко — «доступно» рядом с полосой, процессы в две колонки, советы в ряд; узко — в одну колонку.</summary>
+    private void Layout()
+    {
+        double w = Root.ActualWidth > 0 ? Root.ActualWidth : ActualWidth;
+        if (w <= 0) return;
+        GV.Two(LeadGrid, HeroCard, BarCard, w >= 820, 16);
+        if (GV.Find<System.Windows.Controls.Primitives.UniformGrid>(ProcList) is { } g) g.Columns = w >= 900 ? 2 : 1;
+        GV.Cols(TipGrid, w >= 760 ? 3 : 1, 10);
     }
 
     public void Attach(PanelHost h)
@@ -141,8 +151,6 @@ public partial class MemoryPanel : UserControl, ISystemPanel
         bool on = host.Settings.GetBool(MemoryBoost.KAuto);
         int t = MemoryBoost.Threshold(host.Settings);
         Bar.Threshold = on ? t : double.NaN;
-        ThresholdKey.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-        ThresholdKeyText.Text = L.F("порог авторежима: доступно {0} ГБ", t);
     }
 
     // ================================================================== сейчас
@@ -166,6 +174,8 @@ public partial class MemoryPanel : UserControl, ISystemPanel
     {
         if (!st.Ok) { State.Text = L.T("Память не читается."); return; }
         double avail = st.AvailGb, total = st.TotalGb;
+        (Pill.Text, Pill.Kind) = avail < 1.5 ? (L.T("мало"), PkKind.Bad) : avail < 3 ? (L.T("впритык"), PkKind.Warn) : (L.T("хватает"), PkKind.Good);
+        Pill.Visibility = Visibility.Visible;
         State.Text = avail < 1.5 ? L.F("Памяти мало: программам доступно {0} из {1}.", MemoryBoost.Num(avail), MemoryBoost.Gb(total))
                    : avail < 3 ? L.F("Памяти впритык: доступно {0} из {1}.", MemoryBoost.Num(avail), MemoryBoost.Gb(total))
                    : L.F("Сейчас программам доступно {0} из {1}.", MemoryBoost.Num(avail), MemoryBoost.Gb(total));
@@ -174,8 +184,8 @@ public partial class MemoryPanel : UserControl, ISystemPanel
         NowAvail.Value = avail;
         NowStandby.Value = st.HasLists ? st.StandbyGb : double.NaN;
         NowFree.Value = st.HasLists ? st.FreeGb : double.NaN;
-        NowAvail.Foreground = avail < 1.5 ? Palette.Warn : Palette.Ink1;
-        TotalDim.Text = MemoryBoost.Num(total) + " " + Fmt.GbUnit;
+        NowAvail.SetResourceReference(ForegroundProperty, avail < 1.5 ? "Bad" : avail < 3 ? "Warn" : "Ink1");
+        TotalLabel.Source = L.T("ВСЯ ПАМЯТЬ") + " · " + MemoryBoost.Num(total) + " " + Fmt.GbUnit.ToUpper(L.Culture);
 
         if (st.HasLists)
         {
@@ -198,6 +208,9 @@ public partial class MemoryPanel : UserControl, ISystemPanel
         public string Name { get; init; }
         public string Count { get; init; }
         public string Note { get; init; }
+        public string CountGap => string.IsNullOrEmpty(Count) ? "" : " ";
+        public string NoteGap => string.IsNullOrEmpty(Note) ? "" : "  ";
+        public PkKind Kind { get; init; }
         public double Share { get; init; }
         public string Size { get; init; }
     }
@@ -212,6 +225,7 @@ public partial class MemoryPanel : UserControl, ISystemPanel
             Note = t.Name.Equals("Memory Compression", StringComparison.OrdinalIgnoreCase) ? L.T("сжатая память Windows")
                  : MemoryBoost.IsSystem(t.Name) ? L.T("системное, не сжимается") : "",
             Share = (double)t.Bytes / max,
+            Kind = MemoryBoost.IsSystem(t.Name) ? PkKind.Neutral : PkKind.Accent,
             Size = t.Bytes >= 1000L << 20 ? MemoryBoost.Gb(t.Bytes / Fmt.Gib) : Fmt.Size(t.Bytes).Replace(" ", Nb),
         }).ToList();
     }
@@ -252,6 +266,7 @@ public partial class MemoryPanel : UserControl, ISystemPanel
         public string Game { get; init; }
         public string Count { get; init; }
         public string Short { get; init; }
+        public Brush ShortInk { get; init; }
         public Visibility MarkVisible { get; init; }
         public string Worst { get; init; }
         public Brush WorstInk { get; init; }
@@ -263,6 +278,7 @@ public partial class MemoryPanel : UserControl, ISystemPanel
         var sh = MemoryBoost.Shortage(all);
         GamesEmpty.Visibility = sh.Measured == 0 ? Visibility.Visible : Visibility.Collapsed;
         GamesBody.Visibility = sh.Measured == 0 ? Visibility.Collapsed : Visibility.Visible;
+        GamesHead.Note = "";
         if (sh.Measured == 0) return;
 
         ShortCount.Text = L.Pick($"{sh.Short} из {sh.Measured}", $"{sh.Short} of {sh.Measured}");
@@ -274,6 +290,8 @@ public partial class MemoryPanel : UserControl, ISystemPanel
         var chrono = all.OrderBy(s => s.Start).TakeLast(MinRamStrip.MaxBars).ToList();
         Strip.SetData(chrono.Select(s => s.MinRamGb).ToArray(), MemoryBoost.ShortGb);
         string day = L.Pick("d MMMM", "MMMM d");
+        if (all.Count > 0)
+            GamesHead.Note = Fmt.Plural(all.Count, "сессия", "сессии", "сессий") + " · " + L.F("с {0}", all.Min(s => s.Start).ToString(day, L.Culture));
         StripFrom.Text = chrono.Count > 0 ? chrono[0].Start.ToString(day, L.Culture) : "";
         StripTo.Text = chrono.Count > 0 ? chrono[^1].Start.ToString(day, L.Culture) + (all.Count > chrono.Count ? L.F(" · последние {0} из {1}", chrono.Count, all.Count) : "") : "";
 
@@ -288,6 +306,7 @@ public partial class MemoryPanel : UserControl, ISystemPanel
                     Count = Fmt.Plural(n, "сессия", "сессии", "сессий") + " · " + Fmt.Duration(TimeSpan.FromSeconds(g.Sum(s => s.Duration.TotalSeconds))),
                     Short = L.Pick($"{bad} из {n}", $"{bad} of {n}"),
                     MarkVisible = bad > 0 ? Visibility.Visible : Visibility.Collapsed,
+                    ShortInk = bad > 0 ? Palette.Warn : Palette.Ink1,
                     // 0,95 не округляется до «1,0»: иначе число выглядит выше порога, хотя ниже.
                     Worst = worst < MemoryBoost.ShortGb ? worst.ToString("0.00", L.Culture) + Nb + Fmt.GbUnit : MemoryBoost.Gb(worst),
                     WorstInk = worst < MemoryBoost.ShortGb ? Palette.Warn : Palette.Ink1,
@@ -302,62 +321,14 @@ public partial class MemoryPanel : UserControl, ISystemPanel
 }
 
 /// <summary>
-/// Полоса-сечение памяти: занято — тушь, кэш ожидания — штриховка 45°, пусто — бумага. Рамка 1 тушью.
-/// Порог авторежима (если включён) — охристая пунктирная вертикаль: левее неё доступной памяти меньше порога.
-/// </summary>
-public sealed class MemoryBar : FrameworkElement
-{
-    private double total, used, standby, free;
-    private static readonly Pen Frame = Ink.Pen(Palette.Ink1, 1);
-    private static readonly Brush Hatch = SegmentBar.Pattern(0, true);
-    private double threshold = double.NaN;
-
-    public double Threshold { get => threshold; set { threshold = value; InvalidateVisual(); } }
-
-    public void Set(double totalGb, double usedGb, double standbyGb, double freeGb)
-    {
-        total = totalGb; used = Math.Max(0, usedGb); standby = Math.Max(0, standbyGb); free = Math.Max(0, freeGb);
-        InvalidateVisual();
-    }
-
-    protected override Size MeasureOverride(Size s) => new(0, double.IsNaN(Height) ? 16 : Height);
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        double w = ActualWidth, h = ActualHeight;
-        if (w <= 2 || h <= 2) return;
-        if (total > 0)
-        {
-            double sum = Math.Max(total, used + standby + free);
-            double xUsed = Math.Round(w * used / sum), xStandby = Math.Round(w * (used + standby) / sum);
-            if (xUsed > 0) dc.DrawRectangle(Palette.Ink1, null, new Rect(0, 0, xUsed, h));
-            if (xStandby > xUsed)
-            {
-                dc.DrawRectangle(Hatch, null, new Rect(xUsed, 0, xStandby - xUsed, h));
-                dc.DrawRectangle(Palette.Ink1, null, new Rect(xStandby, 0, 1, h));
-            }
-            if (!double.IsNaN(threshold) && threshold < total)
-            {
-                double x = Math.Round(w * (total - threshold) / sum) + 0.5;
-                var pen = new Pen(Palette.Warn, 1.5) { DashStyle = new DashStyle(new[] { 2.0, 1.5 }, 0) };
-                pen.Freeze();
-                dc.DrawLine(pen, new Point(x, -5), new Point(x, h + 5));
-            }
-        }
-        dc.DrawRectangle(null, Frame, new Rect(0.5, 0.5, w - 1, h - 1));
-    }
-}
-
-/// <summary>
-/// Столбики «сколько памяти оставалось доступно» по сессиям, старые слева. Порог (1 ГБ) — охристая пунктирная линия
-/// с полосой WarnTint под ней; столбики ниже порога — штриховка охрой (состояние не передаётся одним цветом).
+/// Столбики «сколько памяти оставалось доступно» по сессиям, старые слева. Порог (1 ГБ) — пунктир цвета предупреждения;
+/// столбики ниже порога — штриховка тем же цветом (состояние не передаётся одним цветом).
 /// </summary>
 public sealed class MinRamStrip : FrameworkElement
 {
     public const int MaxBars = 40;
     private double[] values = Array.Empty<double>();
     private double limit = 1;
-    private static readonly Typeface Axis = new(new FontFamily("Cascadia Mono, Consolas"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
 
     public void SetData(double[] v, double threshold)
     {
@@ -366,76 +337,51 @@ public sealed class MinRamStrip : FrameworkElement
         InvalidateVisual();
     }
 
-    protected override Size MeasureOverride(Size s) => new(0, double.IsNaN(Height) ? 110 : Height);
-
-    private static Brush warnHatch;
-    private static Brush WarnHatch
-    {
-        get
-        {
-            if (warnHatch != null) return warnHatch;
-            var g = new GeometryGroup();
-            g.Children.Add(new LineGeometry(new Point(0, 4), new Point(4, 0)));
-            var b = new DrawingBrush(new GeometryDrawing(null, new Pen(Palette.Warn, 1), g))
-            {
-                TileMode = TileMode.Tile, Viewport = new Rect(0, 0, 4, 4), ViewportUnits = BrushMappingMode.Absolute,
-                Viewbox = new Rect(0, 0, 4, 4), ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.None,
-            };
-            b.Freeze();
-            return warnHatch = b;
-        }
-    }
+    protected override Size MeasureOverride(Size s) => new(0, double.IsNaN(Height) ? 120 : Height);
 
     protected override void OnRender(DrawingContext dc)
     {
         double w = ActualWidth, h = ActualHeight;
         if (w <= 40 || h <= 20) return;
-        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         const double left = 34, top = 6, bottom = 1;
         double plotW = w - left, plotH = h - top - bottom;
         double max = Math.Max(4, Math.Ceiling(values.DefaultIfEmpty(0).Max()));
         double Y(double gb) => Math.Round(top + plotH * (1 - Math.Clamp(gb, 0, max) / max));
 
-        // Сетка по гигабайтам (через 1 или 2 ГБ) и подписи слева.
+        // Сетка по гигабайтам (через 1 или 2 ГБ) и подписи слева; у порога — «1 ГБ».
         int step = max > 8 ? 2 : 1;
-        var grid = Ink.Pen(Palette.GridMinor, 1);
-        for (int g = 0; g <= max; g += step)
+        var grid = GV.P(GV.B(this, "Line"), 1);
+        var ink3 = GV.B(this, "Ink3");
+        for (int g = step; g <= max; g += step)
         {
             double y = Y(g) + 0.5;
-            if (g > 0) dc.DrawLine(grid, new Point(left, y), new Point(w, y));
-            var t = new FormattedText(g.ToString(CultureInfo.CurrentCulture), CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Axis, 10.5, Palette.Ink3, dpi);
-            dc.DrawText(t, new Point(left - 8 - t.Width, y - t.Height / 2));
+            if (Math.Abs(g - limit) > 0.01) dc.DrawLine(grid, new Point(left, y), new Point(w, y));
+            var t = GV.Text(this, g.ToString(CultureInfo.CurrentCulture) + (Math.Abs(g - limit) < 0.01 ? " " + Fmt.GbUnit : ""), 11, ink3, "Din");
+            dc.DrawText(t, new Point(0, y - t.Height / 2));
         }
-        // Порог: полоса под ним и пунктир.
-        double yl = Y(limit);
-        dc.DrawRectangle(Palette.WarnTint, null, new Rect(left, yl, plotW, Y(0) - yl));
-        var dash = new Pen(Palette.Warn, 1) { DashStyle = new DashStyle(new[] { 4.0, 3.0 }, 0) };
-        dash.Freeze();
-        dc.DrawLine(dash, new Point(left, yl + 0.5), new Point(w, yl + 0.5));
+        double yl = Y(limit) + 0.5;
+        dc.DrawLine(GV.P(GV.B(this, "Warn"), 1, new[] { 4.0, 4.0 }), new Point(left, yl), new Point(w, yl));
 
         // Столбики.
         int n = values.Length;
         if (n > 0)
         {
             double slot = plotW / Math.Max(n, 12);
-            double bw = Math.Max(3, Math.Min(18, Math.Round(slot * 0.55)));
+            double bw = Math.Max(3, Math.Min(28, Math.Round(slot - 6)));
             double x0 = w - n * slot;     // прижаты вправо: справа — последние
-            var warnPen = Ink.Pen(Palette.Warn, 1);
+            var bar = GV.A(this, "Ink1", 0.55);
+            var hatch = GV.Hatch(GV.B(this, "Warn"), 6, 2, GV.A(this, "Warn", 0.22));
+            double r = GV.Corner(this, 1.5);
             for (int i = 0; i < n; i++)
             {
                 double x = Math.Round(x0 + i * slot + (slot - bw) / 2);
                 double y = Y(values[i]), yb = Y(0);
                 if (yb - y < 1) y = yb - 1;
-                var r = new Rect(x, y, bw, yb - y);
-                if (values[i] < limit)
-                {
-                    dc.DrawRectangle(WarnHatch, null, r);
-                    dc.DrawRectangle(null, warnPen, new Rect(x + 0.5, y + 0.5, bw - 1, Math.Max(0, yb - y - 1)));
-                }
-                else dc.DrawRectangle(Palette.Ink1, null, r);
+                var rect = new Rect(x, y, bw, yb - y);
+                dc.DrawRoundedRectangle(values[i] < limit ? hatch : bar, null, rect, r, r);
             }
         }
         // Ось.
-        dc.DrawRectangle(Palette.LineStrong, null, new Rect(left, Y(0), plotW, 1));
+        dc.DrawRectangle(GV.B(this, "LineStrong"), null, new Rect(left, Y(0), plotW, 1));
     }
 }

@@ -251,16 +251,30 @@ internal static partial class Scenes
         var fr = d.Box(P(440, -3, 0), P(CW, CH, CD + 4));
         d.Batch(() =>
         {
-            d.HatchOn(fr.Right, new[] { Q(8, 10), Q(CD - 4, 10), Q(CD - 4, CH - 16), Q(8, CH - 16) }, 45, 7, Ink.Fine);
-            d.HatchOn(fr.Right, new[] { Q(8, 10), Q(CD - 4, 10), Q(CD - 4, CH - 16), Q(8, CH - 16) }, -45, 7, Ink.Fine);
-            d.RectOn(fr.Right, 8, 10, CD - 12, CH - 26, Shade.None, Ink.Detail);
-            // вентиляторы за сеткой
+            d.HatchOn(fr.Right, new[] { Q(8, 10), Q(CD - 4, 10), Q(CD - 4, CH - 8), Q(8, CH - 8) }, 45, 7, Ink.Fine);
+            d.HatchOn(fr.Right, new[] { Q(8, 10), Q(CD - 4, 10), Q(CD - 4, CH - 8), Q(8, CH - 8) }, -45, 7, Ink.Fine);
+            d.RectOn(fr.Right, 8, 10, CD - 12, CH - 18, Shade.None, Ink.Detail);
+            // рамки передних вентиляторов
             foreach (double yc in new[] { 165.0, 287.0, 409.0 })
-            {
                 d.PathOn(fr.Right, Draft.Circle2(105, yc, 56, 48), Ink.Detail, true);
-                d.PathOn(fr.Right, Draft.Circle2(105, yc, 18, 32), Ink.Detail, true);
-            }
         });
+        // Передние вентиляторы видны сквозь сетку: настоящие лопасти (программа их вращает), сетка — поверх них.
+        if (fr.Right.Visible)
+        {
+            double[] turn = { 6, 20, 34 };
+            var fronts = new[] { 165.0, 287.0, 409.0 };
+            for (int k = 0; k < fronts.Length; k++)
+                d.Fan(fr.Right.At(105, fronts[k], 0.3), fr.Right.U, fr.Right.V, 17, 51, 7, 40, turn[k], 0.78, 2);
+            d.Begin();
+            d.Batch(() =>
+            {
+                // та же сетка, что на панели (те же линии), — лопасти оказываются за ней
+                d.HatchOn(fr.Right, new[] { Q(8, 10), Q(CD - 4, 10), Q(CD - 4, CH - 8), Q(8, CH - 8) }, 45, 7, Ink.Fine);
+                d.HatchOn(fr.Right, new[] { Q(8, 10), Q(CD - 4, 10), Q(CD - 4, CH - 8), Q(8, CH - 8) }, -45, 7, Ink.Fine);
+                foreach (double yc in fronts) d.PathOn(fr.Right, Draft.Circle2(105, yc, 56, 48), Ink.Detail, true);
+            });
+            d.NoHit();
+        }
         // верхняя панель с сеткой и кнопками
         var top = d.Box(P(0, CH, 0), P(CW, CH + 4, CD + 4));
         d.Batch(() =>

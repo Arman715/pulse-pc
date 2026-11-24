@@ -22,6 +22,15 @@ if (-not $RunId) {
     $RunId = [long]$id
 }
 
+# Подписывается только сборка ровно того коммита, на который указывает метка: после переноса метки «последней успешной»
+# ещё могла оставаться сборка прежнего кода, а сборка чужого запроса с веткой того же имени не должна подписаться никогда.
+$tagSha = gh api "repos/$Repo/commits/$tag" --jq '.sha'
+if ($LASTEXITCODE -ne 0 -or -not $tagSha) { throw "Метки $tag на GitHub нет." }
+$run = gh run view $RunId --repo $Repo --json headSha,event,conclusion | ConvertFrom-Json
+if ($run.headSha -ne $tagSha) { throw "Сборка $RunId — коммита $($run.headSha), а метка $tag указывает на $tagSha. Дождитесь сборки метки." }
+if ($run.event -notin 'push', 'workflow_dispatch') { throw "Сборка $RunId запущена событием «$($run.event)» — такие не подписываются." }
+if ($run.conclusion -ne 'success') { throw "Сборка $RunId не завершилась успешно." }
+
 $dir = Join-Path $here "dist\$tag"
 if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
 New-Item -ItemType Directory $dir -Force | Out-Null

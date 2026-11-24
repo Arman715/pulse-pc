@@ -12,7 +12,7 @@ namespace PulsePC;
 /// </summary>
 public partial class MainWindow
 {
-    private DockPanel cautiousMark;
+    private StackPanel cautiousMark;
     private TextBlock cautiousText;
     private Button cautiousButton;
     private bool cautiousHooked;
@@ -31,13 +31,13 @@ public partial class MainWindow
         if (cautiousMark == null)
         {
             if (!show || SessWhen.Parent is not Panel parent) return;
-            cautiousMark = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
-            cautiousButton = new Button { Style = (Style)FindResource("Link"), Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Top };
-            cautiousButton.Click += (_, _) => CautiousButton_Click();
-            DockPanel.SetDock(cautiousButton, Dock.Right);
-            cautiousMark.Children.Add(cautiousButton);
+            cautiousMark = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
             cautiousText = new TextBlock { Style = (Style)FindResource("Caption"), TextWrapping = TextWrapping.Wrap };
             cautiousMark.Children.Add(cautiousText);
+            // Ссылка — сразу под своей строкой, слева: так видно, к чему она относится.
+            cautiousButton = new Button { Style = (Style)FindResource("Link"), Margin = new Thickness(0, 2, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+            cautiousButton.Click += (_, _) => CautiousButton_Click();
+            cautiousMark.Children.Add(cautiousButton);
             int after = behaviorMark != null && parent.Children.Contains(behaviorMark) ? parent.Children.IndexOf(behaviorMark) : parent.Children.IndexOf(SessWhen);
             parent.Children.Insert(after + 1, cautiousMark);
         }

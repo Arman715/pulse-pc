@@ -24,9 +24,21 @@ public static class WindowFit
     /// дальше — там и такого размера, как его оставили (если тот монитор ещё подключён). Плюс масштаб по настройке Windows
     /// «Увеличить текст» («Специальные возможности» → «Размер текста»): программа на WPF сама её не учитывает.
     /// </summary>
-    public static void AttachMain(Window w, Services.AppSettings settings)
+    /// <returns>Поставить окно на место — для скрытого запуска (hidden): пока окно за краем экрана, его место и размер не трогаются.</returns>
+    public static Action AttachMain(Window w, Services.AppSettings settings, Func<bool> hidden)
     {
         double scale = TextScale();
+        void Place()
+        {
+            var area = WorkArea(w);
+            if (!RestoreBounds(w, settings, area))
+            {
+                // Первый запуск: 72 % ширины и 82 % высоты рабочей области, но не меньше задуманного и не больше 1600×1100.
+                w.Width = Math.Clamp(area.Width * 0.72, w.Width, Math.Max(w.Width, 1600 * Math.Max(1, scale)));
+                w.Height = Math.Clamp(area.Height * 0.82, w.Height, Math.Max(w.Height, 1100 * Math.Max(1, scale)));
+            }
+            Fit(w, keepPosition: false);
+        }
         w.SourceInitialized += (_, _) =>
         {
             var area = WorkArea(w);
@@ -41,16 +53,11 @@ public static class WindowFit
                     w.Width *= scale; w.Height *= scale;
                 }
             }
-            if (!RestoreBounds(w, settings, area))
-            {
-                // Первый запуск: 72 % ширины и 82 % высоты рабочей области, но не меньше задуманного и не больше 1600×1100.
-                w.Width = Math.Clamp(area.Width * 0.72, w.Width, Math.Max(w.Width, 1600 * Math.Max(1, scale)));
-                w.Height = Math.Clamp(area.Height * 0.82, w.Height, Math.Max(w.Height, 1100 * Math.Max(1, scale)));
-            }
-            Fit(w, keepPosition: false);
+            if (!hidden()) Place();
         };
-        w.Loaded += (_, _) => Fit(w, keepPosition: true);
-        w.Closing += (_, _) => SaveBounds(w, settings);
+        w.Loaded += (_, _) => { if (!hidden()) Fit(w, keepPosition: true); };
+        w.Closing += (_, _) => { if (!hidden()) SaveBounds(w, settings); };
+        return () => { Place(); Fit(w, keepPosition: true); };
     }
 
     /// <summary>Множитель «Размер текста» Windows (1 — обычный).</summary>

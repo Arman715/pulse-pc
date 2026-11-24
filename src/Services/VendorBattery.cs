@@ -60,6 +60,8 @@ internal static partial class VendorBattery
         public bool NotInGame;
         /// <summary>Проверено этой программой на настоящем устройстве.</summary>
         public bool Tested;
+        /// <summary>Марка уже в названии модели (общий протокол разных марок, Compx): к названию не добавляется.</summary>
+        public bool NameHasBrand;
         public Func<Port, int, Reading> Read;
 
         public bool Matches(DeviceBattery.HidIface d)
@@ -259,6 +261,9 @@ internal static partial class VendorBattery
     /// <summary>Марки, у которых программа знает свой протокол заряда.</summary>
     internal static string BrandsText => string.Join(", ", Protocols.Select(p => p.Brand).Distinct());
 
+    /// <summary>Устройство с таким VID:PID есть в известных протоколах (тогда оно не «незнакомое»).</summary>
+    internal static bool Knows(int vid, int pid) => Protocols.Any(p => p.Vid == vid && (p.Models == null || p.Models.Any(m => m.Pid == pid)));
+
     /// <summary>Один опрос всех известных устройств. inGame — идёт игра; quiet — проверка тишины в звуковом устройстве (для проверок — подставная).</summary>
     internal static List<DeviceCharge> Read(List<DeviceBattery.HidIface> hid, bool inGame, List<string> log, Func<string, bool?> quiet = null)
     {
@@ -282,11 +287,13 @@ internal static partial class VendorBattery
                 // Геймпадов одной модели может быть два (вдвоём, по кабелю и по Bluetooth) — у каждого подключения своя строка.
                 string key = "hid:" + hw + (proto.Passive ? ":" + (uint)iface.Group.GetHashCode() : "");
                 if (!proto.Passive && (res.Any(x => x.Hw == hw && x.Known) || unsupported.Contains(hw))) continue;   // то же устройство через другой интерфейс
-                string name = DeviceBattery.FriendlyName(kind, string.IsNullOrEmpty(model?.Name) ? DeviceBattery.CleanModel(product) : model.Name, proto.Brand);
+                string name = DeviceBattery.FriendlyName(kind, string.IsNullOrEmpty(model?.Name) ? DeviceBattery.CleanModel(product) : model.Name, proto.NameHasBrand ? "" : proto.Brand);
                 DeviceCharge Make(Reading r, string note) => new()
                 {
                     Key = key, Name = name, Kind = kind, Percent = r.Percent, Charging = r.Percent != null ? r.Charging : null, Approx = r.Approx,
-                    Source = L.F("протокол {0}", proto.Brand), Note = note ?? "", Hw = hw,
+                    Source = L.F("протокол {0}", proto.Brand), Hw = hw,
+                    // Заряд по напряжению (G435, Cloud Flight, Cloud Stinger Core) — пояснение, почему «≈», если другого пояснения нет.
+                    Note = !string.IsNullOrEmpty(note) ? note : r.Approx && r.Percent != null ? DeviceBattery.VoltageNote : "",
                 };
 
                 DateTime asked;

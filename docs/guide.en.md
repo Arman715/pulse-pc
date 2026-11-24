@@ -173,13 +173,16 @@ Individual settings live here. The list is on the left, the selected section on 
 | **Display** | whether the monitor runs at its real refresh rate (144, 165 Hz), G-SYNC / FreeSync, HDR |
 | **Keyboard and mouse** | mouse acceleration, mouse polling rate, blocking the Windows key in games |
 | **Sound** | quick switching between headphones and speakers |
-| **Driver** | the graphics driver version and its crashes |
+| **Driver crashes** | graphics driver crashes and cleaning its cache |
 | **NVIDIA settings per game** | a driver profile for each game |
 | **Fans** | graphics card fan speed, your own curve, statistics, a dust reminder |
 | **Startup apps** | what starts together with Windows |
 | **Visual effects** | unnecessary Windows animations and transparency |
 | **Page file** | whether it's set up correctly |
-| **Updates (app)** | the driver, the BIOS and the app itself |
+| **Drivers** | what is installed, what is newer in the official catalogs, and the BIOS; the app only gives links |
+| **Lighting** | colors and effects of the board and devices, scenarios, and restoring the previous lighting |
+| **Overlay** | what to show over the game, where and how large |
+| **Program update** | a new version of Pulse PC |
 | **Upgrade advice** | what will actually help in your games |
 | **Electricity** | what an hour of gaming and a month of use cost — enter your own rate |
 | **Phone panel** | FPS and temperature on your phone's screen, on your home network |
@@ -188,7 +191,7 @@ Individual settings live here. The list is on the left, the selected section on 
 ## 10. Updating and uninstalling
 
 **Updating.** Once a day the app checks for a new version. If there is one, you get a notification in the tray and an
-**Update** button in **System** → **Updates (app)**. Before installing, the app verifies the checksum and the author's signature of the downloaded file.
+**Update** button in **System** → **Program update**. Before installing, the app verifies the checksum and the author's signature of the downloaded file.
 
 **Uninstalling.** Windows **Settings** → **Apps** → **Installed apps** → **Pulse PC** → **Uninstall**.
 In the uninstaller you can tick "also delete the session history and settings". Windows settings you changed through the app

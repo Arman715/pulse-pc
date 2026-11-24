@@ -1,5 +1,6 @@
 ﻿using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using PulsePC.Services;
 
 namespace PulsePC;
@@ -13,9 +14,13 @@ public partial class MainWindow
         // Плановая очистка — только по явному согласию (ключ clean.weekly.optin); прежнее «включено по умолчанию» не считается.
         AutoCleanCheck.IsChecked = Cleaner.WeeklyOptedIn(settings);
         AutoRestoreCheck.IsEnabled = AutoCleanCheck.IsEnabled = admin;
-        TweakCells.Cells = TweakCells.LayoutCells = tweaks.Count;
+        // Оттенки рамок карточек (смесь двух кистей темы): отмеченная категория, сброшенная настройка, запись автозагрузки.
+        PageClean.Resources["CleanOnEdge"] = PulsePC.Panels.CInk.Mix("Line", "Accent", 0.45);
+        PageTweaks.Resources["TweakMissEdge"] = PulsePC.Panels.CInk.Mix("Line", "Warn", 0.6);
+        StartupBody.Resources["StartupOnEdge"] = PulsePC.Panels.CInk.Mix("Line", "Ink1", 0.3);
         UpdateRevertedBar();
         UpdateAutoCleanText();
+        UpdateCleanSelection();
     }
 
     // ================================================================== сброшенные настройки
@@ -32,6 +37,27 @@ public partial class MainWindow
         // В списке — русские названия настроек (ключи), на экран — перевод.
         RevertedText.Text = left.Count == 0 ? "" : L.F("Обновление Windows сбросило: {0}.", string.Join("; ", left.Select(L.T)));
         BtnRestoreTweaks.IsEnabled = admin;
+        TweakPill.Text = L.F("обновление Windows сбросило {0}", Fmt.Plural(left.Count, "настройку", "настройки", "настроек"));
+        TweakPill.Visibility = left.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        // Пометки «сброшено обновлением Windows» у карточек и жёлтые клетки счёта.
+        PulsePC.Panels.RevertedConverter.Titles.Clear();
+        foreach (var t in left) PulsePC.Panels.RevertedConverter.Titles.Add(t);
+        foreach (var t in tweaks)
+        {
+            if (TweakList.ItemContainerGenerator.ContainerFromItem(t) is not ContentPresenter cp || cp.ContentTemplate == null) continue;
+            if (cp.ContentTemplate.FindName("card", cp) is FrameworkElement card)
+                System.Windows.Data.BindingOperations.GetBindingExpression(card, FrameworkElement.TagProperty)?.UpdateTarget();
+            if (cp.ContentTemplate.FindName("RevChip", cp) is FrameworkElement chip)
+                System.Windows.Data.BindingOperations.GetBindingExpression(chip, UIElement.VisibilityProperty)?.UpdateTarget();
+        }
+        UpdateTweakCells();
+    }
+
+    /// <summary>Клетки счёта «Оптимизации»: применена — тушью, сброшена обновлением Windows — охрой со штриховкой.</summary>
+    private void UpdateTweakCells()
+    {
+        var reverted = settings.RevertedTweaks ?? new List<string>();
+        TweakCells.SetStates(tweaks.Select(t => t.Applied == true ? 1 : reverted.Contains(t.Title) ? 2 : 0));
     }
 
     /// <summary>
@@ -40,6 +66,7 @@ public partial class MainWindow
     /// </summary>
     private async void BtnRestoreTweaks_Click(object sender, RoutedEventArgs e)
     {
+        if (applyingTweaks) return;
         var names = settings.RevertedTweaks ?? new List<string>();
         var moved = names.Where(n => !tweaks.Any(t => t.Title == n)).ToList();
         if (moved.Count > 0)
@@ -65,7 +92,7 @@ public partial class MainWindow
     }
 
     // ================================================================== ссылка на пункт очистки
-    /// <summary>Открыть «Очистку», где отмечен только этот пункт (ссылка из раздела «Драйвер» для кэша шейдеров).</summary>
+    /// <summary>Открыть «Очистку», где отмечен только этот пункт (ссылка из раздела «Сбои драйвера» для кэша шейдеров).</summary>
     private void OpenCleanFor(string title)
     {
         SelectTab(PgClean);
@@ -88,6 +115,10 @@ public partial class MainWindow
         settings.AutoCleanWeekly = AutoCleanCheck.IsChecked == true;
         settings.Save();
         UpdateAutoCleanText();
+        // Пометка «раз в неделю» у карточек — только пока плановая очистка включена.
+        var weekly = Cleaner.WeeklyItems(settings).Select(i => i.Title).ToHashSet();
+        foreach (var i in cleanAll) i.Weekly = weekly.Contains(i.Title);
+        CleanList.Items.Refresh();
     }
 
     private void UpdateAutoCleanText()
@@ -134,10 +165,12 @@ public partial class MainWindow
 
     private void BtnTuneRescan_Click(object sender, RoutedEventArgs e) => LoadTunes(notify: false);
 
+    private bool tuneAgain;
+
     /// <summary>Найти игры и их настройки в фоне. notify — сообщить у часов о новых рекомендациях.</summary>
     private void LoadTunes(bool notify)
     {
-        if (tuning) return;
+        if (tuning) { tuneAgain = true; return; }
         tuning = true;
         string keep = (TuneList.SelectedItem as GameTune)?.Game;
         var snapshot = sessions.ToList();
@@ -156,6 +189,8 @@ public partial class MainWindow
                 TuneList.SelectedItem = tunes.FirstOrDefault(t => t.Game == keep) ?? tunes.FirstOrDefault();
                 if (tuneMessage != null) { TuneResult.Text = tuneMessage; tuneMessage = null; }
                 if (notify) NotifyNewTunes();
+                // Пока искали, настройки сменили (применили или вернули): показать уже новые.
+                if (tuneAgain) { tuneAgain = false; LoadTunes(notify: false); }
             });
         });
     }
@@ -200,11 +235,23 @@ public partial class MainWindow
         TuneNote.Text = t.CanEdit
             ? ((t.Changes.Count == 0 ? L.T("Всё, что программа проверяет в этой игре, уже настроено как надо.") + " " : "") + t.Note).Trim()
             : t.Note;
+        TuneOk.Visibility = t.CanEdit && t.Changes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        TuneNote.Foreground = (Brush)FindResource(t.Changes.Count > 0 || !t.CanEdit ? "Ink2" : "Ink1");
+        TuneBackupNote.Visibility = t.HasBackup ? Visibility.Visible : Visibility.Collapsed;
+        BtnTuneApply.Content = t.Changes.Count > 0 ? L.T("Применить отмеченные") + " · " + t.Changes.Count(c => c.Selected) : L.T("Применить отмеченные");
         BtnTuneApply.Visibility = t.CanEdit && t.Changes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var c in t.Changes) { c.PropertyChanged -= TuneChange_Changed; c.PropertyChanged += TuneChange_Changed; }
         BtnTuneRestore.Visibility = t.HasBackup ? Visibility.Visible : Visibility.Collapsed;
         TuneButtons.Visibility = BtnTuneApply.Visibility == Visibility.Visible || t.HasBackup ? Visibility.Visible : Visibility.Collapsed;
         TuneResult.Text = "";
         Motion.Reveal(TuneDetail, 0, 6);
+    }
+
+    /// <summary>Отметили или сняли рекомендацию — число на кнопке «Применить отмеченные».</summary>
+    private void TuneChange_Changed(object sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (TuneList.SelectedItem is GameTune t && t.Changes.Count > 0)
+            BtnTuneApply.Content = L.T("Применить отмеченные") + " · " + t.Changes.Count(c => c.Selected);
     }
 
     private bool settingTuneMode;

@@ -14,6 +14,8 @@ public partial class App : Application
         // администратора — только заданные для этого процесса, а не постоянные переменные пользователя (HKCU\Environment):
         // их может записать любая программа без прав, и автозапуск с правами взял бы данные из её папки.
         DropUserOverrides();
+        // Текущая папка — своя, а не та, из которой запустили: короткие имена программ и библиотек из чужой папки не возьмутся.
+        try { if (!e.Args.Any(a => a.StartsWith("--", StringComparison.Ordinal) && a != "--minimized")) Environment.CurrentDirectory = AppContext.BaseDirectory; } catch { }
         // Переносная версия (portable.txt рядом с программой): история и настройки — в папке Data рядом с ней.
         // Самым первым: до всего, что читает настройки или пишет журнал. Установщик и удаление так не запускаются.
         if (Services.SetupRequest.Parse(e.Args, Environment.ProcessPath) == null) Services.Portable.Apply(Environment.ProcessPath);
@@ -40,9 +42,11 @@ public partial class App : Application
         // Язык интерфейса: выбор из настроек («Система» → «Язык») или язык Windows. До первого окна, в том числе установщика.
         bool selfTest = e.Args.Any(a => a is "--selftest" or "--feature-test");
         try { L.Init(selfTest ? "ru" : Services.AppSettings.LanguageSetting()); } catch (Exception ex) { Log.Error("язык интерфейса", ex); }
+        LabelCase.Remember();
+        LabelCase.Register();
         L.HookWindows();
         // Тема: до первого окна, чтобы все стили и чертежи взяли её цвета.
-        try { Theme.Init(selfTest ? "light" : Services.AppSettings.ThemeSetting()); Theme.Apply(Resources); }
+        try { Theme.Init(selfTest ? "light" : Services.AppSettings.ThemeSetting(), selfTest ? null : Services.AppSettings.StyleSetting()); Theme.Apply(Resources); }
         catch (Exception ex) { Log.Error("тема оформления", ex); }
 
         // Установка и удаление: тот же файл программы. Имя «PulsePC-Setup…» или --setup — установщик, --uninstall — удаление.
@@ -80,7 +84,9 @@ public partial class App : Application
 
         var window = new MainWindow();
         // Автозапуск при входе в Windows: --minimized — сразу к часам, окно покажется по значку.
+        // Окно при этом загружается невидимым: службы (оверлей, заряд, сторож) должны работать и до первого открытия окна.
         if (!e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase))) window.Show();
+        else window.StartHidden();
 
         var showSignal = OpenSignal("PulsePC.Show." + suffix, admin);
         if (showSignal != null)

@@ -6,7 +6,7 @@ using System.Windows.Media.Animation;
 
 namespace PulsePC.Blueprint;
 
-public enum Scene { Pc, Gpu, Cpu, Ram, Storage, Router, Gamepad, Laptop }
+public enum Scene { Pc, Gpu, Cpu, Ram, Storage, Router, Gamepad, Laptop, Board }
 public enum Part { None, Cpu, Gpu, Ram, Storage, Motherboard, Psu }
 
 /// <summary>
@@ -69,8 +69,18 @@ public sealed class BlueprintView : FrameworkElement
     /// <summary>Сцены, которые уже прорисовывались в этом сеансе: повторный Play() только проявляет рисунок.</summary>
     private static readonly HashSet<Scene> drawnOnce = new();
 
+    // Слои для вращающихся вентиляторов: неподвижные куски рисунка — готовые картинки (BitmapCache), лопасти — свои визуалы
+    // с поворотом. Тогда на каждом кадре заново рисуются только лопасти, а не весь рисунок (иначе — целое ядро процессора).
+    private readonly VisualCollection kids;
+    private readonly ContainerVisual sceneLayer = new();
+    private readonly DrawingVisual overlay = new();
+    private object segKey;
+    protected override int VisualChildrenCount => kids.Count;
+    protected override Visual GetVisualChild(int index) => kids[index];
+
     public BlueprintView()
     {
+        kids = new VisualCollection(this) { sceneLayer, overlay };
         SnapsToDevicePixels = false;
         RenderOptions.SetEdgeMode(this, EdgeMode.Unspecified);
         Focusable = false;
@@ -80,9 +90,15 @@ public sealed class BlueprintView : FrameworkElement
         {
             BlueprintLabels.Changed -= OnLabelsChanged;
             BlueprintLabels.Changed += OnLabelsChanged;
+            // Окно ушло на задний план (впереди игра) — вентиляторы останавливаются, вернулось — снова крутятся.
+            Motion.Changed -= StartFans;
+            Motion.Changed += StartFans;
+            StartFans();
             if (labelsSeen != BlueprintLabels.Version) ResetLabels();     // надписи сменились, пока вид был вне окна
         };
-        Unloaded += (_, _) => BlueprintLabels.Changed -= OnLabelsChanged;
+        Unloaded += (_, _) => { BlueprintLabels.Changed -= OnLabelsChanged; Motion.Changed -= StartFans; StartFans(); };
+        // Вентиляторы крутятся, только пока рисунок на экране: в свёрнутом окне и на других вкладках они стоят.
+        IsVisibleChanged += (_, _) => StartFans();
     }
 
     private int labelsSeen = BlueprintLabels.Version;
@@ -141,6 +157,8 @@ public sealed class BlueprintView : FrameworkElement
     {
         public Size Size; public int Version; public double S; public Vector O; public Thickness Pad;
         public ItemCache[] Items; public Vector[] Layers;
+        /// <summary>Поворот лопастей каждого вентилятора (null — вентилятор виден ребром или не вращается).</summary>
+        public Transform[] FanXf; public RotateTransform[] FanRot;
         public double[] RowMin, RowMax; public const double RowH = 2;
         public Rect Bounds0, Bounds1;
         public bool Small;   // мелкий рисунок (до ~220 px): контуры тоньше, гравировки нет
@@ -288,8 +306,175 @@ public sealed class BlueprintView : FrameworkElement
             c.Bounds = bounds;
         }
         BuildProfile(L, m);
+        BuildFans(L, m);
         return L;
 
+    }
+
+    // ───────────────────────────── вентиляторы ─────────────────────────────
+
+    /// <summary>
+    /// Для каждого вентилятора — преобразование «повернуть лопасти в их плоскости»: перенос в центр, A⁻¹ (экран → плоскость
+    /// вентилятора), поворот, A (обратно на экран), перенос назад. Угол меняет анимация (StartFans), сам рисунок не перестраивается.
+    /// </summary>
+    private void BuildFans(Layout L, Model m)
+    {
+        L.FanXf = new Transform[m.Fans.Count];
+        L.FanRot = new RotateTransform[m.Fans.Count];
+        for (int i = 0; i < m.Fans.Count; i++)
+        {
+            var f = m.Fans[i];
+            var a = new Matrix(f.U.X, f.U.Y, f.V.X, f.V.Y, 0, 0);
+            if (Math.Abs(a.Determinant) < 1e-3 * Math.Max(1e-9, f.U.Length * f.V.Length) || !a.HasInverse) continue;   // ребром к зрителю
+            var inv = a; inv.Invert();
+            var c = L.Map(f.C);
+            var rot = new RotateTransform(DebugFanAngle ?? 0);
+            var g = new TransformGroup();
+            g.Children.Add(new TranslateTransform(-c.X, -c.Y));
+            g.Children.Add(new MatrixTransform(inv));
+            g.Children.Add(rot);
+            g.Children.Add(new MatrixTransform(a));
+            g.Children.Add(new TranslateTransform(c.X, c.Y));
+            L.FanXf[i] = g; L.FanRot[i] = rot;
+        }
+        fanSpeed = new double[m.Fans.Count];
+        // Раскладка станет текущей (layout) после возврата из BuildLayout — анимацию запускаем следующим тактом.
+        if (DebugFanAngle == null) Dispatcher.BeginInvoke(new Action(StartFans), System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    /// <summary>Загрузка вентилятора видеокарты, % (NaN — неизвестна: крутится спокойно, как корпусные).</summary>
+    private double gpuFanPct = double.NaN;
+    private double[] fanSpeed = Array.Empty<double>();
+
+    /// <summary>
+    /// Скорость вентиляторов видеокарты на рисунке — по датчику: 0 % — стоят (тихий режим), дальше быстрее с ростом оборотов.
+    /// Корпусные и процессорный крутятся медленно и ровно: их обороты программа не знает.
+    /// </summary>
+    public void SetFanLevel(double gpuPercent)
+    {
+        bool same = double.IsNaN(gpuPercent) ? double.IsNaN(gpuFanPct) : !double.IsNaN(gpuFanPct) && Math.Abs(gpuPercent - gpuFanPct) < 5;
+        if (same) return;
+        gpuFanPct = gpuPercent;
+        StartFans();
+    }
+
+    /// <summary>Оборотов в секунду на рисунке. Настоящие тысячи об/мин глазу не видны — это спокойный условный темп.</summary>
+    public static double FanTurnsPerSecond(bool gpu, double gpuPercent)
+    {
+        const double calm = 0.35;
+        if (!gpu || double.IsNaN(gpuPercent)) return calm;
+        if (gpuPercent < 1) return 0;
+        return 0.15 + Math.Clamp(gpuPercent, 0, 100) / 100 * 1.1;
+    }
+
+    /// <summary>Проверочные снимки: все вентиляторы повёрнуты на этот угол и стоят (null — обычная анимация).</summary>
+    internal double? DebugFanAngle;
+
+    private void StartFans()
+    {
+        var L = layout;
+        if (L?.FanRot == null || model == null) return;
+        if (DebugFanAngle is double fixedDeg)
+        {
+            foreach (var r in L.FanRot) if (r != null) { r.BeginAnimation(RotateTransform.AngleProperty, null); r.Angle = fixedDeg; }
+            return;
+        }
+        bool run = Motion.Ambient && IsVisible && IsLoaded;
+        for (int i = 0; i < L.FanRot.Length; i++)
+        {
+            var rot = L.FanRot[i];
+            if (rot == null || i >= model.Fans.Count) continue;
+            var f = model.Fans[i];
+            double speed = run ? FanTurnsPerSecond(f.Part == Part.Gpu || Scene == Scene.Gpu, gpuFanPct) : 0;
+            if (i < fanSpeed.Length && Math.Abs(fanSpeed[i] - speed) < 1e-6 && (speed == 0) == (rot.HasAnimatedProperties == false) && (speed == 0 || fanFps == Motion.AmbientFps)) continue;
+            if (i < fanSpeed.Length) fanSpeed[i] = speed;
+            double angle = rot.Angle;
+            if (speed <= 0) { rot.BeginAnimation(RotateTransform.AngleProperty, null); rot.Angle = angle; continue; }
+            // Лопасти одинаковые: поворот на один шаг (360° / число лопастей) выглядит так же, как исходный, — анимация замкнута.
+            double stepDeg = 360.0 / Math.Max(1, f.Blades);
+            double from = angle % stepDeg;
+            var anim = new DoubleAnimation(from, from + stepDeg, TimeSpan.FromSeconds(1.0 / f.Blades / speed)) { RepeatBehavior = RepeatBehavior.Forever };
+            Timeline.SetDesiredFrameRate(anim, Motion.AmbientFps);
+            rot.BeginAnimation(RotateTransform.AngleProperty, anim);
+        }
+        fanFps = Motion.AmbientFps;
+        bool live = FansLive(L);
+        if (live != fansLiveDrawn) InvalidateVisual();
+    }
+
+    private bool fansLiveDrawn;
+    private int fanFps;
+
+    /// <summary>Хоть один вентилятор сейчас крутится.</summary>
+    private bool FansLive(Layout L) => L?.FanRot != null && DebugFanAngle == null && L.FanRot.Any(r => r != null && r.HasAnimatedProperties);
+
+    /// <summary>Повороты вентиляторов на этот миг (замороженные копии) — для обычной отрисовки и кэша.</summary>
+    private Transform[] FanSnapshot(Layout L)
+    {
+        if (L.FanXf == null) return null;
+        var r = new Transform[L.FanXf.Length];
+        for (int i = 0; i < r.Length; i++)
+        {
+            if (L.FanXf[i] == null) continue;
+            var t = (Transform)L.FanXf[i].CloneCurrentValue();
+            t.Freeze();
+            r[i] = t;
+        }
+        return r;
+    }
+
+    /// <summary>
+    /// Рисунок слоями по порядку художника: подряд идущие неподвижные элементы — один визуал-картинка, лопасти вентилятора —
+    /// отдельный визуал с поворотом. Перестраивается, только когда меняется вид (подсветка, разнесение, размер).
+    /// </summary>
+    private void BuildSegments(Layout L, double e)
+    {
+        sceneLayer.Children.Clear();
+        var m = model;
+        bool ghostMode = ghostOthers && Scene is Scene.Pc or Scene.Laptop;
+        var shifts = new Transform[L.Layers.Length];
+        for (int i = 0; i < shifts.Length; i++)
+        {
+            var v = L.Layers[i] * e;
+            if (v.LengthSquared > 1e-4) { var t = new TranslateTransform(v.X, v.Y); t.Freeze(); shifts[i] = t; }
+        }
+        var levels = new Dictionary<Part, double>();
+        DrawingVisual cur = null; DrawingContext dc = null; int curFan = -2, curLayer = -1;
+        void Close() { dc?.Close(); dc = null; }
+        foreach (var c in L.Items)
+        {
+            var it = c.It;
+            if (it.IsProjection) continue;
+            if (!levels.TryGetValue(it.Part, out double hl)) { hl = HiLevel(it.Part); levels[it.Part] = hl; }
+            bool ghost = ghostMode && (it.Part != Highlight || it.Part == Part.None);
+            if (ghostMode) hl = 0;
+            int f = it.Fan >= 0 && L.FanXf != null && it.Fan < L.FanXf.Length && L.FanXf[it.Fan] != null ? it.Fan : -1;
+            if (cur == null || f != curFan || (f >= 0 && it.Layer != curLayer))
+            {
+                Close();
+                cur = new DrawingVisual();
+                if (f >= 0)
+                {
+                    // Сначала поворот в плоскости вентилятора (вокруг его центра в собранном виде), потом сдвиг слоя.
+                    var g = new TransformGroup();
+                    g.Children.Add(L.FanXf[f]);
+                    if (shifts[it.Layer] != null) g.Children.Add(shifts[it.Layer]);
+                    cur.Transform = g;
+                    // Лопасти — тоже готовая картинка: поворот двигает картинку, контуры каждый кадр не пересчитываются
+                    // (без этого вращение стоило ~15 % ядра). Чуть крупнее экрана — чтобы при повороте не мылилось.
+                    cur.CacheMode = new BitmapCache(1.5) { SnapsToDevicePixels = false };
+                }
+                else cur.CacheMode = new BitmapCache { SnapsToDevicePixels = false };
+                sceneLayer.Children.Add(cur);
+                dc = cur.RenderOpen();
+                curFan = f; curLayer = it.Layer;
+            }
+            var sh = f < 0 ? shifts[it.Layer] : null;
+            if (sh != null) dc.PushTransform(sh);
+            DrawItem(dc, c, 1, hl, ghost);
+            if (sh != null) dc.Pop();
+        }
+        Close();
     }
 
     private static void Fig(StreamGeometryContext ctx, Point[] pts, bool filled, bool closed)
@@ -378,6 +563,21 @@ public sealed class BlueprintView : FrameworkElement
         if (interactive) dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, ActualWidth, ActualHeight));
 
         double p = Math.Clamp(Progress, 0, 1), e = model.Explodes ? Math.Clamp(Explode, 0, 1) : 0, fade = Fade;
+        bool live = fade >= 1 && p >= 1 && phase == Phase.Idle && HiMix >= 1 && FansLive(L);
+        fansLiveDrawn = live;
+        if (live)
+        {
+            var key = (L, e, Highlight, ghostOthers && Scene is Scene.Pc or Scene.Laptop, BlueprintPalette.Version);
+            if (!Equals(segKey, key)) { BuildSegments(L, e); segKey = key; }
+            using (var odc = overlay.RenderOpen())
+            {
+                DrawDimension(odc, L, e);
+                DrawCallouts(odc, L, e);
+            }
+            return;
+        }
+        if (segKey != null) { sceneLayer.Children.Clear(); segKey = null; }
+        using (overlay.RenderOpen()) { }
         if (fade > 0)
         {
             if (fade < 1) dc.PushOpacity(fade);
@@ -478,6 +678,7 @@ public sealed class BlueprintView : FrameworkElement
             if (v.LengthSquared > 1e-4) { var t = new TranslateTransform(v.X, v.Y); t.Freeze(); shifts[i] = t; }
         }
         var levels = new Dictionary<Part, double>();
+        var fanNow = FanSnapshot(L);
         foreach (var c in L.Items)
         {
             var it = c.It;
@@ -489,7 +690,10 @@ public sealed class BlueprintView : FrameworkElement
             if (ghostMode) hl = 0;
             var sh = shifts[it.Layer];
             if (sh != null) dc.PushTransform(sh);
+            var fx = it.Fan >= 0 && fanNow != null && it.Fan < fanNow.Length ? fanNow[it.Fan] : null;
+            if (fx != null) dc.PushTransform(fx);
             DrawItem(dc, c, t, hl, ghost);
+            if (fx != null) dc.Pop();
             if (sh != null) dc.Pop();
         }
     }

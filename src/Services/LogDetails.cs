@@ -246,7 +246,7 @@ public static class LogDetails
         LogMarks.Disk => L.T("Windows записывает в журнал, когда не может прочитать или записать данные на накопитель, когда пропадает связь с ним или когда находит повреждения файловой системы. Одна-две записи после внезапного выключения бывают и на исправном диске; повторяющиеся ошибки одного диска — признак неисправности диска, кабеля или разъёма."),
         LogMarks.Shutdown => L.T("Компьютер выключился или перезагрузился, не завершив работу: завис, пропало питание, сработала защита блока питания, случился синий экран — или его выключили кнопкой. Windows записывает это после следующего включения."),
         LogMarks.Bsod => L.T("Синий экран — Windows остановилась из-за критической ошибки драйвера или оборудования. Код ошибки и виновный драйвер разобраны в строке «Синие экраны» на вкладке «Диагностика»."),
-        LogMarks.Gpu => L.T("Драйвер видеокарты перестал отвечать, и Windows перезапустила его: экран гас на секунду, игра могла вылететь. Подробный разбор — в разделе «Драйвер» на вкладке «Система»."),
+        LogMarks.Gpu => L.T("Драйвер видеокарты перестал отвечать, и Windows перезапустила его: экран гас на секунду, игра могла вылететь. Подробный разбор — в разделе «Сбои драйвера» на вкладке «Система»."),
         LogMarks.Whea => L.T("WHEA — сообщения самого оборудования об ошибках: процессор, память, шина PCI Express. Исправленные ошибки оборудование исправило само; неисправленные могли вызвать сбой. Чаще всего их причина — разгон, андервольт или профиль памяти XMP/EXPO."),
         LogMarks.Crash => L.T("Программы, которые закрылись с ошибкой. Модуль — та часть, в которой случилась ошибка: если это файл драйвера видеокарты (nvwgf2umx.dll, atidxx64.dll и подобные), виноват драйвер, а не программа."),
         LogMarks.Hang => L.T("Программы, которые перестали отвечать и были закрыты — Windows или вами."),
@@ -293,7 +293,7 @@ public static class LogDetails
                 s.Add(L.T("Уберите разгон и профиль памяти XMP/EXPO, если они включены, и проверьте, повторится ли."));
                 break;
             case LogMarks.Gpu:
-                s.Add(L.T("Откройте раздел «Драйвер» на вкладке «Система»: там видно, на какой версии драйвера были сбои."));
+                s.Add(L.T("Откройте раздел «Сбои драйвера» на вкладке «Система»: там видно, на какой версии драйвера были сбои."));
                 s.Add(L.T("Поставьте другую версию драйвера видеокарты — свежую или, если сбои начались после обновления, прошлую."));
                 s.Add(L.T("Уберите разгон видеокарты, если он есть, и проверьте, плотно ли вставлены разъёмы питания видеокарты."));
                 break;
@@ -308,7 +308,7 @@ public static class LogDetails
                     : events.Where(e => e.App != "").GroupBy(e => e.App, StringComparer.OrdinalIgnoreCase).OrderByDescending(g => g.Count()).Select(g => (g.Key, g.Count())).FirstOrDefault();
                 if (!string.IsNullOrEmpty(first.Item1)) s.Add(L.F("Чаще всего падала «{0}» ({1}). Обновите её или переустановите; у игр — проверьте целостность файлов в лаунчере.", first.Item1, Fmt.Plural(first.Item2, "раз", "раза", "раз")));
                 if (events.Any(e => Regex.IsMatch(e.Module, @"^(nvwgf|nvd3d|nvoglv|nvlddmkm|atidxx|amdxx|aticfx|igd)", RegexOptions.IgnoreCase)))
-                    s.Add(L.T("Ошибка — в модуле драйвера видеокарты: поставьте другую версию драйвера (раздел «Драйвер» на вкладке «Система»)."));
+                    s.Add(L.T("Ошибка — в модуле драйвера видеокарты: поставьте другую версию драйвера (раздел «Драйверы» на вкладке «Система»)."));
                 s.Add(L.T("Если падают разные программы — проверьте память и стабильность: «Диагностика» → «Проверка памяти Windows», и уберите разгон."));
                 break;
             }
@@ -339,14 +339,15 @@ public static class LogDetails
         try
         {
             var k = LogMarks.Kinds[kind];
-            string dir = Path.Combine(Path.GetTempPath(), "PulsePC-logs");
+            // Защищённая папка: во временной любая программа могла бы подменить папку ссылкой, и чистка старых выгрузок прошла бы по ней.
+            string dir = SecureStore.PathOf("logs");
             Directory.CreateDirectory(dir);
             foreach (var old in Directory.GetFiles(dir, "*.evtx")) { try { if (File.GetCreationTime(old) < DateTime.Now.AddDays(-1)) File.Delete(old); } catch { } }
             string file = Path.Combine(dir, $"{kind}-{DateTime.Now:yyyyMMdd-HHmmss}.evtx");
             // Только сами записи: тексты сообщений «Просмотр событий» на этом же компьютере берёт у Windows сам
             // (выгрузка «вместе с сообщениями» на части систем отказывает).
             EventLogSession.GlobalSession.ExportLog(k.Log, PathType.LogName, LogMarks.Query(kind, since), file, true);
-            Process.Start(new ProcessStartInfo("eventvwr.exe", $"/l:\"{file}\"") { UseShellExecute = true });
+            Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "eventvwr.exe"), $"/l:\"{file}\"") { UseShellExecute = !Shell.IsAdmin() })?.Dispose();
             return (true, file);
         }
         catch (Exception ex)

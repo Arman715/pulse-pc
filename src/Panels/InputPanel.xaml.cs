@@ -27,6 +27,17 @@ public partial class InputPanel : UserControl, ISystemPanel
     {
         InitializeComponent();
         Unloaded += (_, _) => StopMeasure();
+        SizeChanged += (_, _) => Layout();
+    }
+
+    /// <summary>Широко — карточки сочетаний в ряд, мыши и указатель по две; узко — в одну колонку.</summary>
+    private void Layout()
+    {
+        double w = Root.ActualWidth > 0 ? Root.ActualWidth : ActualWidth;
+        if (w <= 0) return;
+        GV.Cols(HotGrid, w >= 820 ? 3 : 1, 10);
+        GV.Cols(PointerGrid, w >= 760 ? 2 : 1, 10);
+        if (GV.Find<System.Windows.Controls.Primitives.UniformGrid>(MiceList) is { } g) g.Columns = w >= 680 ? 2 : 1;
     }
 
     public void Attach(PanelHost panelHost)
@@ -56,14 +67,15 @@ public partial class InputPanel : UserControl, ISystemPanel
     {
         hotkeys = hot;
         bool readable = hot != null && hot.Readable;
-        SetMark(StickyMark, StickyWord, readable, hot?.Sticky == true);
-        SetMark(FilterMark, FilterWord, readable, hot?.Filter == true);
-        SetMark(ToggleMark, ToggleWord, readable, hot?.Toggle == true);
+        SetMark(StickyCard, StickyWord, readable, hot?.Sticky == true);
+        SetMark(FilterCard, FilterWord, readable, hot?.Filter == true);
+        SetMark(ToggleCard, ToggleWord, readable, hot?.Toggle == true);
         BtnHotOff.IsEnabled = host.Admin && !busy && readable && hot.Count > 0;
         BtnHotRestore.IsEnabled = host.Admin && !busy && backup;
         if (!readable) HotResult.Text = L.T("Windows не отдала настройки специальных возможностей. Откройте раздел ещё раз.");
 
         SpeedValue.Text = pointer.Ok ? L.F("{0} из 20", pointer.Speed) : "—";
+        SpeedCells.Value = pointer.Ok ? pointer.Speed : 0;
         if (!accelBusy)
         {
             AccelOff.IsChecked = pointer.Ok && !pointer.Acceleration;
@@ -74,17 +86,26 @@ public partial class InputPanel : UserControl, ISystemPanel
         ShowState();
     }
 
-    private static void SetMark(StateMarker mark, TextBlock word, bool readable, bool active)
+    /// <summary>Состояние сочетания на карточке: срабатывает — охрой (рамка и номер), отключено — зелёным.</summary>
+    private static void SetMark(SetCard card, StateWord word, bool readable, bool active)
     {
-        mark.Visibility = readable ? Visibility.Visible : Visibility.Collapsed;
-        mark.Level = active ? Severity.Info : Severity.Ok;
+        word.Kind = !readable ? PkKind.Neutral : active ? PkKind.Warn : PkKind.Good;
         word.Text = !readable ? "—" : active ? L.T("срабатывает") : L.T("отключено");
+        card.Tone = readable && active ? PkKind.Warn : PkKind.Neutral;
     }
 
     /// <summary>Фраза вверху раздела и подпись под переключателем клавиши Win.</summary>
     private void ShowState()
     {
         bool winLock = WinLock.IsChecked == true;
+        bool readable = hotkeys != null && hotkeys.Readable;
+        // Схема клавиатуры и пилюля: сколько клавиш может выбить из игры.
+        Keys.Set(readable ? hotkeys.Sticky : null, readable ? hotkeys.Filter : null, readable ? hotkeys.Toggle : null, winLock);
+        int hits = (readable ? hotkeys.Count : 0) + (winLock ? 0 : 1);
+        (Pill.Text, Pill.Kind) = hits > 0 ? (Fmt.Plural(hits, "помеха", "помехи", "помех"), PkKind.Warn) : (L.T("в игре ничего не выбьет"), PkKind.Good);
+        Pill.Visibility = readable ? Visibility.Visible : Visibility.Collapsed;
+        HotHead.Note = !readable ? "" : hotkeys.Count == 0 ? L.T("все отключены") : Fmt.Plural(hotkeys.Count, "срабатывает", "срабатывают", "срабатывают");
+        WinCard.Tone = winLock ? PkKind.Accent : PkKind.Warn;
         if (hotkeys == null || !hotkeys.Readable) State.Text = L.T("Сочетания прочитать не удалось");
         else if (hotkeys.Count > 0)
         {
@@ -293,7 +314,11 @@ public partial class InputPanel : UserControl, ISystemPanel
 
     private List<InputTuning.MouseDevice> mice = new();
 
-    private sealed record MouseRow(string Title, string Caption, string Mark);
+    private sealed record MouseRow(string Title, string Caption, string Mark)
+    {
+        public bool Measured => Mark.Length > 0;
+        public Visibility MarkVisibility => Mark.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     /// <summary>Список мышей, последний сохранённый замер и совет, если частота низкая.</summary>
     private void ShowMouse()
@@ -305,6 +330,8 @@ public partial class InputPanel : UserControl, ISystemPanel
             many && last.Id.Length > 0 && m.Id == last.Id ? L.T("замер по ней") : "")).ToList();
         MiceNote.Visibility = many ? Visibility.Visible : Visibility.Collapsed;
 
+        Poll.Rate = last.Hz > 0 ? last.Hz : 0;
+        Layout();
         if (measureSource != null) return;          // идёт замер: число и совет покажет его итог
         if (last.Hz <= 0)
         {
@@ -325,9 +352,9 @@ public partial class InputPanel : UserControl, ISystemPanel
         var known = mice.Where(m => m.Vid >= 0).ToList();
         var mouse = mice.FirstOrDefault(m => last.Id.Length > 0 && m.Id == last.Id) ?? (known.Count == 1 ? known[0] : null);
         string brand = mouse?.Brand ?? "";
-        RaiseTitle.Text = brand.Length > 0 ? L.F("{0}\u00A0Гц — мало для игр. Как поднять частоту у мыши {1}", last.Hz, brand)
+        RaiseBlock.Title = brand.Length > 0 ? L.F("{0}\u00A0Гц — мало для игр. Как поднять частоту у мыши {1}", last.Hz, brand)
                                     : L.F("{0}\u00A0Гц — мало для игр. Как поднять частоту", last.Hz);
-        RaiseText.Text = InputTuning.RaiseAdvice(mouse?.Vid ?? -1, mouse?.Product ?? "", mouse?.Bluetooth == true);
+        RaiseBlock.Text = InputTuning.RaiseAdvice(mouse?.Vid ?? -1, mouse?.Product ?? "", mouse?.Bluetooth == true);
         RaiseBlock.Visibility = Visibility.Visible;
     }
 

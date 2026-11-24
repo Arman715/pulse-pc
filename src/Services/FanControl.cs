@@ -171,6 +171,9 @@ public static class FanControl
 
     private static PanelHost host;
     private static Timer loop;
+    private static int calmTicks;
+    /// <summary>Раздел «Вентиляторы» на экране: показания — каждые 2 секунды.</summary>
+    public static volatile bool Watched;
     private static readonly object Gate = new();
     private static int busy;
     private static bool inited;
@@ -225,6 +228,23 @@ public static class FanControl
     /// (обычный выход, завершение сеанса Windows, необработанная ошибка): после первого вызова такт больше не берёт вентиляторы.
     /// Замок ждётся не дольше 3 секунд — если его держит зависший поток, вентиляторы отпускаются напрямую.
     /// </summary>
+    /// <summary>
+    /// Установщик и удаление завершили программу принудительно: если она держала вентиляторы, вернуть их драйверу — сделать это больше некому.
+    /// </summary>
+    public static void ReleaseHeld()
+    {
+        try
+        {
+            var s = AppSettings.Load();
+            if (!s.GetBool(KHeld) || !Nv.Ready(out _)) return;
+            if (Nv.SetLevel(0, manual: false) != 0) return;
+            s.SetBool(KHeld, false);
+            s.Save();
+            Log.Info("вентиляторы возвращены драйверу установщиком");
+        }
+        catch (Exception ex) { Log.Error("вентиляторы: возврат установщиком", ex); }
+    }
+
     public static void Shutdown()
     {
         shuttingDown = true;
@@ -304,6 +324,10 @@ public static class FanControl
         {
             var h = host;
             if (h == null) return;
+            // Вентиляторы у драйвера, игры нет и раздел закрыт — спешить некуда: раз в 10 секунд, а спящую отдельную карту ноутбука не будим вовсе.
+            bool quiet = readOnce && !Watched && applied < 0 && DateTime.Now >= testUntil && !GameHooks.InGame
+                         && CurrentMode(h.Settings) == Mode.Driver && !h.Settings.GetBool(KHeld);
+            if (quiet && (Metrics.DiscreteAsleep || ++calmTicks % 5 != 0)) return;
             var live = h.Live();
             bool nv = Nv.Ready(out _);
 
@@ -563,7 +587,8 @@ public static class FanControl
         }
         allN++;
         gameAny |= game;
-        if ((now - lastSave).TotalMinutes >= 5) SaveStats();
+        // Неделя статистики — сотни килобайт: раз в полчаса и не во время игры (при выходе сохраняется всегда).
+        if ((now - lastSave).TotalMinutes >= (game ? 120 : 30)) SaveStats();
     }
 
     private static void Flush()

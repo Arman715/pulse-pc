@@ -41,6 +41,8 @@ public sealed class CpuMemSpec
     public bool Mobile;
     /// <summary>DDR4: одна и две планки на канал.</summary>
     public int Ddr4, Ddr4Four;
+    /// <summary>DDR4, две одноранговые планки на канал (у Ryzen 3000/5000 — 2933, у двухранговых — 2667). 0 — как Ddr4Four.</summary>
+    public int Ddr4FourSingle;
     /// <summary>DDR5: одна планка на канал (одноранговая / двухранговая) и две планки на канал (одноранговые / двухранговые).</summary>
     public int Ddr5, Ddr5Dual, Ddr5Four, Ddr5FourDual;
     public int Lp4, Lp5;
@@ -97,8 +99,8 @@ public static class MemoryProfile
     private static string SpecText(string type, int mts) => (type.Length > 0 ? type : "DDR") + "-" + mts.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     // ================================================================== штатные скорости процессоров
-    private static CpuMemSpec D4(string fam, bool mob, int v, int four = 0, int lp4 = 0) =>
-        new() { Family = fam, Mobile = mob, Ddr4 = v, Ddr4Four = four > 0 ? four : v, Lp4 = lp4 };
+    private static CpuMemSpec D4(string fam, bool mob, int v, int four = 0, int lp4 = 0, int fourSingle = 0) =>
+        new() { Family = fam, Mobile = mob, Ddr4 = v, Ddr4Four = four > 0 ? four : v, Ddr4FourSingle = fourSingle, Lp4 = lp4 };
 
     private static CpuMemSpec D5(string fam, bool mob, int v, int dual = 0, int four = 0, int fourDual = 0, int ddr4 = 0, int ddr4Four = 0, int lp4 = 0, int lp5 = 0) =>
         new()
@@ -212,8 +214,8 @@ public static class MemoryProfile
                 {
                     1 => D4(fam, false, 2666, 2133),
                     2 => D4(fam, false, 2933, 2400),
-                    3 => apu ? D4(fam, false, 2933, 2667) : D4(fam, false, 3200, 2667),
-                    4 or 5 => D4(fam, false, 3200, 2667),
+                    3 => apu ? D4(fam, false, 2933, 2667) : D4(fam, false, 3200, 2667, fourSingle: 2933),
+                    4 or 5 => D4(fam, false, 3200, 2667, fourSingle: 2933),
                     7 or 8 => D5(fam, false, 5200, 5200, 3600, 3600),
                     9 => D5(fam, false, 5600, 5600, 3600, 3600),
                     _ => null,
@@ -248,7 +250,7 @@ public static class MemoryProfile
         type = (type ?? "").ToUpperInvariant();
         return type switch
         {
-            "DDR4" => four ? s.Ddr4Four : s.Ddr4,
+            "DDR4" => four ? (ranks == 1 && s.Ddr4FourSingle > 0 ? s.Ddr4FourSingle : s.Ddr4Four) : s.Ddr4,
             "DDR5" => four ? (dual ? s.Ddr5FourDual : s.Ddr5Four) : (dual ? s.Ddr5Dual : s.Ddr5),
             "LPDDR4" => s.Lp4,
             "LPDDR5" => s.Lp5,
@@ -329,7 +331,10 @@ public static class MemoryProfile
         string cpu = HardwareInfo.ShortCpu(s.Cpu);
         if (cpu.Length == 0) cpu = L.T("этот процессор");
         bool four = s.Sticks.Count > 2;
-        string specText = official > 0 ? SpecText(type, official) : "";
+        // Скорость для четырёх планок ниже, чем для двух, — так и пишем, иначе «официальная 2667» спорит с характеристиками
+        // процессора, где указано 3200 (для двух планок).
+        int officialTwo = Official(spec, type, 2, ranks);
+        string specText = official > 0 ? SpecText(type, official) + (four && officialTwo > official ? " " + L.F("при четырёх планках; с двумя — {0}", SpecText(type, officialTwo)) : "") : "";
         string part = best.Part.Length > 0 ? best.Part : (best.Maker.Length > 0 ? best.Maker : "");
         v.Current = cur; v.Marked = marked; v.Official = official; v.Cpu = cpu; v.Spec = specText;
 
@@ -600,6 +605,16 @@ public static class MemoryProfile
             O("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics", "DDR5") == 5600 && O("AMD Ryzen 7 7735HS with Radeon Graphics", "DDR5") == 4800 &&
             O("AMD Ryzen 7 6800H with Radeon Graphics", "DDR5") == 4800 && O("AMD Ryzen 7 5800H with Radeon Graphics", "DDR4") == 3200 &&
             O("AMD Ryzen 9 9955HX 16-Core Processor", "DDR5") == 5600 && O("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", "DDR5") == 5600);
+        Check("Ryzen 5000, четыре планки DDR4: одноранговые 2933, двухранговые 2667, ранги неизвестны — 2667; две — 3200",
+            O("AMD Ryzen 7 5800X 8-Core Processor", "DDR4", 4, 1) == 2933 && O("AMD Ryzen 7 5800X 8-Core Processor", "DDR4", 4, 2) == 2667 &&
+            O("AMD Ryzen 7 5800X 8-Core Processor", "DDR4", 4, 0) == 2667 && O("AMD Ryzen 7 5800X 8-Core Processor", "DDR4", 2, 2) == 3200);
+        {
+            // Отзыв из бота (24.11): 5800X, четыре планки на 3200 — «выше официальной 2667» спорило с характеристиками (3200).
+            var fourSticks = Setup("AMD Ryzen 7 5800X 8-Core Processor", false, "DDR4", ("A1", "KF3200C16D4/8GX", 3200, 3200, 8), ("A2", "KF3200C16D4/8GX", 3200, 3200, 8),
+                                                                                  ("B1", "KF3200C16D4/8GX", 3200, 3200, 8), ("B2", "KF3200C16D4/8GX", 3200, 3200, 8));
+            var t = Speed(fourSticks).Text ?? "";
+            Check("четыре планки: в тексте сказано, что 2667 — для четырёх планок, а с двумя — 3200", en || (t.Contains("при четырёх планках") && t.Contains("DDR4-3200")));
+        }
         Check("неизвестный процессор и DDR5 на старом Ryzen — 0 (не знаем)", O("Some Future CPU 9000", "DDR5") == 0 && O("AMD Ryzen 5 5600X 6-Core Processor", "DDR5") == 0 && SpecFor("") == null);
 
         // --- маркировка

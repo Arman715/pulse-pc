@@ -772,7 +772,7 @@ public static class AudioDevices
     /// <summary>Системное окно «Звук», вкладка «Воспроизведение»: там свойства каждого устройства.</summary>
     public static bool OpenSoundWindow()
     {
-        try { Process.Start(new ProcessStartInfo("control.exe", "mmsys.cpl,,0") { UseShellExecute = true }); return true; }
+        try { Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "control.exe"), "mmsys.cpl,,0") { UseShellExecute = false })?.Dispose(); return true; }
         catch { return false; }
     }
 

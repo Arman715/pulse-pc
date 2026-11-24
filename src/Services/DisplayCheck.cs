@@ -340,6 +340,9 @@ public static class DisplayCheck
         }
         list = list.OrderByDescending(x => x.Primary).ThenBy(x => x.Gdi, StringComparer.OrdinalIgnoreCase).ToList();
         for (int i = 0; i < list.Count; i++) list[i].Number = i + 1;
+        // Два одинаковых монитора на одинаковых разъёмах: у второго — своё имя, иначе их частоты и копии путались бы.
+        foreach (var same in list.GroupBy(x => x.Key).Where(g => g.Count() > 1))
+            foreach (var x in same.Skip(1)) x.Key += "-" + x.Gdi.TrimStart('\\', '.');
         TestOverride(list);
         return list;
     }

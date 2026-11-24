@@ -177,7 +177,8 @@ internal static partial class VendorBattery
             Id = "ss-nova", Brand = "SteelSeries", Vid = 0x1038, Page = 0xFFC0, Usage = 0x0001, Mi = 3,
             Models = Ms(Headset, "Arctis Nova 7", 0x2202, 0x2206, 0x220A, 0x223A, 0x227A, 0x22A4, 0x22A1, 0x227E, 0x2258, 0x229E, 0x22AD, 0x22A9, 0x22A5, 0x22A7)
                 .Concat(Ms(Headset, "Arctis Nova 5", 0x2232, 0x2253)).Concat(Ms(Headset, "Arctis Nova 3P", 0x2269, 0x226D))
-                .Concat(Ms(Headset, "Arctis 7+", 0x220E, 0x2212, 0x2216, 0x2236)).ToArray(),
+                .Concat(Ms(Headset, "Arctis 7+", 0x220E, 0x2212, 0x2216, 0x2236))
+                .Concat(Ms(Headset, "Arctis Nova 7P", 0x2298)).ToArray(),     // Nova 7P V2: процент, как у Nova 7 (HeadsetControl)
             Read = (p, pid) =>
             {
                 var r = p.Ask(new byte[] { 0x00, 0xB0 }, x => Has(x, (1, 0xB0)) && x.Length > 5, 1000);
@@ -202,10 +203,13 @@ internal static partial class VendorBattery
                 M(0x1852, "Aerox 5 Wireless", Mouse), M(0x1854, "Aerox 5 Wireless", Mouse), M(0x185C, "Aerox 5 Wireless Destiny", Mouse), M(0x185E, "Aerox 5 Wireless Destiny", Mouse),
                 M(0x1858, "Aerox 9 Wireless", Mouse), M(0x185A, "Aerox 9 Wireless", Mouse), M(0x1840, "Prime Wireless", Mouse), M(0x1842, "Prime Wireless", Mouse),
                 M(0x1860, "Aerox 5 Wireless Diablo", Mouse), M(0x1890, "Aerox 3 Wireless Gen 2", Mouse), M(0x1892, "Aerox 3 Wireless Gen 2", Mouse),
+                // по rivalcfg: Aerox 5 Diablo (провод), Aerox 9 WOW, Prime Mini Wireless
+                M(0x1862, "Aerox 5 Wireless Diablo", Mouse), M(0x1874, "Aerox 9 Wireless WOW", Mouse), M(0x1876, "Aerox 9 Wireless WOW", Mouse),
+                M(0x1848, "Prime Mini Wireless", Mouse), M(0x184A, "Prime Mini Wireless", Mouse),
             },
             Read = (p, pid) =>
             {
-                bool cable = pid is 0x183A or 0x187A or 0x1854 or 0x185E or 0x185A or 0x1842 or 0x1892;
+                bool cable = pid is 0x183A or 0x187A or 0x1854 or 0x185E or 0x185A or 0x1842 or 0x1892 or 0x1862 or 0x1876 or 0x184A;
                 byte cmd = cable ? (byte)0x92 : (byte)0xD2;
                 byte[] r = null;
                 for (int i = 0; i < 8 && r == null; i++)               // SteelSeries GG может перехватить ответ — повтор каждые 120 мс
@@ -327,19 +331,7 @@ internal static partial class VendorBattery
                 M(0x2024, "Model O- Wireless", Mouse), M(0x2013, "Model O- Wireless", Mouse), M(0x2025, "Model D- Wireless", Mouse), M(0x2014, "Model D- Wireless", Mouse),
                 M(0x2033, "Model O 2 Wireless", Mouse), M(0x2034, "Model D 2 PRO", Mouse), M(0x2036, "Model D 2 PRO", Mouse),
             },
-            Read = (p, _) =>
-            {
-                var q = new byte[65]; q[3] = 0x02; q[4] = 0x02; q[6] = 0x83;
-                for (int attempt = 0; attempt < 2; attempt++)
-                {
-                    var r = p.AskFeature(q, 0x00, x => Has(x, (6, 0x83)) && x.Length > 8, 50, 50, 4);
-                    if (r == null) return Reading.NoAnswer;
-                    if (r[1] == 0xA4) return Reading.NoAnswer;
-                    if (r[1] == 0xA1) return Reading.Pct(r[8], r[7] == 1);
-                    Thread.Sleep(400);                              // A0 — мышь просыпается
-                }
-                return Reading.NoAnswer;
-            },
+            Read = (p, _) => Sinowealth(p, false),
         },
         // Endgame Gear (приёмник 4K): FF01/0002, feature A1. A1 B4 00 → [1] 01 готово / 03 занято / 08, 11 спит; [16] процент.
         new Protocol
@@ -386,7 +378,7 @@ internal static partial class VendorBattery
         new Protocol
         {
             Id = "pulsar", Brand = "Pulsar", Vid = 0x3710, Page = 0xFFFF, Usage = 0x0001, Mi = 3,
-            Models = new[] { M(0x3402, "", Mouse), M(0x3406, "", Mouse), M(0x5402, "", Mouse), M(0x5403, "", Mouse), M(0x5404, "Feinmann", Mouse) },
+            Models = new[] { M(0x3402, "", Mouse), M(0x3406, "", Mouse), M(0x5402, "", Mouse), M(0x5403, "", Mouse), M(0x5404, "Feinmann", Mouse), M(0x3408, "X2A eS Mini", Mouse) },
             Read = (p, _) =>
             {
                 var q = new byte[65]; q[2] = 0x08; q[3] = 0x81; q[4] = 0x01;
@@ -396,7 +388,247 @@ internal static partial class VendorBattery
                 return r == null || r[7] == 0xFF ? Reading.NoAnswer : Reading.Pct(r[7]);
             },
         },
+
+        // ───────── Добавлено по HeadsetControl (GPL-3.0, github.com/Sapd/HeadsetControl, 163c6ed) ─────────
+        // Только запросы чтения; модели, которым нужны переключение режима или «рукопожатие», не взяты.
+
+        // Arctis GameBuds: та же коллекция, что у Nova (FFC0/0001, MI_03). 00 B0 → [4]/[5] состояние левого/правого (03 — вне кейса), [6]/[7] процент.
+        new Protocol
+        {
+            Id = "ss-gamebuds", Brand = "SteelSeries", Vid = 0x1038, Page = 0xFFC0, Usage = 0x0001, Mi = 3,
+            Models = new[] { M(0x230A, "Arctis GameBuds", Headset) },
+            Read = (p, _) => GameBuds(p.Ask(new byte[] { 0x00, 0xB0 }, x => Has(x, (1, 0xB0)) && x.Length > 7, 1000)),
+        },
+        // MCHOSE X9 / V9 Pro и FIFINE HT6 (один протокол): FF90/0001, отчёт 55. 55 65 01 00 → [2] процент.
+        new Protocol
+        {
+            Id = "mchose-x9", Brand = "MCHOSE", Vid = 0x3837, Page = 0xFF90, Usage = 0x0001,
+            Models = new[] { M(0x6045, "X9", Headset) },
+            Read = (p, _) => Mchose(p.Ask(new byte[] { 0x55, 0x65, 0x01, 0x00 }, x => Has(x, (0, 0x55), (1, 0x65), (3, 0x02)) && x.Length > 3)),
+        },
+        new Protocol
+        {
+            Id = "mchose-v9", Brand = "MCHOSE", Vid = 0x291D, Page = 0xFF90, Usage = 0x0001,
+            Models = new[] { M(0x385D, "V9 Pro", Headset) },
+            Read = (p, _) => Mchose(p.Ask(new byte[] { 0x55, 0x65, 0x01, 0x00 }, x => Has(x, (0, 0x55), (1, 0x65), (3, 0x02)) && x.Length > 3)),
+        },
+        new Protocol
+        {
+            Id = "fifine-ht6", Brand = "FIFINE", Vid = 0x3142, Page = 0xFF90, Usage = 0x0001,
+            Models = new[] { M(0x00C3, "HT6", Headset) },
+            Read = (p, _) => Fifine(p.Ask(new byte[] { 0x55, 0x65, 0x01, 0x00 }, x => Has(x, (0, 0x55)) && x.Length > 3 && x[1] is 0x65 or 0x0A)),
+        },
+        // Sony INZONE H5 / H9 II: отчёт 02. Запрос «заряд» с номером транзакции и суммой байт [6..12]; ответ [13] зарядка, [14] процент (FF — выключены).
+        new Protocol
+        {
+            Id = "sony-inzone-h5", Brand = "Sony", Vid = 0x054C, Page = 0xFF04, Usage = 0x0002,
+            Models = new[] { M(0x0EBF, "INZONE H5", Headset) },
+            Read = (p, _) => Inzone(p),
+        },
+        new Protocol
+        {
+            Id = "sony-inzone-h9", Brand = "Sony", Vid = 0x054C, Page = 0xFF04, Usage = 0x0001, Mi = 5,
+            Models = new[] { M(0x0FA8, "INZONE H9 II", Headset) },
+            Read = (p, _) => Inzone(p),
+        },
+        // ASTRO A50 (5-е поколение): FF32/0074, MI_08, отчёт 02. 02 0C 03 00 06 0C → [6] процент, [8] ≠ 0 — на базе (заряжается).
+        new Protocol
+        {
+            Id = "astro-a50", Brand = "Logitech", Vid = 0x046D, Page = 0xFF32, Usage = 0x0074, Mi = 8,
+            Models = new[] { M(0x0B1C, "ASTRO A50", Headset) },
+            Read = (p, _) => AstroA50(p.Ask(new byte[] { 0x02, 0x0C, 0x03, 0x00, 0x06, 0x0C }, x => Has(x, (0, 0x02), (1, 0x0C), (4, 0x06)) && x.Length > 8 && x[2] > 3, 1000)),
+        },
+        // Lenovo Wireless VoIP: FF07/0222, MI_03. Feature 24 01 → входной отчёт 27 01 <ошибка>, [7] процент.
+        new Protocol
+        {
+            Id = "lenovo-voip", Brand = "Lenovo", Vid = 0x17EF, Page = 0xFF07, Usage = 0x0222, Mi = 3,
+            Models = new[] { M(0xA07D, "Wireless VoIP Headset", Headset) },
+            Read = (p, _) =>
+            {
+                p.Flush();
+                if (!p.SetFeature(new byte[] { 0x24, 0x01 })) return Reading.NoAnswer;
+                var r = p.Receive(x => Has(x, (0, 0x27), (1, 0x01)) && x.Length > 7, 1000);
+                return r == null || r[2] != 0 ? Reading.NoAnswer : Reading.Pct(r[7]);
+            },
+        },
+        // Jabra (протокол GNP): отчёт 05, MI_03. 05 <адрес> 00 <номер> 46 12 02 → [7] бит 0 зарядка, [8] процент; [5] = FE — отказ (F3 — гарнитура не на связи).
+        // Взяты только модели, проверенные авторами HeadsetControl: Link 390 и Evolve3 75.
+        new Protocol
+        {
+            Id = "jabra", Brand = "Jabra", Vid = 0x0B0E, Page = 0xFF00, Usage = 0x0005, Mi = 3,
+            Models = new[] { M(0x2E51, "Link 390", Headset), M(0x2E57, "Link 390", Headset), M(0x2548, "Evolve3 75", Headset) },
+            Read = (p, pid) =>
+            {
+                byte addr = pid == 0x2548 ? (byte)0x08 : (byte)0x04, seq = (byte)Environment.TickCount;
+                return Jabra(p.Ask(new byte[] { 0x05, addr, 0x00, seq, 0x46, 0x12, 0x02 }, x => Has(x, (0, 0x05), (3, seq)) && x.Length > 8 && x[4] >> 6 == 3, 1000));
+            },
+        },
+
+        // ───────── Мыши на чипах Compx (ATK/VXE, Pulsar, Kysona, Lamzu, Scyrox, Redragon, VGN) ─────────
+        // Linux hid-pulsar.c (GPL-2.0-or-later), python-pulsar-mouse-tool (MIT), HaloBattery (MIT). FF02/0002, выходной отчёт 08 на 17 байт
+        // с суммой: 08 03 — мышь на связи ([6] = 1), 08 04 — [6] процент, [7] 1 — на проводе/заряжается. Взяты модели, проверенные на устройствах.
+        new Protocol
+        {
+            Id = "compx", Brand = "Compx", NameHasBrand = true, Vid = 0x3554, Page = 0xFF02, Usage = 0x0002, Mi = 1, OutLen = 17,
+            Models = new[]
+            {
+                M(0xF507, "Pulsar X2 V2", Mouse), M(0xF508, "Pulsar X2 V2", Mouse), M(0xF509, "Pulsar X2 V2", Mouse),
+                M(0xF57C, "Kysona M600", Mouse), M(0xF57D, "Kysona M600", Mouse),
+                M(0xF58F, "VXE R1 SE+", Mouse), M(0xF58A, "VXE Dragonfly R1 Pro", Mouse), M(0xF58C, "VXE Dragonfly R1 Pro", Mouse),
+                M(0xF505, "VGN Dragonfly", Mouse), M(0xF5D5, "Redragon M991", Mouse), M(0xF55E, "Redragon M991", Mouse),
+                M(0xF50F, "Lamzu Atlantis", Mouse), M(0xF515, "Scyrox V8S", Mouse), M(0xF517, "Scyrox V8S", Mouse),
+            },
+            Read = (p, _) => Compx(p),
+        },
+        // Приёмник мыши Lunacy (отчёт из бота 23.11.2026, Глеб): то же семейство Compx, на устройстве не проверено — тот же запрос чтения.
+        // Номер интерфейса не задан: в присланных кодах мышь на MI_02, где у этого приёмника служебная коллекция FF02 — неизвестно.
+        new Protocol
+        {
+            Id = "compx-lunacy", Brand = "Lunacy", NameHasBrand = true, Vid = 0x3554, Page = 0xFF02, Usage = 0x0002, OutLen = 17,
+            Models = new[] { M(0xF53C, "Lunacy", Mouse) },
+            Read = (p, _) => Compx(p),
+        },
+        new Protocol
+        {
+            Id = "compx-pulsar", Brand = "Pulsar", Vid = 0x3710, Page = 0xFF02, Usage = 0x0002, Mi = 1, OutLen = 17,
+            Models = new[] { M(0x5406, "X2 CrazyLight Mini", Mouse), M(0x3414, "X2 CrazyLight Mini", Mouse) },
+            Read = (p, _) => Compx(p),
+        },
+        new Protocol
+        {
+            Id = "compx-atk", Brand = "ATK", Vid = 0x373B, Page = 0xFF02, Usage = 0x0002, OutLen = 17,
+            Models = new[] { M(0x1085, "VXE R1 SE+", Mouse), M(0x101A, "X1 Pro", Mouse) },
+            Read = (p, _) => Compx(p),
+        },
+
+        // ───────── Тот же обмен, что у Glorious (Sinowealth): Lamzu Maya X, WLmouse ─────────
+        new Protocol
+        {
+            Id = "lamzu", Brand = "Lamzu", Vid = 0x373E, Page = 0, FeatLen = 65, Mi = 2,
+            Models = new[] { M(0x001E, "Maya X", Mouse), M(0x001C, "Maya X", Mouse) },
+            Read = (p, _) => Sinowealth(p, false),
+        },
+        new Protocol
+        {
+            Id = "wlmouse", Brand = "WLmouse", Vid = 0x36A7, Page = 0, FeatLen = 65,
+            Models = new[] { M(0xA880, "Beast X Max", Mouse), M(0xA887, "Beast X", Mouse), M(0xA868, "Beast X Mini Pro", Mouse) },
+            Read = (p, _) => Sinowealth(p, true),
+        },
+
+        // VAXEE (ryanlewis/mousebatt, MIT): FF05, feature-отчёт 0E. 0E A5 0B 01 01 → [5] × 5 = процент; 0E A5 10 01 01 → [5] ≠ 0 — заряжается.
+        new Protocol
+        {
+            Id = "vaxee", Brand = "VAXEE", Vid = 0x3057, Page = 0xFF05,
+            Models = Ms(Mouse, "", 0x1001, 0x1002, 0x2001, 0x2002),
+            Read = (p, _) =>
+            {
+                byte[] Get(byte cmd) => p.AskFeature(new byte[] { 0x0E, 0xA5, cmd, 0x01, 0x01 }, 0x0E, x => Has(x, (0, 0x0E), (2, cmd)) && x.Length > 5, 100, 300, 2);
+                var r = Get(0x0B);
+                if (r == null || r[5] > 20) return Reading.NoAnswer;
+                var c = Get(0x10);
+                return Reading.Pct(r[5] * 5, c == null ? null : c[5] != 0, approx: true);
+            },
+        },
+        // Ninjutso Ten (ninjutso-battery-tray, MIT): FF01/0001, feature-отчёт 06. 06 13 — на связи ([8] = 1), 06 12 — [8] процент, 06 11 — [8] ≠ 0 заряжается.
+        new Protocol
+        {
+            Id = "ninjutso", Brand = "Ninjutso", Vid = 0x093A, Page = 0xFF01, Usage = 0x0001,
+            Models = new[] { M(0xEB01, "Ten", Mouse), M(0xE020, "Ten", Mouse) },
+            Read = (p, _) =>
+            {
+                byte[] Get(byte cmd) => p.AskFeature(new byte[] { 0x06, cmd, 0x00, 0x00, 0x01 }, 0x06, x => Has(x, (0, 0x06), (1, cmd)) && x.Length > 8, 30, 30, 3);
+                var on = Get(0x13);
+                if (on == null || on[8] != 1) return Reading.NoAnswer;
+                var r = Get(0x12);
+                if (r == null || r[8] > 100) return Reading.NoAnswer;
+                var c = Get(0x11);
+                return Reading.Pct(r[8], c == null ? null : c[8] != 0);
+            },
+        },
     };
+
+    /// <summary>Кадр Compx: 17 байт, номер отчёта 08, команда, в [16] — 0x55 минус сумма [0..15].</summary>
+    internal static byte[] CompxFrame(byte cmd)
+    {
+        var q = new byte[17]; q[0] = 0x08; q[1] = cmd;
+        q[16] = CompxSum(q);
+        return q;
+    }
+
+    internal static byte CompxSum(byte[] x) { int s = 0; for (int i = 0; i < 16; i++) s += x[i]; return (byte)(0x55 - s); }
+
+    internal static bool CompxFits(byte[] x, byte cmd) => x != null && x.Length >= 17 && x[0] == 0x08 && x[1] == cmd && x[16] == CompxSum(x);
+
+    internal static Reading CompxParse(byte[] link, byte[] r)
+    {
+        if (link == null || link[6] != 1) return Reading.NoAnswer;             // приёмник не видит мышь (некоторые отвечают зарядом из памяти)
+        if (r == null || r[6] > 100 || r[7] > 1) return Reading.NoAnswer;
+        return Reading.Pct(r[6], r[7] == 1);
+    }
+
+    private static Reading Compx(Port p)
+    {
+        var link = p.Ask(CompxFrame(0x03), x => CompxFits(x, 0x03), 600);
+        if (link == null) return Reading.NoAnswer;
+        return CompxParse(link, p.Ask(CompxFrame(0x04), x => CompxFits(x, 0x04), 600));
+    }
+
+    /// <summary>Обмен Sinowealth (Glorious, Lamzu, WLmouse): feature-отчёт 0, 00 00 02 02 00 83 → [1] A1 (у WLmouse и A2) — готово, [7] зарядка, [8] процент.</summary>
+    private static Reading Sinowealth(Port p, bool a2)
+    {
+        var q = new byte[65]; q[3] = 0x02; q[4] = 0x02; q[6] = 0x83;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var r = p.AskFeature(q, 0x00, x => Has(x, (6, 0x83)) && x.Length > 8, 50, 50, 4);
+            if (r == null) return Reading.NoAnswer;
+            if (r[1] == 0xA4) return Reading.NoAnswer;
+            if (r[1] == 0xA1 || (a2 && r[1] == 0xA2)) return Reading.Pct(r[8], r[7] == 1);
+            Thread.Sleep(400);                              // A0 — мышь просыпается
+        }
+        return Reading.NoAnswer;
+    }
+
+    internal static Reading GameBuds(byte[] r)
+    {
+        if (r == null) return Reading.NoAnswer;
+        var active = new List<int>();
+        if (r[4] == 0x03 && r[6] <= 100) active.Add(r[6]);
+        if (r[5] == 0x03 && r[7] <= 100) active.Add(r[7]);
+        return active.Count == 0 ? Reading.NoAnswer : Reading.Pct(active.Min());     // оба в кейсе — наушники не на связи
+    }
+
+    internal static Reading Mchose(byte[] r) => r == null ? Reading.NoAnswer : Reading.Pct(r[2]);
+
+    internal static Reading Fifine(byte[] r)
+    {
+        if (r == null || r[1] == 0x0A || r[3] == 0x1A) return Reading.NoAnswer;    // 0A — гарнитура выключена, 1A — нет связи
+        return Reading.Pct(r[2], r[3] == 0x03);
+    }
+
+    internal static Reading AstroA50(byte[] r) => r == null ? Reading.NoAnswer : Reading.Pct(r[6], r[8] != 0);
+
+    internal static Reading Jabra(byte[] r) => r == null || r[5] == 0xFE ? Reading.NoAnswer : Reading.Pct(r[8], (r[7] & 1) != 0);
+
+    /// <summary>Запрос заряда Sony INZONE: номер транзакции tid (0 и 1 заняты самой гарнитурой), сумма байт [6..12] — последним байтом.</summary>
+    internal static byte[] InzoneRequest(ushort tid)
+    {
+        var q = new byte[] { 0x02, 0x0C, 0x01, 0x00, 0xFC, 0x08, 0x96, 0xC3, 0x41, 0x04, 0x01, (byte)tid, (byte)(tid >> 8), 0 };
+        int sum = 0; for (int i = 6; i <= 12; i++) sum += q[i];
+        q[13] = (byte)sum;
+        return q;
+    }
+
+    internal static bool InzoneReplyFits(byte[] x, ushort tid) =>
+        x != null && x.Length > 14 && Has(x, (0, 0x02), (2, 0x04), (3, 0xFF), (5, 0x00), (6, 0x96), (7, 0xC3), (9, 0x04))
+        && (x[8] >> 4) == 1 && x[10] is 0x10 or 0xA0 && x[11] == (byte)tid && x[12] == (byte)(tid >> 8);
+
+    internal static Reading InzoneParse(byte[] r) => r == null || r[14] == 0xFF ? Reading.NoAnswer : Reading.Pct(r[14], r[13] != 0);
+
+    private static Reading Inzone(Port p)
+    {
+        ushort tid = (ushort)(2 + Environment.TickCount % 1000);
+        return InzoneParse(p.Ask(InzoneRequest(tid), x => InzoneReplyFits(x, tid), 1000));
+    }
 
     // ───────────────────────── разбор по протоколам ─────────────────────────
 
@@ -524,12 +756,15 @@ internal static partial class VendorBattery
         return (r[1], r[10]);
     }
 
-    private static (int Status, int Value) RazerAsk(Port p, byte txn, byte cmd)
+    /// <summary>Пауза перед чтением ответа (как в OpenRazer): 400 мс у Atheris и Orochi V2, остальным хватает 60 мс.</summary>
+    internal static int RazerWait(int pid) => pid is 0x0062 or 0x0094 or 0x0095 or 0x00E0 ? 400 : 60;
+
+    private static (int Status, int Value) RazerAsk(Port p, byte txn, byte cmd, int pid = 0)
     {
         for (int attempt = 0; attempt < 8; attempt++)
         {
             if (!p.SetFeature(RazerRequest(txn, cmd))) return (0xFF, 0);
-            Thread.Sleep(attempt == 0 ? 15 : 40);
+            Thread.Sleep(attempt == 0 ? RazerWait(pid) : 40);
             for (int read = 0; read < 4; read++)
             {
                 var rep = RazerReply(p.GetFeature(0x00), txn, cmd);
@@ -548,11 +783,11 @@ internal static partial class VendorBattery
         bool asleep = false;
         foreach (byte txn in order)
         {
-            var (status, value) = RazerAsk(p, txn, 0x80);
+            var (status, value) = RazerAsk(p, txn, 0x80, pid);
             if (status == 0x02)
             {
                 lock (razerTxn) razerTxn[pid] = txn;
-                var (cs, cv) = RazerAsk(p, txn, 0x84);
+                var (cs, cv) = RazerAsk(p, txn, 0x84, pid);
                 return Reading.Pct((value * 100 + 127) / 255, cs == 0x02 ? cv == 1 : null);
             }
             if (status == 0x04) asleep = true;
@@ -749,5 +984,27 @@ internal static partial class VendorBattery
         yield return ("Razer: запрос 90 байт, класс 07, контрольная сумма", q.Length == 91 && q[7] == 0x07 && q[8] == 0x80 && q[89] == (0x02 ^ 0x07 ^ 0x80));
         yield return ("Razer: ответ 128 из 255, состояние «готово»", RazerReply(reply, 0x1F, 0x80) is { Status: 0x02, Value: 128 });
         yield return ("Razer: ответ на чужой запрос не принимается", RazerReply(reply, 0x3F, 0x80) == null);
+
+        // По HeadsetControl
+        yield return ("GameBuds: левый 80 %, правый 60 % вне кейса → 60 %; оба в кейсе — не на связи",
+                      GameBuds(new byte[] { 0, 0xB0, 0, 0, 3, 3, 80, 60 }).Percent == 60 && GameBuds(new byte[] { 0, 0xB0, 0, 0, 2, 2, 80, 60 }).Asleep);
+        yield return ("MCHOSE / FIFINE: 55 65 47 02 → 71 %; FIFINE 1A — нет связи, 03 — заряжается",
+                      Mchose(new byte[] { 0x55, 0x65, 71, 2 }).Percent == 71 && Fifine(new byte[] { 0x55, 0x65, 50, 0x1A }).Asleep
+                      && Fifine(new byte[] { 0x55, 0x65, 50, 0x03 }) is { Percent: 50, Charging: true });
+        var iq = InzoneRequest(2);
+        yield return ("INZONE: запрос с номером 2 оканчивается 02 00 A1", iq.Length == 14 && iq[11] == 2 && iq[12] == 0 && iq[13] == 0xA1);
+        var ir = new byte[16]; ir[0] = 2; ir[2] = 4; ir[3] = 0xFF; ir[6] = 0x96; ir[7] = 0xC3; ir[8] = 0x10; ir[9] = 4; ir[10] = 0x10; ir[11] = 2; ir[13] = 1; ir[14] = 64;
+        yield return ("INZONE: ответ на свой номер — 64 %, заряжается; на чужой — нет", InzoneReplyFits(ir, 2) && InzoneParse(ir) is { Percent: 64, Charging: true } && !InzoneReplyFits(ir, 3));
+        yield return ("ASTRO A50: [6] 90 %, на базе", AstroA50(new byte[] { 2, 0x0C, 6, 0, 6, 0, 90, 0, 1 }) is { Percent: 90, Charging: true });
+        var cf = CompxFrame(0x04);
+        yield return ("Compx: запрос заряда 08 04 … 49, связи 08 03 … 4A", cf.Length == 17 && cf[16] == 0x49 && CompxFrame(0x03)[16] == 0x4A);
+        var cr = new byte[17]; cr[0] = 8; cr[1] = 4; cr[6] = 77; cr[7] = 1; cr[16] = CompxSum(cr);
+        var cl = new byte[17]; cl[0] = 8; cl[1] = 3; cl[6] = 1; cl[16] = CompxSum(cl);
+        var cOff = (byte[])cl.Clone(); cOff[6] = 0; cOff[16] = CompxSum(cOff);
+        yield return ("Compx: 77 %, на проводе; мышь не на связи — спит; неверная сумма — не ответ",
+                      CompxParse(cl, cr) is { Percent: 77, Charging: true } && CompxParse(cOff, cr).Asleep && !CompxFits(new byte[17] { 8, 4, 0, 0, 0, 0, 77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 4));
+        yield return ("Razer: пауза 400 мс у Atheris, 60 мс у остальных", RazerWait(0x0062) == 400 && RazerWait(0x00B6) == 60);
+        yield return ("Jabra: [8] 45 %, бит зарядки; FE — отказ", Jabra(new byte[] { 5, 4, 0, 7, 0xC0, 0x46, 0, 1, 45 }) is { Percent: 45, Charging: true }
+                      && Jabra(new byte[] { 5, 4, 0, 7, 0xC0, 0xFE, 0xF3, 0, 0 }).Asleep);
     }
 }

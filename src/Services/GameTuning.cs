@@ -55,7 +55,8 @@ public class GameProfile
 
 /// <summary>
 /// Настройки графики игр. Движок определяется по папке установки — поэтому работает и для игр, установленных позже.
-/// Unreal Engine: GameUserSettings.ini в %LOCALAPPDATA%\&lt;проект&gt;\Saved\Config; Source 2: game\&lt;мод&gt;\cfg\video.txt;
+/// Unreal Engine: GameUserSettings.ini в %LOCALAPPDATA%\&lt;проект&gt;\Saved\Config; Source 2: Steam\userdata\&lt;аккаунт&gt;\&lt;appid&gt;\local\cfg
+/// (cs2_video.txt у CS2, video.txt у Deadlock), у старых игр — game\&lt;мод&gt;\cfg\video.txt;
 /// Minecraft: options.txt. Меняются только ключи, которые в файле уже есть; перед записью делается копия.
 /// </summary>
 public static class GameTuning
@@ -215,11 +216,11 @@ public static class GameTuning
             return t;
         }
 
-        // Source 2 (Deadlock, Counter-Strike 2): video.txt в папке мода.
+        // Source 2 (Deadlock, Counter-Strike 2): файл настроек графики — в папке Steam у аккаунта (см. Source2Config).
         string gameDir = Path.Combine(dir, "game");
         if (Directory.Exists(Path.Combine(gameDir, "bin")))
         {
-            var video = SafeDirs(gameDir).Select(d => Path.Combine(d, "cfg", "video.txt")).FirstOrDefault(File.Exists);
+            var video = Source2Config(dir, GameLibrary.SteamRoot());
             t.Engine = "Source 2";
             if (video != null) { t.ConfigPath = video; t.Format = "kv"; Recommend(t, profile, cap); }
             else t.Note = L.T("Файл настроек не найден: он появится после первого запуска игры.");
@@ -262,6 +263,46 @@ public static class GameTuning
         t.Note = L.T("Программа не знает, как эта игра хранит настройки. Поставьте в самой игре: вертикальная синхронизация — выкл.")
                  + (CapInDriver ? " " + CapNote(cap) : L.F(", лимит FPS — {0}.", cap));
         return t;
+    }
+
+    /// <summary>
+    /// Настройки графики игры на Source 2. CS2 и Deadlock держат их не в папке игры, а в папке Steam, у каждого аккаунта
+    /// свои: userdata\&lt;аккаунт&gt;\&lt;appid&gt;\local\cfg\cs2_video.txt (у Deadlock — video.txt). Старые игры — в
+    /// game\&lt;мод&gt;\cfg\video.txt. Из найденных берётся самый свежий: его пишет аккаунт, который играл последним.
+    /// </summary>
+    internal static string Source2Config(string dir, string steamRoot)
+    {
+        var found = new List<string>();
+        string app = SteamAppId(dir);
+        if (app != null && !string.IsNullOrEmpty(steamRoot))
+            foreach (var user in SafeDirs(Path.Combine(steamRoot, "userdata")))
+                foreach (var name in new[] { "cs2_video.txt", "video.txt" })
+                {
+                    string p = Path.Combine(user, app, "local", "cfg", name);
+                    if (File.Exists(p)) found.Add(p);
+                }
+        found.AddRange(SafeDirs(Path.Combine(dir, "game")).Select(d => Path.Combine(d, "cfg", "video.txt")).Where(File.Exists));
+        return found.OrderByDescending(p => { try { return File.GetLastWriteTimeUtc(p); } catch { return DateTime.MinValue; } }).FirstOrDefault();
+    }
+
+    /// <summary>Номер игры в Steam по папке установки: …\steamapps\common\&lt;папка&gt; → appmanifest_*.acf с этой папкой.</summary>
+    internal static string SteamAppId(string dir)
+    {
+        try
+        {
+            string folder = Path.GetFileName(dir.TrimEnd('\\', '/'));
+            var common = Directory.GetParent(dir.TrimEnd('\\', '/'));
+            if (common == null || !common.Name.Equals("common", StringComparison.OrdinalIgnoreCase) || common.Parent == null) return null;
+            foreach (var manifest in Directory.GetFiles(common.Parent.FullName, "appmanifest_*.acf"))
+            {
+                string text = File.ReadAllText(manifest);
+                if (!Regex.Match(text, "\"installdir\"\\s+\"([^\"]+)\"").Groups[1].Value.Equals(folder, StringComparison.OrdinalIgnoreCase)) continue;
+                string id = Regex.Match(text, "\"appid\"\\s+\"(\\d+)\"").Groups[1].Value;
+                return id.Length > 0 ? id : null;
+            }
+        }
+        catch { }
+        return null;
     }
 
     private static IEnumerable<string> FindIni(string root)
@@ -414,6 +455,8 @@ public static class GameTuning
         if (gpu)
         {
             Set("setting.r_citadel_ssao_quality", v => N(v) > 2, "2", L.T("Затенение (SSAO)"), null, "2", L.T("Тяжёлый эффект для видеокарты, в бою почти не виден."));
+            // CS2: «Окружающее затенение» 0 — выкл., 1 — среднее, 2 — высокое.
+            Set("setting.videocfg_ao_detail", v => N(v) > 1, "1", L.T("Затенение (SSAO)"), null, "1", L.T("Тяжёлый эффект для видеокарты, в бою почти не виден."));
             Set("setting.r_citadel_fog_quality", v => N(v) > 1, "1", L.T("Туман"), null, "1", L.T("Объёмный туман дорого обходится видеокарте."));
         }
     }
@@ -463,44 +506,111 @@ public static class GameTuning
     {
         var list = changes.ToList();
         if (!t.CanEdit || list.Count == 0) return L.T("Менять нечего.");
-        if (GameDetector.IsRunningFrom(t.InstallDir)) return L.F("Закройте {0}: при выходе игра перезапишет файл своими настройками.", t.Game);
+        if (Running(t)) return L.F("Закройте {0}: при выходе игра перезапишет файл своими настройками.", t.Game);
 
         string text = ReadText(t.ConfigPath, out var encoding);
         string backup = Backup(t);
+        RememberChanges(t, list);
         foreach (var c in list)
         {
-            text = t.Format switch
-            {
-                "ini" => SetIni(text, c.Section, c.Key, c.To),
-                "kv" => Regex.Replace(text, $"(\"{Regex.Escape(c.Key)}\"\\s+\")[^\"]*(\")", m => m.Groups[1].Value + c.To + m.Groups[2].Value),
-                "mc" => Regex.Replace(text, $"(?m)^{Regex.Escape(c.Key)}:.*$", c.Key + ":" + c.To),
-                _ => text,
-            };
+            text = SetValue(t.Format, text, c.Section, c.Key, c.To);
         }
         WriteText(t.ConfigPath, text, encoding);
         return L.F("Готово: изменено {0}. Копия прежнего файла сохранена — кнопка «Вернуть как было» отменит изменения.", Fmt.Plural(list.Count, "значение", "значения", "значений"));
     }
 
+    private static string SetValue(string format, string text, string section, string key, string value) => format switch
+    {
+        "ini" => SetIni(text, section, key, value),
+        "kv" => Regex.Replace(text, $"(\"{Regex.Escape(key)}\"\\s+\")[^\"]*(\")", m => m.Groups[1].Value + value + m.Groups[2].Value),
+        "mc" => Regex.Replace(text, $"(?m)^{Regex.Escape(key)}:.*?(?=\\r?$)", _ => key + ":" + value),
+        _ => text,
+    };
+
+    private static string GetValue(string format, string text, string section, string key) => format switch
+    {
+        "ini" => IniValues(text).Where(x => x.Section == section && x.Key == key).Select(x => x.Value).FirstOrDefault(),
+        "kv" => KvValues(text).TryGetValue(key, out var v) ? v : null,
+        "mc" => Regex.Match(text, $"(?m)^{Regex.Escape(key)}:(.*?)\\r?$") is { Success: true } m ? m.Groups[1].Value : null,
+        _ => null,
+    };
+
+    /// <summary>Игра сейчас запущена (при выходе она перезапишет файл). У Minecraft папки игры нет — смотрим его Java.</summary>
+    private static bool Running(GameTune t)
+    {
+        if (t.Format != "mc") return GameDetector.IsRunningFrom(t.InstallDir);
+        foreach (var name in new[] { "javaw", "Minecraft.Windows" })
+        {
+            var found = System.Diagnostics.Process.GetProcessesByName(name);
+            foreach (var p in found) p.Dispose();
+            if (found.Length > 0) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Что программа поменяла в файле: значение до первого изменения и последнее записанное ею.</summary>
+    private sealed class ChangeNote { public string Section { get; set; } = ""; public string Key { get; set; } = ""; public string From { get; set; } = ""; public string To { get; set; } = ""; }
+
+    private static string ChangesPath(GameTune t) => Path.Combine(BackupDir(t), Path.GetFileName(t.ConfigPath) + ".changes.json");
+
+    private static List<ChangeNote> LoadChanges(GameTune t)
+    {
+        try { return File.Exists(ChangesPath(t)) ? System.Text.Json.JsonSerializer.Deserialize<List<ChangeNote>>(File.ReadAllText(ChangesPath(t))) : null; }
+        catch { return null; }
+    }
+
+    private static void RememberChanges(GameTune t, List<TuneChange> list)
+    {
+        // Копии от прежней версии программы есть, а списка изменений нет: он был бы неполным — тогда возврат идёт файлом, как раньше.
+        var notes = LoadChanges(t);
+        if (notes == null && Snapshots(t).Count > 1) return;
+        notes ??= new();
+        foreach (var c in list)
+        {
+            var old = notes.FirstOrDefault(n => n.Section == (c.Section ?? "") && n.Key == c.Key);
+            if (old != null) old.To = c.To;
+            else notes.Add(new ChangeNote { Section = c.Section ?? "", Key = c.Key, From = c.From, To = c.To });
+        }
+        AtomicFile.WriteAllText(ChangesPath(t), System.Text.Json.JsonSerializer.Serialize(notes));
+    }
+
     /// <summary>
-    /// Вернуть файл к виду до первого изменения программой (копия «.original»). После возврата копии этого файла
+    /// Вернуть значения, которые поменяла программа. Возвращаются только они и только если с тех пор их не меняли: остальные настройки
+    /// игры (разрешение, звук, клавиши) остаются нынешними. Нынешний файл перед возвратом сохраняется рядом («.before-restore»).
+    /// Список изменений ведётся с версии 1.6; для копий прежних версий — файл целиком (копия «.original»). После возврата копии этого файла
     /// удаляются: следующее применение снова начнёт с исходного файла.
     /// </summary>
     public static string Restore(GameTune t)
     {
         string backup = LatestBackup(t);
         if (backup == null) return L.T("Копии нет — программа этот файл не меняла.");
-        if (GameDetector.IsRunningFrom(t.InstallDir)) return L.F("Закройте {0}: при выходе игра перезапишет файл.", t.Game);
+        if (Running(t)) return L.F("Закройте {0}: при выходе игра перезапишет файл.", t.Game);
         if (File.GetAttributes(backup).HasFlag(FileAttributes.ReparsePoint) || File.GetAttributes(Path.GetDirectoryName(backup)).HasFlag(FileAttributes.ReparsePoint))
             return L.T("Копия подменена ссылкой — файл не тронут.");
-        var attrs = File.GetAttributes(t.ConfigPath);
-        File.SetAttributes(t.ConfigPath, attrs & ~FileAttributes.ReadOnly);
-        File.Copy(backup, t.ConfigPath, true);
-        File.SetAttributes(t.ConfigPath, attrs);
-        foreach (var f in Snapshots(t).Append(OriginalPath(t)))
+        string keep = Path.Combine(BackupDir(t), Path.GetFileName(t.ConfigPath) + ".before-restore");
+        File.Copy(t.ConfigPath, keep, true);
+        File.SetAttributes(keep, FileAttributes.Normal);
+        var notes = LoadChanges(t);
+        string text = ReadText(t.ConfigPath, out var encoding);
+        int back = 0;
+        if (notes != null)
+        {
+            foreach (var n in notes)
+                if (GetValue(t.Format, text, n.Section, n.Key) == n.To) { text = SetValue(t.Format, text, n.Section, n.Key, n.From); back++; }
+            WriteText(t.ConfigPath, text, encoding);
+        }
+        else
+        {
+            text = ReadText(backup, out encoding);
+            WriteText(t.ConfigPath, text, encoding);
+        }
+        foreach (var f in Snapshots(t).Append(OriginalPath(t)).Append(ChangesPath(t)).Append(ChangesPath(t) + ".bak"))
         {
             try { if (File.Exists(f)) { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } } catch { }
         }
-        return L.T("Готово: файл настроек вернулся к виду до изменений программы.");
+        return notes != null && back < notes.Count
+            ? L.F("Готово: возвращено {0} из {1}. Остальное с тех пор поменяли вы или игра — программа это не трогает.", back, notes.Count)
+            : L.T("Готово: файл настроек вернулся к виду до изменений программы.");
     }
 
     private static string SetIni(string text, string section, string key, string value)
@@ -534,12 +644,26 @@ public static class GameTuning
     {
         // Игроки иногда ставят файлу «только чтение», чтобы игра его не сбрасывала: атрибут сохраняется.
         var attrs = File.GetAttributes(path);
+        // Запись через временный файл: сбой посреди записи не оставит игру с пустыми настройками.
+        string tmp = path + ".pulse-tmp";
+        File.WriteAllText(tmp, text, encoding);
         File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
-        File.WriteAllText(path, text, encoding);
+        File.Move(tmp, path, true);
         File.SetAttributes(path, attrs);
     }
 
-    private static string BackupDir(GameTune t) => Path.Combine(BackupRoot, Regex.Replace(t.Game, @"[^\w\-]+", "_"));
+    /// <summary>
+    /// Папка копий — своя у каждого файла настроек (по его полному пути): у CS2 и Deadlock файл свой у каждого аккаунта Steam, и копия
+    /// одного аккаунта не должна вернуться другому. Прежняя общая папка игры — пока в ней лежат копии этого файла от старой версии.
+    /// </summary>
+    private static string BackupDir(GameTune t)
+    {
+        string game = Path.Combine(BackupRoot, Regex.Replace(t.Game, @"[^\w\-]+", "_"));
+        bool perAccount = t.ConfigPath.Contains(@"\userdata\", StringComparison.OrdinalIgnoreCase);
+        if (!perAccount && File.Exists(Path.Combine(game, Path.GetFileName(t.ConfigPath) + ".original"))) return game;
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(t.ConfigPath.ToLowerInvariant())))[..10].ToLowerInvariant();
+        return Path.Combine(game, hash);
+    }
 
     /// <summary>Исходный файл — до первого изменения программой. Отдельно от снимков, ротацией не удаляется.</summary>
     private static string OriginalPath(GameTune t) => Path.Combine(BackupDir(t), Path.GetFileName(t.ConfigPath) + ".original");

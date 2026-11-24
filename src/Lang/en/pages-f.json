@@ -1,0 +1,37 @@
+{
+  "игр не записано": "no games recorded",
+  "слоты: {0}, свободно {1}": "slots: {0}, {1} free",
+  "слоты: Windows не сообщает": "slots: not reported by Windows",
+
+  "тариф {0} ₽ за кВт·ч": "tariff {0} per kWh",
+  "тариф не вписан": "no tariff entered",
+  "прогноз по средним за {0}": "forecast from the average over {0}",
+  "сплошное — измерено или вписано": "solid — measured or entered by you",
+  "штриховка — оценка": "hatched — estimate",
+  "Монитор, Вт": "Monitor, W",
+  "Мощность блока питания, Вт": "Power supply wattage, W",
+
+  "выключено": "off",
+  "не запустилась": "failed to start",
+  "запускается": "starting",
+  "телефон ещё не обращался": "no phone has connected yet",
+  "телефон обращался {0}": "phone connected {0}",
+  "8 проверок": "8 checks",
+  "Крупно — FPS, игра и сколько она идёт; ниже — процессор, видеокарта, память, пинг и график FPS за две минуты. Вне игры — как компьютер работает сейчас. Управлять компьютером с телефона нельзя.": "Large: FPS, the game and how long it has been running; below: CPU, GPU, memory, ping and an FPS graph for the last two minutes. Outside games it shows how the PC is doing right now. The PC can't be controlled from the phone.",
+  "Телефон и компьютер — у одного роутера: телефон по Wi-Fi, компьютер кабелем или по Wi-Fi. Гостевая сеть и мобильный интернет не подойдут.": "The phone and the PC must be on the same router: the phone over Wi-Fi, the PC by cable or Wi-Fi. A guest network or mobile data won't work.",
+  "На телефоне выключите VPN и «частный узел» (iCloud Private Relay и подобное): с ними телефон ищет компьютер в интернете.": "Turn off VPN and “private relay” (iCloud Private Relay and similar) on the phone: with them the phone looks for the PC on the internet.",
+  "Сеть в Windows должна быть частной: «Параметры» → «Сеть и Интернет» → свойства подключения → «Частная сеть».": "The network must be private in Windows: Settings → Network & internet → connection properties → Private network.",
+  "После обновления программы ключ в адресе стал длиннее — старый QR-код и значок не открываются, возьмите новый адрес здесь.": "After the update the key in the address got longer: the old QR code and icon no longer open, take the new address here.",
+  "Если запрос Windows закрыли, она запомнила отказ: «Брандмауэр и безопасность сети» → «Разрешить работу с приложением» → «PulsePC», отметка «Частная».": "If the Windows prompt was closed, Windows remembered the refusal: Firewall & network protection → Allow an app through firewall → PulsePC, tick Private.",
+  "После перезагрузки роутера адрес компьютера может смениться — откройте этот раздел и возьмите новый.": "After a router restart the PC's address may change: open this section and take the new one.",
+  "Не открывается, только когда компьютер на кабеле, — в роутере включена «изоляция клиентов» (AP isolation). Её выключают в настройках Wi-Fi.": "If it fails only while the PC is on a cable, the router has client isolation (AP isolation) on. Turn it off in the Wi-Fi settings.",
+
+  "хранятся последние 20": "the last 20 are kept",
+  "замеров: {0}, последний — {1}": "measurements: {0}, latest {1}",
+  "было": "before",
+  "стало": "after",
+  "Метка замера": "Measurement label",
+
+  "программа только показывает состояние": "the program only shows the status",
+  "В отчёте: версия, сборка Windows, состояние частей и последние 100 строк журнала; имя пользователя и личные папки заменены.": "The report has the version, Windows build, part status and the last 100 log lines; the user name and personal folders are replaced."
+}

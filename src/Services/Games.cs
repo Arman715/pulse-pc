@@ -88,7 +88,7 @@ public static class GameLibrary
         store + " · " + (last > DateTime.MinValue ? L.F("играли {0}", last.ToString(L.Pick("d MMM", "MMM d"))) : L.T("ещё не запускалась"));
 
     // ------------------------------------------------------------------ Steam
-    private static string SteamRoot()
+    internal static string SteamRoot()
     {
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
         string steam = (key?.GetValue("SteamPath") as string)?.Replace('/', '\\');
@@ -515,7 +515,7 @@ public static class GameLibrary
     }
 
     private static void StartExplorer(string target) =>
-        Process.Start(new ProcessStartInfo("explorer.exe", "\"" + target + "\"") { UseShellExecute = false })?.Dispose();     // описатель процесса не держим
+        Process.Start(new ProcessStartInfo(Shell.Explorer, "\"" + target + "\"") { UseShellExecute = false })?.Dispose();     // описатель процесса не держим
 
     private static void DeleteLater(string file) =>
         _ = Task.Delay(TimeSpan.FromMinutes(1)).ContinueWith(_ => { try { File.Delete(file); } catch { } });

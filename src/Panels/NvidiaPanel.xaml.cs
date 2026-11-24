@@ -14,7 +14,31 @@ public partial class NvidiaPanel : UserControl, ISystemPanel
     private int generation;     // номер загрузки: результат устаревшей загрузки отбрасывается
     private bool busy;
 
-    public NvidiaPanel() => InitializeComponent();
+    private readonly StickyBar sticky;
+
+    public NvidiaPanel()
+    {
+        InitializeComponent();
+        SysLook.FitWidth(this, Root);
+        sticky = new StickyBar(this, Bar);
+        SizeChanged += (_, _) => Layout();
+    }
+
+    /// <summary>Широко — список профилей слева (300 px), настройки справа; узко — одно под другим.</summary>
+    private void Layout()
+    {
+        bool wide = ActualWidth >= 760;
+        Work.ColumnDefinitions.Clear();
+        Work.RowDefinitions.Clear();
+        Work.ColumnDefinitions.Add(new ColumnDefinition { Width = wide ? new GridLength(300) : new GridLength(1, GridUnitType.Star) });
+        if (wide) Work.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        else { Work.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); Work.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); }
+        Grid.SetColumn(ListCol, 0); Grid.SetRow(ListCol, 0);
+        Grid.SetColumn(SetCol, wide ? 1 : 0); Grid.SetRow(SetCol, wide ? 0 : 1);
+        ListCol.Margin = new Thickness(0, 0, wide ? 16 : 0, 0);
+        SysLook.DockNotes(BarNotes, wide);
+        sticky.Later();
+    }
 
     public void Attach(PanelHost h)
     {
@@ -72,11 +96,12 @@ public partial class NvidiaPanel : UserControl, ISystemPanel
             State.Text = state.ReasonText;
             AdviceRows.ItemsSource = state.Advice;
             Fallback.Visibility = state.Advice.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            Work.Visibility = Visibility.Collapsed;
+            WorkBox.Visibility = Visibility.Collapsed;
+            Pill.Visibility = Visibility.Collapsed;
             return;
         }
         Fallback.Visibility = Visibility.Collapsed;
-        Work.Visibility = Visibility.Visible;
+        WorkBox.Visibility = Visibility.Visible;
 
         bool common = state.Targets.Any(t => t.Global && t.Changes > 0);
         int games = state.Targets.Count(t => !t.Global && t.Changes > 0);
@@ -86,6 +111,13 @@ public partial class NvidiaPanel : UserControl, ISystemPanel
             : games == 0 ? L.T("Есть рекомендации для общих настроек драйвера")
             : common ? L.F("Есть рекомендации для общих настроек и {0}", forGames)
             : L.F("Есть рекомендации для {0}", forGames);
+        // Пилюля: сколько всего рекомендаций и применялось ли уже что-нибудь.
+        int total = state.Targets.Sum(t => t.Changes);
+        Pill.Kind = total == 0 ? PkKind.Good : PkKind.Accent;
+        Pill.Text = total == 0 ? L.T("менять нечего")
+            : Fmt.Plural(total, "рекомендация", "рекомендации", "рекомендаций") + (state.Targets.Any(t => t.HasBackup) ? "" : " · " + L.T("ничего не применено"));
+        Pill.Visibility = Visibility.Visible;
+        ListHead.Note = state.Targets.Count.ToString();
 
         TargetList.ItemsSource = state.Targets;
         var pick = state.Targets.FirstOrDefault(t => t.Title == keep);
@@ -121,6 +153,9 @@ public partial class NvidiaPanel : UserControl, ISystemPanel
         bool can = host != null && host.Admin && !busy && current != null;
         BtnApply.IsEnabled = can && current.Rows.Any(r => r.CanChange && r.Selected);
         BtnRestore.IsEnabled = can && current.HasBackup;
+        int marked = current?.Rows.Count(r => r.CanChange && r.Selected) ?? 0;
+        SetHead.Note = current == null || current.Changes == 0 ? "" : L.F("отмечено {0}", marked);
+        sticky.Later();
     }
 
     // Список без своей прокрутки: колесо мыши над ним должно прокручивать страницу.

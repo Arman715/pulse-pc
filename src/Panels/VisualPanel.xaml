@@ -1,54 +1,125 @@
 <UserControl x:Class="PulsePC.Panels.VisualPanel"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:PulsePC">
+             xmlns:local="clr-namespace:PulsePC"
+             xmlns:p="clr-namespace:PulsePC.Panels">
     <UserControl.Resources>
-        <!-- Строка эффекта: название и пояснение слева, переключатель справа. -->
+        <!-- Строка эффекта: название и пояснение слева, переключатель справа; линия между строками. -->
         <DataTemplate x:Key="FxRow">
-            <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
-                <Grid Margin="0,12">
+            <Border x:Name="b" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="0,11">
+                <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel>
-                        <TextBlock Text="{Binding Title}" Style="{StaticResource RowTitle}"/>
-                        <TextBlock Text="{Binding Hint}" Style="{StaticResource Body}" Margin="0,2,0,0"/>
+                        <TextBlock Text="{Binding Title}" Style="{StaticResource RowTitle}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Hint}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                     </StackPanel>
-                    <CheckBox Grid.Column="1" Style="{StaticResource Toggle}" IsChecked="{Binding Desired}" VerticalAlignment="Top" Margin="24,3,2,0"
+                    <CheckBox Grid.Column="1" Style="{StaticResource Toggle}" IsChecked="{Binding Desired}" VerticalAlignment="Top" Margin="16,2,0,0"
                               AutomationProperties.Name="{Binding Title}"/>
                 </Grid>
             </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
+                    <Setter TargetName="b" Property="BorderThickness" Value="0"/>
+                    <Setter TargetName="b" Property="Padding" Value="0,0,0,11"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
     </UserControl.Resources>
 
-    <StackPanel MaxWidth="780" HorizontalAlignment="Left">
-        <TextBlock x:Name="State" Style="{StaticResource Verdict}" Text="Читаю оформление…"/>
-        <TextBlock Style="{StaticResource Body}" Margin="0,8,0,0"
+    <StackPanel x:Name="Root" HorizontalAlignment="Left">
+        <WrapPanel>
+            <TextBlock x:Name="State" Style="{StaticResource Verdict}" Text="Читаю оформление…" Margin="0,0,16,6" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            <local:StatusPill x:Name="Pill" Margin="0,0,0,6" Visibility="Collapsed"/>
+        </WrapPanel>
+        <TextBlock Style="{StaticResource PkSub}" TextWrapping="Wrap"
                    Text="Анимации, прозрачность и тени Windows. На игровом компьютере с отдельной видеокартой FPS в играх от этого почти не вырастет: выигрыш — в отклике окон и меню. На слабых компьютерах и со встроенной графикой разница заметнее."/>
 
-        <local:TrackedText Source="ПРОФИЛЬ" Style="{StaticResource Label}" Margin="0,24,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <!-- Сдвиг влево и обрезка прячут разделительную черту перед первым названием: подписи встают по левому краю листа. -->
-        <Grid ClipToBounds="True" Margin="0,12,0,0">
-            <StackPanel x:Name="Profiles" Orientation="Horizontal" Margin="-12,0,0,0">
-                <RadioButton x:Name="ProfilePretty" Style="{StaticResource Range}" GroupName="VisualProfile" Content="Красиво" Click="Profile_Click"/>
-                <RadioButton x:Name="ProfileBalance" Style="{StaticResource Range}" GroupName="VisualProfile" Content="Баланс" Click="Profile_Click"/>
-                <RadioButton x:Name="ProfileSpeed" Style="{StaticResource Range}" GroupName="VisualProfile" Content="Скорость" Click="Profile_Click"/>
-            </StackPanel>
+        <!-- профили Windows: плитки со шкалой «N из 12» -->
+        <local:SectionHead x:Name="ProfileHead" Title="Профиль Windows"/>
+        <Grid x:Name="Profiles">
+            <RadioButton x:Name="ProfilePretty" Style="{StaticResource PkTile}" GroupName="VisualProfile" Margin="0" Click="Profile_Click">
+                <StackPanel Margin="2">
+                    <DockPanel>
+                        <TextBlock x:Name="CountPretty" DockPanel.Dock="Right" FontFamily="{StaticResource Din}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Ink3}"/>
+                        <TextBlock Style="{StaticResource PkCardTitle}" Text="Красиво"/>
+                    </DockPanel>
+                    <p:FxMeter x:Name="MeterPretty" Margin="0,9,0,9" Visibility="Collapsed"/>
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Text="Включены все эффекты."/>
+                </StackPanel>
+            </RadioButton>
+            <RadioButton x:Name="ProfileBalance" Style="{StaticResource PkTile}" GroupName="VisualProfile" Margin="0" Click="Profile_Click">
+                <StackPanel Margin="2">
+                    <DockPanel>
+                        <TextBlock x:Name="CountBalance" DockPanel.Dock="Right" FontFamily="{StaticResource Din}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Ink3}"/>
+                        <TextBlock Style="{StaticResource PkCardTitle}" Text="Баланс"/>
+                    </DockPanel>
+                    <p:FxMeter x:Name="MeterBalance" Margin="0,9,0,9" Visibility="Collapsed"/>
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                               Text="Остаётся то, что помогает читать и не путать окна. Прозрачность и анимации выключены."/>
+                </StackPanel>
+            </RadioButton>
+            <RadioButton x:Name="ProfileSpeed" Style="{StaticResource PkTile}" GroupName="VisualProfile" Margin="0" Click="Profile_Click">
+                <StackPanel Margin="2">
+                    <DockPanel>
+                        <TextBlock x:Name="CountSpeed" DockPanel.Dock="Right" FontFamily="{StaticResource Din}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Ink3}"/>
+                        <TextBlock Style="{StaticResource PkCardTitle}" Text="Скорость"/>
+                    </DockPanel>
+                    <p:FxMeter x:Name="MeterSpeed" Margin="0,9,0,9" Visibility="Collapsed"/>
+                    <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                               Text="Выключено всё, кроме сглаживания шрифтов — без него текст трудно читать."/>
+                </StackPanel>
+            </RadioButton>
         </Grid>
-        <TextBlock x:Name="ProfileNote" Style="{StaticResource Caption}" Margin="0,8,0,0"/>
+        <TextBlock x:Name="ProfileNote" Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap"/>
 
-        <local:TrackedText Source="ЭФФЕКТЫ" Style="{StaticResource Label}" Margin="0,24,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <ItemsControl x:Name="Rows" ItemTemplate="{StaticResource FxRow}" Focusable="False"/>
+        <!-- эффекты переключателями по группам -->
+        <local:SectionHead x:Name="FxHead" Title="Эффекты"/>
+        <Grid x:Name="Rows">
+            <Border Style="{StaticResource PkCard}">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,12">
+                        <TextBlock x:Name="NoteAnim" DockPanel.Dock="Right" Style="{StaticResource Caption}"/>
+                        <local:TrackedText Source="АНИМАЦИИ" Style="{StaticResource Label}"/>
+                    </DockPanel>
+                    <ItemsControl x:Name="RowsAnim" ItemTemplate="{StaticResource FxRow}" Focusable="False"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource PkCard}">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,12">
+                        <TextBlock x:Name="NoteGlass" DockPanel.Dock="Right" Style="{StaticResource Caption}"/>
+                        <local:TrackedText Source="ПРОЗРАЧНОСТЬ И ТЕНИ" Style="{StaticResource Label}"/>
+                    </DockPanel>
+                    <ItemsControl x:Name="RowsGlass" ItemTemplate="{StaticResource FxRow}" Focusable="False"/>
+                </StackPanel>
+            </Border>
+            <Border Style="{StaticResource PkCard}">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,12">
+                        <TextBlock x:Name="NoteRead" DockPanel.Dock="Right" Style="{StaticResource Caption}"/>
+                        <local:TrackedText Source="УДОБСТВО ЧТЕНИЯ" Style="{StaticResource Label}"/>
+                    </DockPanel>
+                    <ItemsControl x:Name="RowsRead" ItemTemplate="{StaticResource FxRow}" Focusable="False"/>
+                </StackPanel>
+            </Border>
+        </Grid>
 
-        <WrapPanel Margin="0,16,0,0">
-            <Button x:Name="BtnApply" Style="{StaticResource Primary}" Content="Применить" Margin="0,0,10,8" IsEnabled="False" Click="Apply_Click"/>
-            <Button x:Name="BtnRestore" Content="Вернуть как было" Margin="0,0,10,8" IsEnabled="False" Click="Restore_Click"/>
-        </WrapPanel>
-        <TextBlock x:Name="Result" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
-        <TextBlock x:Name="AdminNote" Style="{StaticResource Caption}" Margin="0,2,0,0" Visibility="Collapsed"
-                   Text="Менять можно только с правами администратора."/>
+        <!-- действия: прилипают к низу видимой области -->
+        <Border x:Name="Bar" Background="{DynamicResource Base}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,18,0,0" Padding="0,14">
+            <DockPanel>
+                <StackPanel x:Name="BarNotes" DockPanel.Dock="Right" VerticalAlignment="Center" MaxWidth="460" Margin="16,0,0,0">
+                    <TextBlock x:Name="AdminNote" Style="{StaticResource Caption}" TextAlignment="Right" TextWrapping="Wrap" Visibility="Collapsed"
+                               Text="Менять можно только с правами администратора."/>
+                    <TextBlock x:Name="Result" Style="{StaticResource Caption}" TextAlignment="Right" TextWrapping="Wrap"/>
+                </StackPanel>
+                <WrapPanel VerticalAlignment="Center">
+                    <Button x:Name="BtnApply" Style="{StaticResource Primary}" Content="Применить" Margin="0,0,10,0" IsEnabled="False" Click="Apply_Click"/>
+                    <Button x:Name="BtnRestore" Content="Вернуть как было" Margin="0,0,10,0" IsEnabled="False" Click="Restore_Click"/>
+                </WrapPanel>
+            </DockPanel>
+        </Border>
     </StackPanel>
 </UserControl>

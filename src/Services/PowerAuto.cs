@@ -56,6 +56,8 @@ public static class PowerAuto
 
     private const string KeyMode = "power.mode";         // off | game | always
     private const string KeyAuto = "power.auto";         // прежний ключ режима «по игре»; ведётся вместе с KeyMode
+    /// <summary>Схема, которую на время игры включила программа.</summary>
+    private const string KeySet = "power.gameset";
     private const string KeyBefore = "power.before";     // схема до игры (GUID); есть только пока идёт игра
     private const string KeyMax = "power.max";           // копия «Максимальной производительности» на этом ПК (GUID)
     private const string KeyLast = "power.last";         // когда было последнее автопереключение
@@ -346,6 +348,7 @@ public static class PowerAuto
         }
         // Запоминаем созданную копию, чтобы при следующей игре включить её же, а не создавать новую.
         if (target == null && now.Guid != BalancedGuid && now.Guid != SaverGuid) s.Set(KeyMax, now.Guid);
+        s.Set(KeySet, now.Guid);
         Remember(s, L.F("Игра «{0}» запущена: «{1}» → «{2}».", game, active.Name, now.Name));
     }
 
@@ -358,6 +361,14 @@ public static class PowerAuto
 
         var list = Schemes(s);
         var active = list.FirstOrDefault(x => x.Active);
+        // Во время игры (или пока программа была закрыта после сбоя) схему сменили вручную — это решение человека, не трогаем.
+        string ours = s.Get(KeySet);
+        if (active != null && ours != "" && active.Guid != ours && active.Guid != before)
+        {
+            s.Set(KeyBefore, null); s.Set(KeySet, null);
+            Remember(s, L.F("Игра закрыта: схему сменили вручную — оставлена «{0}».", active.Name));
+            return true;
+        }
         // Схему до игры могли удалить, пока шла игра: тогда возвращаемся на «Сбалансированную».
         var back = list.FirstOrDefault(x => x.Guid == before) ?? list.FirstOrDefault(x => x.Guid == BalancedGuid);
         if (back == null) { s.Set(KeyBefore, null); Remember(s, L.T("Игра закрыта, но схемы, которая была до игры, на этом компьютере больше нет. Схема осталась прежней.")); return true; }
@@ -369,7 +380,7 @@ public static class PowerAuto
         }
         else if (SetActive(back.Guid))
         {
-            s.Set(KeyBefore, null);
+            s.Set(KeyBefore, null); s.Set(KeySet, null);
             Remember(s, L.F("Игра закрыта: возвращена схема «{0}».", back.Name));
         }
         else

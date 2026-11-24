@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -29,11 +29,28 @@ public partial class FansPanel : UserControl, ISystemPanel
     {
         InitializeComponent();
         tick.Tick += (_, _) => { RefreshNow(); if (++statsTick % 15 == 0) { RefreshStats(false); RefreshDust(); } };
-        IsVisibleChanged += (_, _) => { if (IsVisible && host != null) { tick.Start(); RefreshNow(); } else tick.Stop(); };
+        IsVisibleChanged += (_, _) => { FanControl.Watched = IsVisible; if (IsVisible && host != null) { tick.Start(); RefreshNow(); } else tick.Stop(); };
         Curve.Edited += pts => { curve = pts; UpdatePending(); };
         // Новый замер раз в 2 секунды. Пока раздел скрыт в окне, обновлять незачем.
         FanControl.Changed += () => host?.Ui(() => { if (IsVisible || !IsLoaded) RefreshNow(); });
         if (StatsChart.Zoom != null) StatsChart.Zoom.Changed += _ => UpdateAxis();
+        SysLook.FitWidth(this, Root);
+        SizeChanged += (_, _) => Layout();
+        HatchKey.Fill = SysLook.Hatch(SysLook.Res(this, "LineStrong"), 1, 3);
+    }
+
+    // ================================================================== раскладка
+    /// <summary>Широко — карточки рядами, как в макете; узко (окно ~1100) — колонки складываются.</summary>
+    private void Layout()
+    {
+        double w = ActualWidth;
+        SysLook.Flow(NowGrid, w >= 700 ? 4 : 2, 12, w >= 700 ? new[] { 1, 1, 1.35, 1 } : null);     // температура (с порогом 84 °C) — шире
+        SysLook.Flow(ModeGrid, w >= 760 ? 3 : 1, 12);
+        SysLook.Flow(CurveGrid, w >= 820 ? 2 : 1, 20, w >= 820 ? new[] { 1.6, 1.0 } : null);
+        SysLook.Flow(StatsBody, w >= 920 ? 2 : 1, 12, w >= 920 ? new[] { 1.2, 1.0 } : null);
+        SysLook.Flow(PairGrid, w >= 920 ? 2 : 1, 12);
+        SysLook.Flow(InfoGrid, w >= 760 ? 2 : 1, 12);
+        SysLook.DockNotes(BarNotes, w >= 760);
     }
 
     public void Attach(PanelHost h)
@@ -76,6 +93,13 @@ public partial class FansPanel : UserControl, ISystemPanel
         NowTemp.Value = v.Temp;
         NowTemp.Foreground = v.Temp >= 83 ? Palette.Warn : Palette.Ink1;
         NowWho.Text = !v.CanControl ? (v.HasReading ? L.T("драйвер") : "—") : v.Testing ? L.T("проверка") : v.Held ? L.T("программа") : L.T("драйвер");
+        NowLevelBar.Value = double.IsNaN(v.Level) ? 0 : v.Level / 100;
+        NowTempBar.Value = double.IsNaN(v.Temp) ? 0 : v.Temp / 100;
+        NowTempBar.Kind = v.Temp >= 83 ? PkKind.Warn : PkKind.Neutral;
+        // Пилюля у заголовка: кто сейчас задаёт скорость.
+        Pill.Visibility = v.HasReading ? Visibility.Visible : Visibility.Collapsed;
+        Pill.Text = !v.CanControl || !v.Held || v.Testing ? (v.Testing ? L.T("идёт проверка") : L.T("скорость задаёт драйвер")) : L.T("скорость задаёт программа");
+        Pill.Kind = v.Temp >= 83 ? PkKind.Warn : v.Held || v.Testing ? PkKind.Accent : PkKind.Good;
         NowReason.Text = v.CanControl ? v.Reason : "";
         NowReason.Visibility = NowReason.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -125,8 +149,17 @@ public partial class FansPanel : UserControl, ISystemPanel
         ModeCurve.IsChecked = mode == FanControl.Mode.Curve;
         ModeFixed.IsChecked = mode == FanControl.Mode.Fixed;
         CurveBlock.Visibility = mode == FanControl.Mode.Curve ? Visibility.Visible : Visibility.Collapsed;
-        FixedBlock.Visibility = mode == FanControl.Mode.Fixed ? Visibility.Visible : Visibility.Collapsed;
+        // Ступени постоянной скорости видны всегда внутри своей плитки, но работают, только когда она выбрана.
+        bool fixedOn = mode == FanControl.Mode.Fixed;
+        FixedBlock.Opacity = fixedOn ? 1 : 0.45;
+        FixedDown.IsEnabled = FixedUp.IsEnabled = fixedOn && host?.Admin == true;
         GamesRow.Visibility = mode == FanControl.Mode.Driver ? Visibility.Collapsed : Visibility.Visible;
+        // «Только во время игры»: в карточке кривой или отдельной карточкой при постоянной скорости.
+        var slot = mode == FanControl.Mode.Curve ? CurveGamesSlot : FixedGamesSlot;
+        if (GamesRow.Parent != slot) { (GamesRow.Parent as Panel)?.Children.Remove(GamesRow); slot.Children.Add(GamesRow); }
+        FixedGamesCard.Visibility = fixedOn ? Visibility.Visible : Visibility.Collapsed;
+        Curve.StopCold = stopCold;
+        MarkPreset();
         Curve.Points = curve;
         FixedValue.Value = fixedLevel;
         GamesOnly.IsChecked = gamesOnly;
@@ -136,6 +169,7 @@ public partial class FansPanel : UserControl, ISystemPanel
     private void UpdatePending()
     {
         if (loading || host == null) return;
+        MarkPreset();
         var s = host.Settings;
         var v = FanControl.Snapshot();
         bool same = mode == FanControl.CurrentMode(s)
@@ -144,6 +178,7 @@ public partial class FansPanel : UserControl, ISystemPanel
                     && (mode == FanControl.Mode.Driver || gamesOnly == v.GamesOnly)
                     && (mode != FanControl.Mode.Curve || stopCold == v.StopCold);
         Pending.Visibility = same ? Visibility.Collapsed : Visibility.Visible;
+        ControlHead.Note = same ? "" : L.T("изменения ещё не применены");
         BtnApply.IsEnabled = host.Admin && !same;
     }
 
@@ -161,6 +196,15 @@ public partial class FansPanel : UserControl, ISystemPanel
         UpdatePending();
     }
 
+    /// <summary>Готовая кривая отмечена, если точки совпадают с ней; своя кривая — ни одна.</summary>
+    private void MarkPreset()
+    {
+        string now = FanControl.FormatCurve(FanControl.Normalize(curve));
+        PresetQuiet.IsChecked = now == FanControl.FormatCurve(FanControl.Normalize(FanControl.Quiet));
+        PresetBalanced.IsChecked = now == FanControl.FormatCurve(FanControl.Normalize(FanControl.Balanced));
+        PresetCool.IsChecked = now == FanControl.FormatCurve(FanControl.Normalize(FanControl.Cool));
+    }
+
     private void Fixed_Click(object sender, RoutedEventArgs e)
     {
         fixedLevel = Math.Clamp(fixedLevel + (sender == FixedUp ? 5 : -5), 30, 100);
@@ -172,6 +216,7 @@ public partial class FansPanel : UserControl, ISystemPanel
     {
         gamesOnly = GamesOnly.IsChecked == true;
         stopCold = StopCold.IsChecked == true;
+        Curve.StopCold = stopCold;
         UpdatePending();
     }
 
@@ -304,6 +349,7 @@ public partial class FansPanel : UserControl, ISystemPanel
             .ToList();
         GamesBlock.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         GameList.ItemsSource = rows;
+        Layout();
     }
 
     // ================================================================== пыль

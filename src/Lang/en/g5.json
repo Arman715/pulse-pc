@@ -241,7 +241,7 @@
   "Драйвер — программа, через которую игры работают с видеокартой. Здесь видно, насколько он свежий, сколько места занимает кэш шейдеров и были ли у драйвера сбои за месяц.": "The driver is the program games use to work with the graphics card. Here you can see how recent it is, how much space the shader cache takes and whether the driver had errors this month.",
   "ДРАЙВЕР": "DRIVER",
   "Что нового": "What's new",
-  "Раздел «Новые версии»": "Updates (app) section",
+  "Раздел «Новые версии»": "Program update section",
   "на сайте NVIDIA": "on the NVIDIA website",
   "Открыть страницу загрузки": "Open download page",
   "Откроется сайт производителя в вашем браузере. Драйвер программа не скачивает и не ставит.": "The manufacturer's website will open in your browser. The app doesn't download or install the driver.",

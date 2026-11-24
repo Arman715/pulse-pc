@@ -163,6 +163,9 @@ public sealed class Metrics : IDisposable
     /// Ноутбук с переключаемой графикой (Optimus) или работа от батареи: nvidia-smi раз в 2 с не даёт отдельной видеокарте уснуть
     /// и сажает батарею, пока программа сидит у часов. Тогда видеокарта опрашивается только во время игры, иначе — Windows.
     /// </summary>
+    /// <summary>Отдельную видеокарту сейчас не будим (ноутбук, не игра): её опрос остановлен.</summary>
+    public static volatile bool DiscreteAsleep;
+
     private bool SmiWantedNow() => !(MainAdapter?.HybridDiscrete == true || battery.OnBattery) || GameActive;
 
     /// <summary>Строки от nvidia-smi идут (не старше 8 с).</summary>
@@ -198,6 +201,7 @@ public sealed class Metrics : IDisposable
                 if ((now - batteryAt).TotalSeconds >= 30) { battery = BatteryInfo.Read(); batteryAt = now; }
                 bool want = SmiWantedNow();
                 smiWanted = want;
+                DiscreteAsleep = !want;
                 if (!want) StopSmi();
                 else
                 {
@@ -579,11 +583,12 @@ public sealed class Metrics : IDisposable
 
     /// <summary>
     /// Самый загруженный поток процессора: вся категория «Processor Information» одним проходом и разница с прошлой выборкой
-    /// (раньше на каждое ядро был свой счётчик, и каждый перечитывал всю категорию).
+    /// (раньше на каждое ядро был свой счётчик, и каждый перечитывал всю категорию). Доля времени (Processor Time), а не Processor Utility:
+    /// та умножена на турбочастоту, и ядро, занятое на 45 %, выглядело загруженным полностью — отсюда ложное «упор в процессор».
     /// </summary>
     private double MaxCoreLoad()
     {
-        var util = ReadCounter("Processor Information", "% Processor Utility");
+        var util = ReadCounter("Processor Information", "% Processor Time");
         if (util == null) return double.NaN;
         var next = new Dictionary<string, CounterSample>();
         var prev = corePrev;

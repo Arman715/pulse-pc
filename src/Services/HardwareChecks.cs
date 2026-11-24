@@ -251,20 +251,24 @@ public static class HardwareChecks
     }
 
     private sealed class LinkUnderLoad { public string Instance { get; set; } = ""; public int Width { get; set; } public int Max { get; set; } public DateTime At { get; set; } }
-    private static string LinkFile => Path.Combine(SessionStore.Folder, "gpu-link.json");
+    private static string LinkFile => Path.Combine(SessionStore.Folder, "gpu-link-smi.json");
 
     /// <summary>
-    /// Замер ширины шины во время игры (запись сессии зовёт один раз за игру, когда видеокарта загружена): Windows отдаёт
-    /// ширину, о которой видеокарта договорилась с платой сейчас, — под нагрузкой это настоящая ширина. Только чтение.
+    /// Замер ширины шины во время игры (запись сессии зовёт один раз за игру, когда видеокарта загружена). Свойство устройства Windows
+    /// для этого не годится — это снимок с момента включения, поэтому только NVIDIA, по её nvidia-smi: он отвечает, какая ширина сейчас.
     /// </summary>
     public static void RecordLinkUnderLoad()
     {
         try
         {
-            if (!MainGpuPci(true, out _, out _, out var pci) || pci == null || pci.CurWidth <= 0 || pci.MaxWidth <= 0) return;
-            var rec = new LinkUnderLoad { Instance = pci.Instance, Width = pci.CurWidth, Max = pci.MaxWidth, At = DateTime.Now };
-            File.WriteAllText(LinkFile, JsonSerializer.Serialize(rec));
-            Log.Info($"шина видеокарты в игре: x{pci.CurWidth} из x{pci.MaxWidth}");
+            if (!MainGpuPci(true, out _, out string vendor, out var pci) || pci == null || vendor != "NVIDIA") return;
+            var (code, outp) = Shell.Run("nvidia-smi", "--query-gpu=pcie.link.width.current,pcie.link.width.max,utilization.gpu --format=csv,noheader,nounits", 8000);
+            var f = (outp ?? "").Split('\n').Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0)?.Split(',').Select(x => x.Trim()).ToArray();
+            int N(int i) => f != null && i < f.Length && int.TryParse(f[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : 0;
+            if (code != 0 || N(0) <= 0 || N(1) <= 0 || N(2) < 30) return;      // к этому моменту нагрузка могла уже спасть
+            var rec = new LinkUnderLoad { Instance = pci.Instance, Width = N(0), Max = N(1), At = DateTime.Now };
+            AtomicFile.WriteAllText(LinkFile, JsonSerializer.Serialize(rec));
+            Log.Info($"шина видеокарты в игре: x{rec.Width} из x{rec.Max}");
         }
         catch (Exception ex) { Log.Error("шина видеокарты в игре", ex); }
     }

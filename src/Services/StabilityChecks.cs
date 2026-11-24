@@ -146,11 +146,11 @@ public static class DriverNames
         {
             case "gpu":
                 d.Advice = L.T("Поставьте другую версию драйвера видеокарты (свежую или, если сбои начались после обновления, прошлую), уберите разгон видеокарты, если он есть.");
-                d.Link = "sys:Драйвер"; d.LinkText = L.T("Версия драйвера и где его скачать — в разделе «Драйвер»");
+                d.Link = "sys:Драйверы"; d.LinkText = L.T("Вышла ли новая версия драйвера — в разделе «Драйверы»");
                 break;
             case "dx":
                 d.Advice = L.T("Сама Windows тут обычно ни при чём — чаще виноват драйвер видеокарты: обновите или переустановите его. Ещё помогает очистка кэша шейдеров.");
-                d.Link = "sys:Драйвер"; d.LinkText = L.T("Версия драйвера и где его скачать — в разделе «Драйвер»");
+                d.Link = "sys:Драйверы"; d.LinkText = L.T("Вышла ли новая версия драйвера — в разделе «Драйверы»");
                 break;
             case "net":
                 d.Advice = L.T("Обновите драйвер сетевой карты с сайта производителя платы или карты и выключите энергосбережение сетевой карты.");
@@ -1005,7 +1005,7 @@ public static class StabilityChecks
         string detail = L.F("Драйвер {0} стоит с {1}. За {2} до этого: {3}; за {4} после: {5}.", version, Day(installed), span(window), Count(before), span(afterDays), Count(after));
         if (perHour) detail += " " + L.F("На час игры: было {0:0.##}, стало {1:0.##}.", rb, ra);
         detail += " " + L.T("Похоже, с новым драйвером стало хуже. Верните прошлую версию: «Диспетчер устройств» → «Видеоадаптеры» → ваша видеокарта → «Свойства» → «Драйвер» → «Откатить», или скачайте прошлую версию на сайте производителя. Программа сама драйвер не откатывает.");
-        return new DiagFinding { Level = Severity.Warn, Title = L.T("После обновления драйвера видеокарты сбоев стало больше"), Detail = detail, Count = after.Count.ToString(), Link = "sys:Драйвер", LinkText = L.T("Версия драйвера и где его скачать — в разделе «Драйвер»") };
+        return new DiagFinding { Level = Severity.Warn, Title = L.T("После обновления драйвера видеокарты сбоев стало больше"), Detail = detail, Count = after.Count.ToString(), Link = "sys:Сбои драйвера", LinkText = L.T("Что это за записи и что делать — в разделе «Сбои драйвера»") };
     }
 
     private static DiagFinding DriverWorse(IReadOnlyList<GameSession> sessions)
@@ -1213,8 +1213,8 @@ public static class StabilityChecks
             var ev = new BsodEvent { Time = new DateTime(2026, 11, 20, 21, 14, 30), Code = 0x116, DumpPath = @"C:\Windows\Minidump\112026-1.dmp" };
             dump.File = @"C:\Windows\Minidump\112026-1.dmp";
             var bf = BsodFinding(new[] { ev }, new[] { ev }, new[] { dump }, false, "");
-            Check("вывод: «Синие экраны», код с названием, виновник nvlddmkm.sys, совет и ссылка на «Драйвер» — " + bf.Detail,
-                bf.Level == Severity.Bad && bf.Kind == LogMarks.Bsod && bf.Count == "1" && bf.Detail.Contains("0x116") && bf.Detail.Contains("VIDEO_TDR_FAILURE") && bf.Detail.Contains("nvlddmkm.sys") && bf.Link == "sys:Драйвер");
+            Check("вывод: «Синие экраны», код с названием, виновник nvlddmkm.sys, совет и ссылка на «Драйверы» — " + bf.Detail,
+                bf.Level == Severity.Bad && bf.Kind == LogMarks.Bsod && bf.Count == "1" && bf.Detail.Contains("0x116") && bf.Detail.Contains("VIDEO_TDR_FAILURE") && bf.Detail.Contains("nvlddmkm.sys") && bf.Link == "sys:Драйверы");
             var nf = BsodFinding(new[] { ev }, new[] { ev }, new List<MinidumpInfo>(), true, "");
             Check("без прав: честно «нужны права администратора»", en || nf.Detail.Contains("только с правами администратора"));
             var older = new BsodEvent { Time = now.AddDays(-20), Code = 0x3B };
@@ -1251,8 +1251,8 @@ public static class StabilityChecks
                 new() { Time = now.AddHours(-2), App = "notepad.exe", Module = "ntdll.dll" },
             };
             var cf = CrashFindings(crashes, null);
-            Check("одна строка на игру, 3 случая, модуль драйвера NVIDIA и ссылка на «Драйвер» — " + (cf.FirstOrDefault()?.Detail ?? ""),
-                cf.Count == 1 && cf[0].Count == "3" && cf[0].Detail.Contains("nvwgf2umx.dll") && ((DiagFinding)cf[0]).Link == "sys:Драйвер" && ((DiagFinding)cf[0]).Kind == LogMarks.Crash);
+            Check("одна строка на игру, 3 случая, модуль драйвера NVIDIA и ссылка на «Драйверы» — " + (cf.FirstOrDefault()?.Detail ?? ""),
+                cf.Count == 1 && cf[0].Count == "3" && cf[0].Detail.Contains("nvwgf2umx.dll") && ((DiagFinding)cf[0]).Link == "sys:Драйверы" && ((DiagFinding)cf[0]).Kind == LogMarks.Crash);
             var mf = CrashFindings(new[] { new CrashEvent { Time = now, App = "game.exe", Module = "game.exe", Exception = "0xc0000005", Game = "Game" } }, _ => true);
             Check("нехватка памяти в момент вылета — совет про файл подкачки", ((DiagFinding)mf[0]).Link == "sys:Файл подкачки");
             var vf = CrashAdvice(new CrashEvent { App = "x.exe", Module = "d3d12.dll" }, false);
@@ -1278,7 +1278,7 @@ public static class StabilityChecks
             var fl = new List<Failure> { new() { Time = now.AddDays(-10), Kind = "reset" } };
             fl.AddRange(Enumerable.Range(0, 6).Select(i => new Failure { Time = now.AddDays(-3).AddHours(i * 9), Kind = i % 2 == 0 ? "reset" : "crash" }));
             var dw = DriverWorseFinding(inst, "621.24", fl, new List<(DateTime, double)>(), now);
-            Check("1 сбой за 4 дня до, 6 после — совет вернуть прошлую версию со ссылкой на «Драйвер» — " + dw?.Detail, dw != null && dw.Link == "sys:Драйвер" && dw.Count == "6");
+            Check("1 сбой за 4 дня до, 6 после — совет вернуть прошлую версию со ссылкой на «Сбои драйвера» — " + dw?.Detail, dw != null && dw.Link == "sys:Сбои драйвера" && dw.Count == "6");
             var same = new List<Failure>(fl.Take(1));
             same.AddRange(Enumerable.Range(0, 5).Select(i => new Failure { Time = inst.AddDays(-3).AddHours(i * 9), Kind = "reset" }));
             same.AddRange(Enumerable.Range(0, 4).Select(i => new Failure { Time = now.AddDays(-3).AddHours(i * 9), Kind = "reset" }));

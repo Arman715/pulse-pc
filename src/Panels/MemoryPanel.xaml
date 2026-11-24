@@ -4,233 +4,244 @@
              xmlns:local="clr-namespace:PulsePC"
              xmlns:panels="clr-namespace:PulsePC.Panels">
     <UserControl.Resources>
-        <Style x:Key="Tip" TargetType="TextBlock" BasedOn="{StaticResource Body}">
-            <Setter Property="Margin" Value="18,0,0,8"/>
+        <!-- Совет «чего ожидать»: карточка с чертой акцента сверху. -->
+        <Style x:Key="Tip" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource Raised}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+            <Setter Property="BorderThickness" Value="0,2,0,0"/>
+            <Setter Property="Padding" Value="14,12"/>
         </Style>
-        <!-- Поле ввода: рамка тушью, без скруглений и теней (как в «Замер до и после»). -->
+        <Style x:Key="TipText" TargetType="TextBlock" BasedOn="{StaticResource Body}">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="LineHeight" Value="19"/>
+        </Style>
+        <!-- Поле ввода: рамка, фон бумаги (как поля в других разделах). -->
         <Style x:Key="Field" TargetType="TextBox">
-            <Setter Property="Height" Value="36"/>
+            <Setter Property="Height" Value="34"/>
             <Setter Property="Padding" Value="10,0"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="FontFamily" Value="{StaticResource TextFont}"/>
-            <Setter Property="FontSize" Value="13.5"/>
-            <Setter Property="Foreground" Value="{StaticResource Ink1}"/>
-            <Setter Property="CaretBrush" Value="{StaticResource Ink1}"/>
-            <Setter Property="SelectionBrush" Value="{StaticResource Accent}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Foreground" Value="{DynamicResource Ink1}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource Ink1}"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource Accent}"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
-                        <Border x:Name="frame" Background="{StaticResource Raised}" BorderBrush="{StaticResource Ink2}" BorderThickness="1" SnapsToDevicePixels="True">
+                        <Border x:Name="frame" Background="{DynamicResource Base}" BorderBrush="{DynamicResource LineStrong}" BorderThickness="1"
+                                CornerRadius="{DynamicResource BtnCorner}" SnapsToDevicePixels="True">
                             <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="frame" Property="BorderBrush" Value="{StaticResource Ink1}"/>
-                                <Setter TargetName="frame" Property="Background" Value="{StaticResource Base}"/>
+                                <Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource Ink1}"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="frame" Property="BorderBrush" Value="{StaticResource Ink4}"/>
-                                <Setter Property="Foreground" Value="{StaticResource Ink4}"/>
+                                <Setter TargetName="frame" Property="Opacity" Value="0.55"/>
+                                <Setter Property="Foreground" Value="{DynamicResource Ink3}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
-        <!-- Строка «что занимает память» -->
+        <!-- Строка «что занимает память»: имя, число процессов и пометка; полоска; размер. -->
         <DataTemplate x:Key="ProcRow">
-            <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
-                <Grid Margin="0,7">
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Margin="0,0,28,0">
+                <Grid Margin="0,9">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="200"/>
-                        <ColumnDefinition Width="92"/>
+                        <ColumnDefinition Width="110"/>
+                        <ColumnDefinition Width="70"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="{Binding Name}" Style="{StaticResource RowTitle}" FontWeight="Normal" FontSize="13.5"/>
-                        <TextBlock Text="{Binding Count}" Style="{StaticResource MonoNum}" Foreground="{StaticResource Ink3}" Margin="8,0,0,0"/>
-                        <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}" Margin="12,1,0,0" VerticalAlignment="Center"/>
-                    </StackPanel>
-                    <local:ThinBar Grid.Column="1" Value="{Binding Share}" Height="4" VerticalAlignment="Center" Margin="16,0,16,0"/>
-                    <TextBlock Grid.Column="2" Text="{Binding Size}" Style="{StaticResource MonoNum}" HorizontalAlignment="Right"/>
+                    <TextBlock TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource Ink1}">
+                        <Run Text="{Binding Name, Mode=OneWay}"/><Run Text="{Binding CountGap, Mode=OneWay}"/><Run Text="{Binding Count, Mode=OneWay}" Foreground="{DynamicResource Ink3}" FontSize="12"/><Run Text="{Binding NoteGap, Mode=OneWay}"/><Run Text="{Binding Note, Mode=OneWay}" Foreground="{DynamicResource Ink3}" FontSize="11.5"/>
+                    </TextBlock>
+                    <local:Meter Grid.Column="1" Value="{Binding Share}" Kind="{Binding Kind}" Height="5" VerticalAlignment="Center" Margin="12,0,10,0"/>
+                    <TextBlock Grid.Column="2" Text="{Binding Size}" Style="{StaticResource PkNum}" FontSize="13.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                 </Grid>
             </Border>
         </DataTemplate>
         <!-- Строка таблицы «по играм» -->
         <DataTemplate x:Key="GameRow">
-            <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
-                <Grid Margin="0,8">
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                <Grid Margin="0,9">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="130"/>
-                        <ColumnDefinition Width="130"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="120"/>
+                        <ColumnDefinition Width="120"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock Text="{Binding Game}" Style="{StaticResource RowTitle}"/>
-                        <TextBlock Text="{Binding Count}" Style="{StaticResource Caption}"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0">
+                    <TextBlock Text="{Binding Game}" Style="{StaticResource Body}" Foreground="{DynamicResource Ink1}" FontSize="13" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                    <TextBlock Grid.Column="1" Text="{Binding Count}" Style="{StaticResource Caption}" Margin="12,1,0,0"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
                         <local:StateMarker Level="Warn" Visibility="{Binding MarkVisible}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                        <TextBlock Text="{Binding Short}" Style="{StaticResource MonoNum}"/>
+                        <TextBlock Text="{Binding Short}" Style="{StaticResource PkNum}" FontSize="13.5" Foreground="{Binding ShortInk}"/>
                     </StackPanel>
-                    <TextBlock Grid.Column="2" Text="{Binding Worst}" Style="{StaticResource MonoNum}" Foreground="{Binding WorstInk}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,0,0"/>
+                    <TextBlock Grid.Column="3" Text="{Binding Worst}" Style="{StaticResource PkNum}" FontSize="13.5" Foreground="{Binding WorstInk}" HorizontalAlignment="Right"/>
                 </Grid>
             </Border>
         </DataTemplate>
     </UserControl.Resources>
 
-    <StackPanel MaxWidth="780" HorizontalAlignment="Left">
-        <TextBlock x:Name="State" Style="{StaticResource Verdict}" Text="Читаю память…"/>
-        <TextBlock Style="{StaticResource Body}" Margin="0,8,0,0"
-                   Text="Чем занята память сейчас и сколько её оставалось в играх. Перед игрой память можно освободить кнопкой или автоматически. Программы при этом не закрываются и не завершаются."/>
-
-        <!-- ======================================================== сейчас -->
-        <local:TrackedText Source="СЕЙЧАС" Style="{StaticResource Label}" Margin="0,24,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <UniformGrid Columns="4" Margin="0,14,0,0">
-            <StackPanel>
-                <local:NumberText x:Name="NowUsed" Style="{StaticResource Secondary}" Format="0.0" Unit="ГБ" UnitSize="14"/>
-                <TextBlock Style="{StaticResource Caption}" Text="занято программами"/>
-            </StackPanel>
-            <StackPanel>
-                <local:NumberText x:Name="NowStandby" Style="{StaticResource Secondary}" Format="0.0" Unit="ГБ" UnitSize="14"/>
-                <TextBlock Style="{StaticResource Caption}" Text="кэш ожидания"/>
-            </StackPanel>
-            <StackPanel>
-                <local:NumberText x:Name="NowFree" Style="{StaticResource Secondary}" Format="0.0" Unit="ГБ" UnitSize="14"/>
-                <TextBlock Style="{StaticResource Caption}" Text="пустая память"/>
-            </StackPanel>
-            <StackPanel>
-                <local:NumberText x:Name="NowAvail" Style="{StaticResource Secondary}" Format="0.0" Unit="ГБ" UnitSize="14"/>
-                <TextBlock Style="{StaticResource Caption}" Text="доступно программам"/>
-            </StackPanel>
-        </UniformGrid>
-        <panels:MemoryBar x:Name="Bar" Height="16" Margin="0,18,0,0"/>
-        <local:DimensionLine x:Name="TotalDim" Margin="0,2,0,0"/>
-        <WrapPanel Margin="0,2,0,0">
-            <Rectangle Width="20" Height="12" Fill="{StaticResource Ink1}" Stroke="{StaticResource Ink2}" StrokeThickness="1" VerticalAlignment="Center" Margin="0,0,8,0"/>
-            <TextBlock Style="{StaticResource Caption}" Text="занято" VerticalAlignment="Center" Margin="0,0,20,0"/>
-            <Rectangle x:Name="SwatchStandby" Width="20" Height="12" Stroke="{StaticResource Ink2}" StrokeThickness="1" VerticalAlignment="Center" Margin="0,0,8,0"/>
-            <TextBlock Style="{StaticResource Caption}" Text="кэш ожидания" VerticalAlignment="Center" Margin="0,0,20,0"/>
-            <Rectangle Width="20" Height="12" Stroke="{StaticResource Ink2}" StrokeThickness="1" VerticalAlignment="Center" Margin="0,0,8,0"/>
-            <TextBlock Style="{StaticResource Caption}" Text="пусто" VerticalAlignment="Center" Margin="0,0,20,0"/>
-            <StackPanel x:Name="ThresholdKey" Orientation="Horizontal" Visibility="Collapsed">
-                <Line X1="0" Y1="0" X2="0" Y2="14" Stroke="{StaticResource Warn}" StrokeThickness="1.5" StrokeDashArray="2 1.5" VerticalAlignment="Center" Margin="4,0,10,0"/>
-                <TextBlock x:Name="ThresholdKeyText" Style="{StaticResource Caption}" VerticalAlignment="Center"/>
-            </StackPanel>
+    <StackPanel x:Name="Root" MaxWidth="1080" HorizontalAlignment="Left">
+        <WrapPanel>
+            <TextBlock x:Name="State" Style="{StaticResource Verdict}" Text="Читаю память…" Margin="0,0,16,6" VerticalAlignment="Center" MaxWidth="720"/>
+            <local:StatusPill x:Name="Pill" Margin="0,0,0,6" Visibility="Collapsed"/>
         </WrapPanel>
-        <TextBlock x:Name="NowNote" Style="{StaticResource Body}" Margin="0,12,0,0"/>
+        <TextBlock Style="{StaticResource PkSub}"
+                   Text="Чем занята память сейчас и сколько её оставалось в играх. Перед игрой память можно освободить кнопкой или автоматически. Программы при этом не закрываются и не завершаются."/>
+        <panels:Callout x:Name="AdminNote" Margin="0,14,0,0" Visibility="Collapsed" HorizontalAlignment="Left" Text="Освобождать память можно только с правами администратора."/>
+
+        <!-- ======================================================== сейчас: крупное «доступно» и полоса всей памяти -->
+        <Grid x:Name="LeadGrid" Margin="0,22,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="1.45*"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <Border x:Name="HeroCard" Style="{StaticResource PkCard}" Padding="20,18">
+                <StackPanel>
+                    <local:TrackedText Source="ДОСТУПНО ПРОГРАММАМ" Style="{StaticResource Label}"/>
+                    <local:NumberText x:Name="NowAvail" Style="{StaticResource PkBig}" Format="0.0" Unit="ГБ" UnitSize="22" Margin="0,10,0,0"/>
+                    <UniformGrid Columns="3" Margin="0,14,0,0">
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Style="{StaticResource Caption}" Text="занято программами"/>
+                            <local:NumberText x:Name="NowUsed" Style="{StaticResource PkNum}" FontSize="18" Format="0.0" Unit="ГБ" UnitSize="12" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Style="{StaticResource Caption}" Text="кэш ожидания"/>
+                            <local:NumberText x:Name="NowStandby" Style="{StaticResource PkNum}" FontSize="18" Format="0.0" Unit="ГБ" UnitSize="12" Margin="0,2,0,0"/>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Caption}" Text="пустая память"/>
+                            <local:NumberText x:Name="NowFree" Style="{StaticResource PkNum}" FontSize="18" Format="0.0" Unit="ГБ" UnitSize="12" Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+            <Border x:Name="BarCard" Grid.Column="1" Style="{StaticResource PkCard}" Padding="20,18">
+                <StackPanel>
+                    <local:TrackedText x:Name="TotalLabel" Source="ВСЯ ПАМЯТЬ" Style="{StaticResource Label}"/>
+                    <panels:MemStack x:Name="Bar" Margin="0,10,0,0"/>
+                    <DockPanel Margin="0,4,0,0">
+                        <TextBlock DockPanel.Dock="Right" Style="{StaticResource Caption}" Text="доступно = кэш + пусто" VerticalAlignment="Center"/>
+                        <WrapPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,16,4"><panels:LegendSwatch Kind="used"/><TextBlock Style="{StaticResource Caption}" Text="занято" VerticalAlignment="Center"/></StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,16,4"><panels:LegendSwatch Kind="cache"/><TextBlock Style="{StaticResource Caption}" Text="кэш ожидания" VerticalAlignment="Center"/></StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,16,4"><panels:LegendSwatch Kind="free"/><TextBlock Style="{StaticResource Caption}" Text="пусто" VerticalAlignment="Center"/></StackPanel>
+                        </WrapPanel>
+                    </DockPanel>
+                    <TextBlock x:Name="NowNote" Style="{StaticResource Caption}" FontSize="12.5" LineHeight="18" Margin="0,8,0,0"/>
+                </StackPanel>
+            </Border>
+        </Grid>
 
         <!-- ======================================================== что занимает -->
-        <local:TrackedText Source="ЧТО ЗАНИМАЕТ ПАМЯТЬ" Style="{StaticResource Label}" Margin="0,28,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <ItemsControl x:Name="ProcList" ItemTemplate="{StaticResource ProcRow}" Focusable="False"/>
-        <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0"
-                   Text="Все процессы одной программы вместе. Числа с запасом: общие библиотеки посчитаны у каждой программы."/>
+        <local:SectionHead Title="Что занимает память" Note="все процессы одной программы вместе"/>
+        <ItemsControl x:Name="ProcList" ItemTemplate="{StaticResource ProcRow}" Focusable="False" Margin="0,-6,-28,0">
+            <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate>
+            </ItemsControl.ItemsPanel>
+        </ItemsControl>
+        <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0" Text="Числа с запасом: общие библиотеки посчитаны у каждой программы."/>
 
         <!-- ======================================================== освободить -->
-        <local:TrackedText Source="ОСВОБОДИТЬ ПАМЯТЬ" Style="{StaticResource Label}" Margin="0,28,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
-            <Grid Margin="0,12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <TextBlock Style="{StaticResource RowTitle}" Text="Очищать кэш ожидания"/>
-                    <TextBlock Style="{StaticResource Body}" Margin="0,2,0,0"
-                               Text="Делается всегда. Кэш становится пустой памятью, но доступной памяти от этого не прибавляется: Windows и так отдаёт кэш по первому требованию. Иногда это убирает рывки, когда игра подгружает данные."/>
-                </StackPanel>
-                <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Text="всегда" VerticalAlignment="Top" Margin="24,3,2,0"/>
-            </Grid>
-        </Border>
-        <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
-            <Grid Margin="0,12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <TextBlock Style="{StaticResource RowTitle}" Text="Сжимать фоновые программы"/>
-                    <TextBlock Style="{StaticResource Body}" Margin="0,2,0,0"
-                               Text="Браузер и другие открытые программы отдают свою память, и доступной становится больше. Окно такой программы при возврате к нему откроется на миг медленнее: Windows подгрузит его обратно. Игру, «Пульс ПК», системные процессы и античиты программа не трогает."/>
-                </StackPanel>
-                <CheckBox x:Name="TrimToggle" Grid.Column="1" Style="{StaticResource Toggle}" VerticalAlignment="Top" Margin="24,3,2,0" Click="Trim_Click"/>
-            </Grid>
-        </Border>
-        <StackPanel x:Name="ExcludeBlock" Visibility="Collapsed" Margin="0,12,0,0">
-            <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,6"
-                       Text="Не сжимать — имена программ через запятую, как в диспетчере задач (вкладка «Подробности», без .exe):"/>
-            <TextBox x:Name="ExcludeBox" Style="{StaticResource Field}" LostKeyboardFocus="Exclude_Changed" KeyDown="Exclude_KeyDown"/>
-            <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0"
-                       Text="Discord и OBS в списке по умолчанию: голос и запись идут вместе с игрой, им нельзя запинаться."/>
-        </StackPanel>
-        <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
-            <Grid Margin="0,12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <TextBlock Style="{StaticResource RowTitle}" Text="Перед игрой — автоматически"/>
-                    <TextBlock Style="{StaticResource Body}" Margin="0,2,0,0"
-                               Text="Когда запускается игра, программа смотрит, сколько памяти доступно, и если меньше порога — освобождает её так же, как кнопка ниже. Не чаще раза в 10 минут."/>
-                    <StackPanel Orientation="Horizontal" Margin="-12,10,0,0">
-                        <TextBlock Style="{StaticResource Caption}" Text="если доступно меньше" VerticalAlignment="Center" Margin="12,0,0,4"/>
-                        <StackPanel x:Name="ThresholdChoice" Orientation="Horizontal" Margin="4,0,0,0"/>
+        <local:SectionHead Title="Освободить память"/>
+        <StackPanel>
+            <panels:SetCard Icon="broom" Title="Очищать кэш ожидания" Margin="0,0,0,10"
+                            Text="Кэш становится пустой памятью, но доступной от этого не прибавляется: Windows и так отдаёт кэш по первому требованию. Иногда это убирает рывки, когда игра подгружает данные.">
+                <panels:SetCard.Right><local:Chip Text="всегда"/></panels:SetCard.Right>
+            </panels:SetCard>
+            <panels:SetCard Icon="squeeze" Title="Сжимать фоновые программы" Margin="0,0,0,10"
+                            Text="Браузер и другие открытые программы отдают свою память, и доступной становится больше. Окно такой программы при возврате к нему откроется на миг медленнее: Windows подгрузит его обратно. Игру, «Пульс ПК», системные процессы и античиты программа не трогает.">
+                <panels:SetCard.Right>
+                    <CheckBox x:Name="TrimToggle" Style="{StaticResource Toggle}" Click="Trim_Click" AutomationProperties.Name="Сжимать фоновые программы"/>
+                </panels:SetCard.Right>
+                <panels:SetCard.More>
+                    <StackPanel x:Name="ExcludeBlock" Visibility="Collapsed">
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,0,0,6"
+                                   Text="Не сжимать — имена программ через запятую, как в диспетчере задач (вкладка «Подробности», без .exe):"/>
+                        <TextBox x:Name="ExcludeBox" Style="{StaticResource Field}" LostKeyboardFocus="Exclude_Changed" KeyDown="Exclude_KeyDown"
+                                 AutomationProperties.Name="Не сжимать"/>
+                        <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0"
+                                   Text="Discord и OBS в списке по умолчанию: голос и запись идут вместе с игрой, им нельзя запинаться."/>
                     </StackPanel>
-                    <TextBlock x:Name="StartNote" Style="{StaticResource Caption}" Margin="0,6,0,0" Visibility="Collapsed"/>
-                </StackPanel>
-                <CheckBox x:Name="AutoToggle" Grid.Column="1" Style="{StaticResource Toggle}" VerticalAlignment="Top" Margin="24,3,2,0" Click="Auto_Click"/>
-            </Grid>
-        </Border>
-        <WrapPanel Margin="0,16,0,0">
-            <Button x:Name="BtnBoost" Style="{StaticResource Primary}" Content="Освободить память" Margin="0,0,10,8" Click="Boost_Click"/>
-        </WrapPanel>
-        <TextBlock x:Name="AdminNote" Style="{StaticResource Caption}" Margin="0,2,0,0" Visibility="Collapsed"
-                   Text="Освобождать память можно только с правами администратора."/>
-        <TextBlock x:Name="Result" Style="{StaticResource Caption}" Margin="0,2,0,0" Visibility="Collapsed"/>
+                </panels:SetCard.More>
+            </panels:SetCard>
+            <panels:SetCard Icon="play" Title="Перед игрой — автоматически" Margin="0,0,0,10"
+                            Text="Когда запускается игра, программа смотрит, сколько памяти доступно, и если меньше порога — освобождает её так же, как кнопка ниже. Не чаще раза в 10 минут.">
+                <panels:SetCard.Right>
+                    <CheckBox x:Name="AutoToggle" Style="{StaticResource Toggle}" Click="Auto_Click" AutomationProperties.Name="Перед игрой — автоматически"/>
+                </panels:SetCard.Right>
+                <panels:SetCard.More>
+                    <StackPanel>
+                        <WrapPanel>
+                            <TextBlock Style="{StaticResource Caption}" Text="если доступно меньше" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                            <Border Style="{StaticResource PkSegBox}">
+                                <StackPanel x:Name="ThresholdChoice" Orientation="Horizontal"/>
+                            </Border>
+                        </WrapPanel>
+                        <TextBlock x:Name="StartNote" Style="{StaticResource Caption}" Margin="0,8,0,0" Visibility="Collapsed"/>
+                    </StackPanel>
+                </panels:SetCard.More>
+            </panels:SetCard>
+        </StackPanel>
+        <DockPanel Margin="0,4,0,0">
+            <Button x:Name="BtnBoost" DockPanel.Dock="Left" Style="{StaticResource Primary}" Content="Освободить память" VerticalAlignment="Top" Click="Boost_Click"/>
+            <TextBlock x:Name="Result" Style="{StaticResource Caption}" Margin="16,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+        </DockPanel>
 
         <!-- ======================================================== в играх -->
-        <local:TrackedText Source="ПАМЯТЬ В ИГРАХ" Style="{StaticResource Label}" Margin="0,28,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <TextBlock x:Name="GamesEmpty" Style="{StaticResource Body}" Margin="0,12,0,0" Visibility="Collapsed"
-                   Text="Записанных игр с замером памяти пока нет. Программа сама записывает каждую игру, пока запущена, в том числе свёрнутая к часам."/>
+        <local:SectionHead x:Name="GamesHead" Title="Память в играх"/>
+        <Grid x:Name="GamesEmpty" Visibility="Collapsed">
+            <Rectangle Stroke="{DynamicResource LineStrong}" StrokeThickness="1" StrokeDashArray="4 3" SnapsToDevicePixels="True"/>
+            <StackPanel Margin="22,20">
+                <TextBlock Style="{StaticResource PkCardTitle}" Text="Записанных игр с замером памяти пока нет"/>
+                <TextBlock Style="{StaticResource Body}" Margin="0,4,0,0" Text="Программа сама записывает каждую игру, пока запущена, в том числе свёрнутая к часам."/>
+            </StackPanel>
+        </Grid>
         <StackPanel x:Name="GamesBody">
-            <UniformGrid Columns="3" Margin="0,14,0,0">
-                <StackPanel>
-                    <TextBlock x:Name="ShortCount" Style="{StaticResource Secondary}" Text="—"/>
+            <UniformGrid Columns="3">
+                <StackPanel Margin="0,0,12,0">
                     <TextBlock x:Name="ShortCaption" Style="{StaticResource Caption}" Text="сессий, где оставалось меньше 1&#160;ГБ"/>
+                    <TextBlock x:Name="ShortCount" Style="{StaticResource PkNum}" Text="—" Margin="0,2,0,0"/>
                 </StackPanel>
-                <StackPanel>
-                    <local:NumberText x:Name="WorstMin" Style="{StaticResource Secondary}" Format="0.0" Unit="ГБ" UnitSize="14"/>
+                <StackPanel Margin="0,0,12,0">
                     <TextBlock Style="{StaticResource Caption}" Text="меньше всего за все игры"/>
+                    <local:NumberText x:Name="WorstMin" Style="{StaticResource PkNum}" Format="0.0" Unit="ГБ" UnitSize="13" Margin="0,2,0,0"/>
                 </StackPanel>
                 <StackPanel>
-                    <local:NumberText x:Name="AvgMin" Style="{StaticResource Secondary}" Format="0.0" Unit="ГБ" UnitSize="14"/>
                     <TextBlock Style="{StaticResource Caption}" Text="обычно в самый тесный момент"/>
+                    <local:NumberText x:Name="AvgMin" Style="{StaticResource PkNum}" Format="0.0" Unit="ГБ" UnitSize="13" Margin="0,2,0,0"/>
                 </StackPanel>
             </UniformGrid>
-            <local:TrackedText Source="ДОСТУПНО В САМЫЙ ТЕСНЫЙ МОМЕНТ, ГБ" Style="{StaticResource Label}" Margin="0,22,0,8"/>
-            <panels:MinRamStrip x:Name="Strip" Height="110"/>
-            <Grid Margin="0,6,0,0">
-                <TextBlock x:Name="StripFrom" Style="{StaticResource Caption}"/>
-                <TextBlock x:Name="StripTo" Style="{StaticResource Caption}" HorizontalAlignment="Right"/>
-            </Grid>
-            <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0"
-                       Text="Столбик — одна игровая сессия, справа последние. Заштрихованы сессии, где доступной памяти оставалось меньше 1&#160;ГБ: тогда Windows уносит данные в файл подкачки, и в игре возможны рывки."/>
+            <Border Style="{StaticResource PkCard}" Padding="18,16" Margin="0,16,0,0">
+                <StackPanel>
+                    <local:TrackedText Source="ДОСТУПНО В САМЫЙ ТЕСНЫЙ МОМЕНТ, ГБ" Style="{StaticResource Label}" Margin="0,0,0,12"/>
+                    <panels:MinRamStrip x:Name="Strip" Height="120"/>
+                    <Grid Margin="34,4,0,0">
+                        <TextBlock x:Name="StripFrom" Style="{StaticResource Caption}"/>
+                        <TextBlock x:Name="StripTo" Style="{StaticResource Caption}" HorizontalAlignment="Right"/>
+                    </Grid>
+                    <TextBlock Style="{StaticResource Caption}" FontSize="12.5" LineHeight="18" Margin="0,8,0,0"
+                               Text="Столбик — одна игровая сессия, справа последние. Заштрихованы сессии, где доступной памяти оставалось меньше 1&#160;ГБ: тогда Windows уносит данные в файл подкачки, и в игре возможны рывки."/>
+                </StackPanel>
+            </Border>
 
-            <Grid Margin="0,22,0,4">
+            <Grid Margin="0,20,0,8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="130"/>
-                    <ColumnDefinition Width="130"/>
+                    <ColumnDefinition Width="120"/>
+                    <ColumnDefinition Width="120"/>
                 </Grid.ColumnDefinitions>
                 <local:TrackedText Source="ПО ИГРАМ" Style="{StaticResource Label}" VerticalAlignment="Bottom"/>
-                <TextBlock Grid.Column="1" Style="{StaticResource Caption}" Text="меньше 1&#160;ГБ" HorizontalAlignment="Right" TextAlignment="Right"/>
-                <TextBlock Grid.Column="2" Style="{StaticResource Caption}" Text="меньше всего" HorizontalAlignment="Right" TextAlignment="Right"/>
+                <local:TrackedText Grid.Column="1" Source="МЕНЬШЕ 1 ГБ" Style="{StaticResource Label}" HorizontalAlignment="Right"/>
+                <local:TrackedText Grid.Column="2" Source="МЕНЬШЕ ВСЕГО" Style="{StaticResource Label}" HorizontalAlignment="Right"/>
             </Grid>
             <Rectangle Style="{StaticResource Hairline}"/>
             <ItemsControl x:Name="GameList" ItemTemplate="{StaticResource GameRow}" Focusable="False"/>
@@ -239,19 +250,17 @@
         </StackPanel>
 
         <!-- ======================================================== честно -->
-        <local:TrackedText Source="ЧЕГО ОЖИДАТЬ" Style="{StaticResource Label}" Margin="0,28,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}" Margin="0,0,0,12"/>
-        <Grid>
-            <TextBlock Style="{StaticResource Body}" Text="—"/>
-            <TextBlock Style="{StaticResource Tip}" Text="FPS от очистки не растёт. Она помогает, только когда памяти не хватает: меньше рывков, когда игра подгружает уровень или текстуры."/>
-        </Grid>
-        <Grid>
-            <TextBlock Style="{StaticResource Body}" Text="—"/>
-            <TextBlock Style="{StaticResource Tip}" Text="Больше всего даёт сжатие фоновых программ или их закрытие перед игрой. Если памяти не хватает почти в каждой игре, поможет только докупить её."/>
-        </Grid>
-        <Grid>
-            <TextBlock Style="{StaticResource Body}" Text="—"/>
-            <TextBlock Style="{StaticResource Tip}" Margin="18,0,0,0" Text="Вернуть «как было» здесь нечего: настройки Windows не меняются, а нужные данные программы подгрузят обратно сами."/>
-        </Grid>
+        <local:SectionHead Title="Чего ожидать"/>
+        <UniformGrid x:Name="TipGrid" Columns="3">
+            <Border Style="{StaticResource Tip}">
+                <TextBlock Style="{StaticResource TipText}" Text="FPS от очистки не растёт. Она помогает, только когда памяти не хватает: меньше рывков, когда игра подгружает уровень или текстуры."/>
+            </Border>
+            <Border Style="{StaticResource Tip}">
+                <TextBlock Style="{StaticResource TipText}" Text="Больше всего даёт сжатие фоновых программ или их закрытие перед игрой. Если памяти не хватает почти в каждой игре, поможет только докупить её."/>
+            </Border>
+            <Border Style="{StaticResource Tip}">
+                <TextBlock Style="{StaticResource TipText}" Text="Вернуть «как было» здесь нечего: настройки Windows не меняются, а нужные данные программы подгрузят обратно сами."/>
+            </Border>
+        </UniformGrid>
     </StackPanel>
 </UserControl>

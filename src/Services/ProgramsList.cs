@@ -38,6 +38,10 @@ public sealed class InstalledProgram
     public string KeyName { get; set; } = "";
     public string UninstallString { get; set; } = "";
     public string InstallLocation { get; set; } = "";
+    /// <summary>Значок программы («путь.exe,0») — по нему находится папка, если места установки в реестре нет.</summary>
+    public string DisplayIcon { get; set; } = "";
+    /// <summary>Последний запуск по сведениям Windows (Prefetch, UserAssist); null — неизвестно (1.6).</summary>
+    public DateTime? LastUsed { get; set; }
     public bool SystemComponent { get; set; }
     public string ParentKeyName { get; set; } = "";
     public string ReleaseType { get; set; } = "";
@@ -146,7 +150,7 @@ public static class ProgramsList
                         {
                             Name = S("DisplayName"), Publisher = S("Publisher"), Version = S("DisplayVersion"),
                             Installed = ParseDate(S("InstallDate")), SizeBytes = size, Hive = tag, KeyName = name,
-                            UninstallString = S("UninstallString"), InstallLocation = S("InstallLocation"),
+                            UninstallString = S("UninstallString"), InstallLocation = S("InstallLocation"), DisplayIcon = S("DisplayIcon"),
                             SystemComponent = k.GetValue("SystemComponent") is int sc && sc == 1,
                             ParentKeyName = S("ParentKeyName"), ReleaseType = S("ReleaseType"),
                             NoRemove = k.GetValue("NoRemove") is int nr && nr == 1,
@@ -217,7 +221,7 @@ public static class ProgramsList
     public static string NoButtonReason(InstalledProgram p) => p.Kind switch
     {
         ProgramKind.Security => L.T("Защитная программа: удаляйте её средством самого производителя, иначе в системе останутся её драйверы."),
-        ProgramKind.Driver => L.T("Драйвер: удаляйте и обновляйте его установщиком производителя (для видеокарты — раздел «Драйвер»)."),
+        ProgramKind.Driver => L.T("Драйвер: удаляйте и обновляйте его установщиком производителя (для видеокарты — раздел «Драйверы»)."),
         ProgramKind.Self => L.T("Сам «Пульс ПК» удаляется в «Параметрах» Windows: «Приложения → Установленные приложения»."),
         ProgramKind.NoUninstaller => L.T("Программа не оставила деинсталлятора — удалить её можно только в «Параметрах» Windows или её установщиком."),
         _ => null,

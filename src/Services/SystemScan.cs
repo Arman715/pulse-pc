@@ -20,7 +20,7 @@ public sealed class ScanFinding
     public string Detail { get; set; } = "";
     /// <summary>Раздел программы: 0 Обзор, 1 Сессии, 2 История, 3 Сеть, 4 Диагностика, 5 Очистка, 6 Оптимизация, 7 Автозагрузка; −1 — нет.</summary>
     public int TargetPage { get; set; } = -1;
-    /// <summary>Раздел вкладки «Система» («Драйвер», «Питание»…); если задан, ссылка ведёт туда, а не на TargetPage.</summary>
+    /// <summary>Раздел вкладки «Система» («Драйверы», «Питание»…); если задан, ссылка ведёт туда, а не на TargetPage.</summary>
     public string TargetSection { get; set; } = "";
     /// <summary>Шаг осмотра, на котором найдено.</summary>
     public string Step { get; set; } = "";
@@ -487,19 +487,12 @@ public static class SystemScan
         else if (main.DriverDate > DateTime.MinValue)
         {
             int days = (int)(DateTime.Now - main.DriverDate).TotalDays;
-            string where = main.Vendor switch
-            {
-                "NVIDIA" => L.T("Новый можно установить через NVIDIA App или с nvidia.com."),
-                "AMD" => L.T("Новый можно установить через AMD Software: Adrenalin Edition или с amd.com."),
-                "Intel" => L.T("Новый можно установить через Intel Driver & Support Assistant или с сайта производителя ноутбука."),
-                _ => L.T("Новый можно скачать на сайте производителя видеокарты."),
-            };
             if (days > 365)
-                c.Add(Severity.Warn, L.T("Драйвер видеокарты старше года"),
-                    L.F("Драйвер {0} от {1:d}. В новых версиях — исправления и оптимизации для свежих игр. {2}", main.Name, main.DriverDate, where));
+                c.AddSection(Severity.Warn, L.T("Драйвер видеокарты старше года"),
+                    L.F("Драйвер {0} от {1:d}. В новых версиях — исправления и оптимизации для свежих игр. Вышла ли новая, видно в разделе «Драйверы».", main.Name, main.DriverDate), DriverCheck.SectionTitle);
             else if (days > 183)
-                c.Add(Severity.Info, L.T("Драйверу видеокарты больше полугода"),
-                    L.F("Драйвер {0} от {1:d}. Для новых игр его стоит обновить. {2}", main.Name, main.DriverDate, where));
+                c.AddSection(Severity.Info, L.T("Драйверу видеокарты больше полугода"),
+                    L.F("Драйвер {0} от {1:d}. Вышла ли новая версия, видно в разделе «Драйверы».", main.Name, main.DriverDate), DriverCheck.SectionTitle);
         }
 
         string vr = main.VramBytes >= 256L << 20 ? " · " + GbText(main.VramBytes / Fmt.Gib) : "";
@@ -1284,7 +1277,7 @@ public static class SystemScan
         if (r.DisplayDriverErrors > 0)
         {
             c.AddSection(Severity.Warn, L.F("Сбои драйвера видеокарты: {0} {1}", r.DisplayDriverErrors, Days(LogMarks.Gpu)),
-                L.T("Драйвер видеокарты сообщал о сбоях. Что это за записи, были ли они во время игр и что делать — на вкладке «Система», раздел «Драйвер»."), "Драйвер");
+                L.T("Драйвер видеокарты сообщал о сбоях. Что это за записи, были ли они во время игр и что делать — на вкладке «Система», раздел «Сбои драйвера»."), "Сбои драйвера");
             c.LogKind(LogMarks.Gpu);
         }
         if (r.DiskErrors > 0)

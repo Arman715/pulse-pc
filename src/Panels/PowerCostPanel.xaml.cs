@@ -25,10 +25,12 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
     public PowerCostPanel()
     {
         InitializeComponent();
-        LegendHatch.Fill = PowerBar.Hatch;
+        // Образцы легенды: сплошное — измерено или вписано, штриховка — оценка.
+        LegendSolid.Fill = ToolsInk.Get(this, "Ink2");
+        LegendHatch.Fill = ToolsInk.Hatch(ToolsInk.ColorOf(this, "Ink2"));
         // Единицы в разметке заданы по-русски; по-английски деньги — без знака валюты (тариф вписывает сам пользователь).
         NowGpu.Unit = NowCpu.Unit = NowRest.Unit = NowTotal.Unit = L.T("Вт");
-        DayMain.Unit = WeekMain.Unit = MonthMain.Unit = Currency;
+        DayMain.Unit = WeekMain.Unit = MonthMain.Unit = L.T("кВт·ч");
         tick.Tick += (_, _) => RefreshNow();
         IsVisibleChanged += (_, _) => { if (IsVisible && host != null) { tick.Start(); RefreshNow(); } else tick.Stop(); };
     }
@@ -168,16 +170,22 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         else
             State.Text = L.T("Данных пока мало: расход появится, когда программа поработает хотя бы час.");
 
+        // Пилюля: какой тариф взят для рублей.
+        Pill.Visibility = Visibility.Visible;
+        Pill.Kind = r.HasTariff ? PkKind.Good : PkKind.Warn;
+        Pill.Text = r.HasTariff ? L.F("тариф {0} ₽ за кВт·ч", PowerCost.Show(PowerCost.Tariff(host.Settings))) : L.T("тариф не вписан");
+
         // ---- сутки, неделя, месяц
         ForecastBody.Visibility = r.HasForecast ? Visibility.Visible : Visibility.Collapsed;
         ForecastEmpty.Visibility = r.HasForecast ? Visibility.Collapsed : Visibility.Visible;
         ForecastEmpty.Text = L.T("Прогноз строится по тому, сколько часов в сутки работает компьютер и сколько из них идёт игра. Статистика копится, пока программа запущена, в том числе свёрнутая к часам.");
         if (r.HasForecast)
         {
-            Period(DayMain, DaySub, r, r.KwhDay, L.T("за сутки"));
-            Period(WeekMain, WeekSub, r, r.KwhDay * 7, L.T("за неделю"));
-            Period(MonthMain, MonthSub, r, month, L.T("за месяц"));
+            Period(DayMain, DayRub, DaySub, r, r.KwhDay, L.T("за сутки"));
+            Period(WeekMain, WeekRub, WeekSub, r, r.KwhDay * 7, L.T("за неделю"));
+            Period(MonthMain, MonthRub, MonthSub, r, month, L.T("за месяц"));
             string days = Fmt.Plural(r.Days, "день", "дня", "дней");
+            ForecastHead.Note = L.F("прогноз по средним за {0}", days);
             ForecastNote.Text = r.IdleKnown
                 ? L.F("Прогноз по средним за {0}: компьютер работал {1} в сутки, из них игры — {2}.", days, Hours(g.HoursPerDay + i.HoursPerDay), Hours(g.HoursPerDay))
                   + " " + L.T("Время, когда программа была закрыта, не учтено, поэтому настоящий расход может быть больше.")
@@ -193,20 +201,24 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         PartsBlock.Visibility = parts ? Visibility.Visible : Visibility.Collapsed;
         if (parts)
         {
+            // Цвета частей: видеокарта (измерено) — акцентом, оценки — штриховкой разной силы, монитор (вписан вами) — сплошным.
+            Color acc = ToolsInk.ColorOf(this, "Accent"), ink2 = ToolsInk.ColorOf(this, "Ink2"), ink3 = ToolsInk.ColorOf(this, "Ink3"), strong = ToolsInk.ColorOf(this, "LineStrong");
             var list = new List<PartRow>
             {
-                new(L.T("Видеокарта"), r.Games.Count > 0 ? L.T("средняя за игры по записанным сессиям") : L.T("средняя за минуты игры"), g.GpuW, L.T("измерено"), PowerBar.Solid),
+                new(L.T("Видеокарта"), r.Games.Count > 0 ? L.T("средняя за игры по записанным сессиям") : L.T("средняя за минуты игры"), g.GpuW, L.T("измерено"), acc, false),
                 new(L.T("Процессор"), L.F("{0} Вт по паспорту × загрузка {1:0} %", r.Tdp, g.CpuLoad)
                                       + (g.LoadMeasured ? "" : " " + L.T("(принято, нет записей)")) + (r.TdpKnown ? "" : L.T("; модель не узнана")),
-                    g.CpuW, L.T("оценка"), PowerBar.Hatch),
+                    g.CpuW, L.T("оценка"), ink2, true),
                 // У ноутбука постоянная часть — около 15 Вт (PowerCost.LaptopBaseW), а потери — в адаптере питания.
-                IsLaptop() ? new PartRow(L.T("Плата, память, SSD, экран ноутбука"), L.T("около 15 Вт"), g.BaseW, L.T("оценка"), PowerBar.HatchLight)
-                           : new PartRow(L.T("Плата, память, диски, вентиляторы"), L.T("обычно 40–60 Вт"), g.BaseW, L.T("оценка"), PowerBar.HatchLight),
-                new(IsLaptop() ? L.T("Потери в адаптере питания") : L.T("Потери в блоке питания"), L.T("около 10 % от всего остального"), g.LossW, L.T("оценка"), PowerBar.HatchLight),
+                IsLaptop() ? new PartRow(L.T("Плата, память, SSD, экран ноутбука"), L.T("около 15 Вт"), g.BaseW, L.T("оценка"), ink3, true)
+                           : new PartRow(L.T("Плата, память, диски, вентиляторы"), L.T("обычно 40–60 Вт"), g.BaseW, L.T("оценка"), ink3, true),
+                new(IsLaptop() ? L.T("Потери в адаптере питания") : L.T("Потери в блоке питания"), L.T("около 10 % от всего остального"), g.LossW, L.T("оценка"), strong, true),
             };
-            if (g.MonitorW > 0) list.Add(new(L.T("Монитор"), L.T("по вашим данным"), g.MonitorW, L.T("вписано вами"), PowerBar.HatchLight));
-            Parts.ItemsSource = list;
-            Bar.SetParts(list.Select(p => (p.W, p.Swatch)).ToList(), g.TotalW);
+            if (g.MonitorW > 0) list.Add(new(L.T("Монитор"), L.T("по вашим данным"), g.MonitorW, L.T("вписано вами"), ToolsInk.Mix(ink3, acc, 0.4), false));
+            Bar.SetParts(list.Select(p => new PartsStack.Part(p.W, p.Color, p.Estimate)));
+            PartsHead.Note = L.F("≈ {0:0} Вт из розетки", double.IsNaN(g.TotalW) ? list.Where(p => !double.IsNaN(p.W)).Sum(p => p.W) : g.TotalW);
+            PartsLegend.Children.Clear();
+            foreach (var part in list) PartsLegend.Children.Add(LegendItem(part));
         }
 
         // ---- по играм
@@ -249,23 +261,31 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
 
     private static string Watts(double w) => L.F("{0:0} Вт", w);
 
-    private static void Period(NumberText main, TextBlock sub, PowerReport r, double kwh, string when)
+    /// <summary>Крупно — киловатт-часы, под ними акцентом — деньги (если тариф вписан), ниже — за какой срок.</summary>
+    private static void Period(NumberText main, TextBlock rub, TextBlock sub, PowerReport r, double kwh, string when)
     {
-        if (r.HasTariff)
-        {
-            double rub = r.Rub(kwh);
-            main.Unit = Currency;
-            main.Format = rub < 10 ? "0.00" : rub < 100 ? "0.0" : "0";
-            main.Value = rub;
-            sub.Text = when + " · " + PowerCost.Kwh(kwh) + KwhUnit;
-        }
-        else
-        {
-            main.Unit = L.T("кВт·ч");
-            main.Format = kwh < 10 ? "0.00" : kwh < 100 ? "0.0" : "0";
-            main.Value = kwh;
-            sub.Text = when;
-        }
+        main.Unit = L.T("кВт·ч");
+        main.Format = kwh < 10 ? "0.00" : kwh < 100 ? "0.0" : "0";
+        main.Value = kwh;
+        rub.Text = r.HasTariff ? Money(r.Rub(kwh)) : "";
+        rub.Visibility = r.HasTariff ? Visibility.Visible : Visibility.Collapsed;
+        sub.Text = when;
+    }
+
+    /// <summary>Подпись части под полосой: черта цвета части (пунктир — оценка), ватты, что это и откуда число.</summary>
+    private static FrameworkElement LegendItem(PartRow p)
+    {
+        var s = new StackPanel();
+        s.Children.Add(new SegLine { Color = p.Color, Dashed = p.Estimate, Margin = new Thickness(0, 0, 0, 6) });
+        var w = ToolsUi.Num(p.Watts, 18);
+        w.HorizontalAlignment = HorizontalAlignment.Left;
+        w.TextAlignment = TextAlignment.Left;
+        s.Children.Add(w);
+        var name = ToolsUi.Text(p.Name, "Caption", 2);
+        name.SetResourceReference(TextBlock.ForegroundProperty, "Ink2");
+        s.Children.Add(name);
+        s.Children.Add(ToolsUi.Text(p.Kind + " · " + p.Note, "Caption"));
+        return s;
     }
 
     private static void ModeRow(PowerMode p, PowerReport r, TextBlock what, TextBlock hours, TextBlock w, TextBlock kwh, TextBlock rub)
@@ -295,6 +315,7 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         NowCpu.Value = p.CpuW;
         NowRest.Value = double.IsNaN(p.LossW) ? p.BaseW : p.BaseW + p.LossW + p.MonitorW;
         NowTotal.Value = p.TotalW;
+        NowTotal.Prefix = double.IsNaN(p.TotalW) ? "" : "≈ ";
         NowNote.Text = double.IsNaN(p.GpuW)
             ? L.T("Видеокарта сейчас не сообщает потребление, поэтому общий расход не посчитан.")
             : double.IsNaN(p.CpuLoad) ? "" : L.F("Процессор загружен на {0:0} %: {1} Вт × {0:0} % ≈ {2:0} Вт.", p.CpuLoad, report.Tdp, p.CpuW);
@@ -304,13 +325,14 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
     // ================================================================== строки
     private sealed class PartRow
     {
-        public PartRow(string name, string note, double w, string kind, Brush swatch) { Name = name; Note = note; W = w; Kind = kind; Swatch = swatch; }
+        public PartRow(string name, string note, double w, string kind, Color color, bool estimate) { Name = name; Note = note; W = w; Kind = kind; Color = color; Estimate = estimate; }
         public string Name { get; }
         public string Note { get; }
         public double W { get; }
         public string Watts => double.IsNaN(W) ? "—" : L.F("{0:0} Вт", W);
         public string Kind { get; }
-        public Brush Swatch { get; }
+        public Color Color { get; }
+        public bool Estimate { get; }
     }
 
     private sealed class GameRow
@@ -321,80 +343,5 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         public string Total { get; init; }
         public string KwhHour { get; init; }
         public string RubHour { get; init; }
-    }
-}
-
-/// <summary>
-/// Полоса «из чего складывается расход»: части по ширине пропорционально ваттам, измеренное — сплошной тушью,
-/// оценённое — штриховкой. Сверху размерная линия с общим расходом, снизу ватты частей, если помещаются.
-/// </summary>
-public sealed class PowerBar : FrameworkElement
-{
-    public static readonly Brush Solid = Palette.Ink1;
-    public static readonly Brush Hatch = MakeHatch(Palette.Ink2, 4);
-    public static readonly Brush HatchLight = MakeHatch(Palette.Ink4, 4);
-    private static readonly Typeface Face = new(new FontFamily("Cascadia Mono, Consolas"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
-    private static readonly Pen Edge = Freeze(new Pen(Palette.Ink2, 1));
-    private static readonly Pen Dim = Freeze(new Pen(Palette.Ink3, 1));
-    private List<(double W, Brush Fill)> parts = new();
-    private double total = double.NaN;
-
-    private static Pen Freeze(Pen p) { p.Freeze(); return p; }
-
-    private static Brush MakeHatch(Brush ink, double step)
-    {
-        var b = new DrawingBrush(new GeometryDrawing(null, new Pen(ink, 1), new LineGeometry(new Point(0, step), new Point(step, 0))))
-        {
-            TileMode = TileMode.Tile, Viewport = new Rect(0, 0, step, step), ViewportUnits = BrushMappingMode.Absolute,
-            Viewbox = new Rect(0, 0, step, step), ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.None,
-        };
-        b.Freeze();
-        return b;
-    }
-
-    public void SetParts(List<(double W, Brush Fill)> list, double totalW)
-    {
-        parts = list.Where(p => !double.IsNaN(p.W) && p.W > 0).ToList();
-        total = totalW;
-        InvalidateVisual();
-    }
-
-    protected override Size MeasureOverride(Size available) => new(double.IsInfinity(available.Width) ? 600 : available.Width, 66);
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        double width = ActualWidth;
-        double sum = parts.Sum(p => p.W);
-        if (sum <= 0 || width < 50) return;
-        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        const double barTop = 22, barH = 18;
-
-        // Размерная линия: засечки на концах и число посередине, как на чертеже.
-        double y = 10;
-        dc.DrawLine(Dim, new Point(0.5, y), new Point(width - 0.5, y));
-        dc.DrawLine(Dim, new Point(0.5, y - 5), new Point(0.5, barTop - 2));
-        dc.DrawLine(Dim, new Point(width - 0.5, y - 5), new Point(width - 0.5, barTop - 2));
-        dc.DrawLine(Dim, new Point(-3, y + 3), new Point(4, y - 3));
-        dc.DrawLine(Dim, new Point(width - 4, y + 3), new Point(width + 3, y - 3));
-        string label = L.F("≈ {0:0} Вт из розетки", double.IsNaN(total) ? sum : total);
-        var ft = new FormattedText(label, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, 11.5, Palette.Ink1, dpi);
-        double lx = (width - ft.Width) / 2;
-        dc.DrawRectangle(Palette.Base, null, new Rect(lx - 8, y - ft.Height / 2, ft.Width + 16, ft.Height));
-        dc.DrawText(ft, new Point(lx, y - ft.Height / 2));
-
-        // Части
-        double x = 0;
-        foreach (var (w, fill) in parts)
-        {
-            double pw = Math.Max(1, width * w / sum);
-            var r = new Rect(Math.Round(x) + 0.5, barTop + 0.5, Math.Max(1, Math.Round(x + pw) - Math.Round(x) - 1), barH - 1);
-            dc.DrawRectangle(fill, Edge, r);
-            if (pw >= 34)
-            {
-                var t = new FormattedText($"{w:0}", CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, 10.5, Palette.Ink3, dpi);
-                dc.DrawText(t, new Point(x + (pw - t.Width) / 2, barTop + barH + 5));
-            }
-            x += pw;
-        }
     }
 }

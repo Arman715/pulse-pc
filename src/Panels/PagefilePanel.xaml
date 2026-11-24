@@ -1,66 +1,143 @@
 <UserControl x:Class="PulsePC.Panels.PagefilePanel"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:PulsePC">
+             xmlns:local="clr-namespace:PulsePC"
+             xmlns:p="clr-namespace:PulsePC.Panels">
     <UserControl.Resources>
-        <!-- Строка показаний: название и пояснение слева, число справа. -->
+        <!-- Строка показаний: название и пояснение слева, число справа; линия между строками. -->
         <DataTemplate x:Key="FactRow">
-            <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
-                <Grid Margin="0,10">
+            <Border x:Name="b" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="0,10">
+                <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel>
-                        <TextBlock Text="{Binding Title}" Style="{StaticResource RowTitle}"/>
-                        <TextBlock Text="{Binding Hint}" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+                        <TextBlock Text="{Binding Title}" Style="{StaticResource RowTitle}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{Binding Hint}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                     </StackPanel>
-                    <TextBlock Grid.Column="1" Text="{Binding Value}" Style="{StaticResource MonoNum}" VerticalAlignment="Top" Margin="24,3,2,0"/>
+                    <TextBlock x:Name="v" Grid.Column="1" Text="{Binding Value}" Style="{StaticResource PkNum}" FontSize="16" VerticalAlignment="Top" Margin="16,1,0,0"/>
                 </Grid>
             </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding RelativeSource={RelativeSource PreviousData}}" Value="{x:Null}">
+                    <Setter TargetName="b" Property="BorderThickness" Value="0"/>
+                    <Setter TargetName="b" Property="Padding" Value="0,0,0,10"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Good}" Value="True">
+                    <Setter TargetName="v" Property="Foreground" Value="{DynamicResource Good}"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
+        <Style x:Key="LegendKey" TargetType="Rectangle">
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="Height" Value="10"/>
+            <Setter Property="RadiusX" Value="2"/>
+            <Setter Property="RadiusY" Value="2"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,6,0"/>
+        </Style>
     </UserControl.Resources>
 
-    <StackPanel MaxWidth="780" HorizontalAlignment="Left">
-        <TextBlock x:Name="State" Style="{StaticResource Verdict}" Text="Читаю настройку файла подкачки…"/>
-        <TextBlock Style="{StaticResource Body}" Margin="0,8,0,0"
+    <StackPanel x:Name="Root" HorizontalAlignment="Left">
+        <WrapPanel>
+            <TextBlock x:Name="State" Style="{StaticResource Verdict}" Text="Читаю настройку файла подкачки…" Margin="0,0,16,6" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            <local:StatusPill x:Name="Pill" Margin="0,0,0,6" Visibility="Collapsed"/>
+        </WrapPanel>
+        <TextBlock Style="{StaticResource PkSub}" TextWrapping="Wrap"
                    Text="Файл подкачки — место на диске, куда Windows убирает данные, когда память заполнена. Без него игра или программа при нехватке памяти закрывается с ошибкой. Скорости он не добавляет: это страховка."/>
 
-        <local:TrackedText Source="СЕЙЧАС" Style="{StaticResource Label}" Margin="0,24,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <ItemsControl x:Name="NowList" ItemTemplate="{StaticResource FactRow}" Focusable="False"/>
-
-        <local:TrackedText Source="В ИГРАХ" Style="{StaticResource Label}" Margin="0,24,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <ItemsControl x:Name="GamesList" ItemTemplate="{StaticResource FactRow}" Focusable="False"/>
-        <TextBlock x:Name="GamesEmpty" Style="{StaticResource Caption}" Margin="0,10,0,0" Visibility="Collapsed"
-                   Text="Записанных сессий пока нет. Поиграйте, не закрывая программу, — и здесь появится, хватало ли памяти."/>
-
-        <local:TrackedText Source="РЕКОМЕНДАЦИЯ" Style="{StaticResource Label}" Margin="0,24,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <DockPanel Margin="0,12,0,0">
-            <local:StateMarker x:Name="AdviceMark" Level="Info" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,5,10,0"/>
+        <!-- память + файл подкачки одной шкалой -->
+        <Border x:Name="MapCard" Style="{StaticResource PkCard}" Margin="0,18,0,0" Visibility="Collapsed">
             <StackPanel>
-                <TextBlock x:Name="AdviceTitle" Style="{StaticResource RowTitle}" Text="—"/>
-                <TextBlock x:Name="AdviceWhy" Style="{StaticResource Body}" Margin="0,2,0,0"/>
+                <DockPanel LastChildFill="False">
+                    <StackPanel DockPanel.Dock="Left" Margin="0,0,24,8">
+                        <TextBlock Style="{StaticResource PkBig}"><Run x:Name="LimitNum"/><Run x:Name="LimitUnit" FontSize="18" FontWeight="Medium" Foreground="{DynamicResource Ink2}"/></TextBlock>
+                        <TextBlock Style="{StaticResource Caption}" Text="доступно программам вместе с файлом подкачки"/>
+                    </StackPanel>
+                    <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Bottom" Margin="0,0,0,10">
+                        <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
+                            <Rectangle Style="{StaticResource LegendKey}" Fill="{DynamicResource Ink2}"/>
+                            <TextBlock Style="{StaticResource Caption}" FontSize="12" Text="память компьютера"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,16,0">
+                            <Rectangle Style="{StaticResource LegendKey}" Fill="{DynamicResource Accent}"/>
+                            <TextBlock Style="{StaticResource Caption}" FontSize="12" Text="занято в файле подкачки"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <Rectangle x:Name="HatchKey" Style="{StaticResource LegendKey}" Stroke="{DynamicResource LineStrong}" StrokeThickness="1"/>
+                            <TextBlock Style="{StaticResource Caption}" FontSize="12" Text="свободно в файле подкачки"/>
+                        </StackPanel>
+                    </WrapPanel>
+                </DockPanel>
+                <p:StackBar x:Name="MemBar" Height="22" Radius="4" Margin="0,4,0,8"/>
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="RamLabel" Style="{StaticResource Caption}" FontSize="12" TextWrapping="Wrap" Margin="0,0,16,0"/>
+                    <TextBlock x:Name="FileLabel" Grid.Column="1" Style="{StaticResource Caption}" FontSize="12" TextWrapping="Wrap" TextAlignment="Right" MaxWidth="520"/>
+                </Grid>
             </StackPanel>
-        </DockPanel>
-        <DockPanel x:Name="MemoryBlock" Margin="0,14,0,0" Visibility="Collapsed">
-            <local:StateMarker Level="Warn" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,5,10,0"/>
-            <StackPanel>
-                <TextBlock Style="{StaticResource RowTitle}" Text="Памяти в играх не хватает"/>
-                <TextBlock x:Name="MemoryNote" Style="{StaticResource Body}" Margin="0,2,0,0"/>
-            </StackPanel>
-        </DockPanel>
-        <TextBlock Style="{StaticResource Caption}" Margin="20,12,0,0"
-                   Text="Настройка файла подкачки не прибавляет FPS. Она нужна, чтобы игра не закрывалась с ошибкой, когда память заканчивается."/>
+        </Border>
 
-        <WrapPanel Margin="0,16,0,0">
-            <Button x:Name="BtnApply" Style="{StaticResource Primary}" Content="Применить рекомендацию" Margin="0,0,10,8" IsEnabled="False" Click="BtnApply_Click"/>
-            <Button x:Name="BtnRestore" Content="Вернуть как было" Margin="0,0,10,8" IsEnabled="False" Click="BtnRestore_Click"/>
-        </WrapPanel>
-        <TextBlock x:Name="AdminNote" Style="{StaticResource Caption}" Margin="0,2,0,0" Visibility="Collapsed"
-                   Text="Менять можно только с правами администратора."/>
-        <TextBlock x:Name="Result" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
+        <!-- сейчас · в играх -->
+        <Grid x:Name="FactsGrid">
+            <StackPanel>
+                <local:SectionHead Title="Сейчас"/>
+                <Border Style="{StaticResource PkCard}">
+                    <ItemsControl x:Name="NowList" ItemTemplate="{StaticResource FactRow}" Focusable="False"/>
+                </Border>
+            </StackPanel>
+            <StackPanel>
+                <local:SectionHead x:Name="GamesHead" Title="В играх"/>
+                <Border Style="{StaticResource PkCard}">
+                    <StackPanel>
+                        <ItemsControl x:Name="GamesList" ItemTemplate="{StaticResource FactRow}" Focusable="False"/>
+                        <TextBlock x:Name="GamesEmpty" Style="{StaticResource Caption}" TextWrapping="Wrap" Visibility="Collapsed"
+                                   Text="Записанных сессий пока нет. Поиграйте, не закрывая программу, — и здесь появится, хватало ли памяти."/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
+
+        <!-- рекомендация -->
+        <local:SectionHead Title="Рекомендация"/>
+        <Border Style="{StaticResource PkCard}">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border Width="40" Height="40" CornerRadius="10" Background="{DynamicResource Track}" VerticalAlignment="Top" Margin="0,0,12,0">
+                        <local:StateMarker x:Name="AdviceMark" Level="Info" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock x:Name="AdviceTitle" Style="{StaticResource PkCardTitle}" Text="—"/>
+                        <TextBlock x:Name="AdviceWhy" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </Grid>
+                <DockPanel x:Name="MemoryBlock" Margin="0,14,0,0" Visibility="Collapsed">
+                    <local:StateMarker Level="Warn" DockPanel.Dock="Left" VerticalAlignment="Top" Margin="0,5,10,0"/>
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource RowTitle}" Text="Памяти в играх не хватает"/>
+                        <TextBlock x:Name="MemoryNote" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+                <TextBlock Style="{StaticResource Caption}" Margin="0,12,0,0" TextWrapping="Wrap"
+                           Text="Настройка файла подкачки не прибавляет FPS. Она нужна, чтобы игра не закрывалась с ошибкой, когда память заканчивается."/>
+            </StackPanel>
+        </Border>
+
+        <!-- действия: прилипают к низу видимой области -->
+        <Border x:Name="Bar" Background="{DynamicResource Base}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,18,0,0" Padding="0,14">
+            <DockPanel>
+                <StackPanel x:Name="BarNotes" DockPanel.Dock="Right" VerticalAlignment="Center" MaxWidth="460" Margin="16,0,0,0">
+                    <TextBlock x:Name="AdminNote" Style="{StaticResource Caption}" TextAlignment="Right" TextWrapping="Wrap" Visibility="Collapsed"
+                               Text="Менять можно только с правами администратора."/>
+                    <TextBlock x:Name="Result" Style="{StaticResource Caption}" TextAlignment="Right" TextWrapping="Wrap"/>
+                </StackPanel>
+                <WrapPanel VerticalAlignment="Center">
+                    <Button x:Name="BtnApply" Style="{StaticResource Primary}" Content="Применить рекомендацию" Margin="0,0,10,0" IsEnabled="False" Click="BtnApply_Click"/>
+                    <Button x:Name="BtnRestore" Content="Вернуть как было" Margin="0,0,10,0" IsEnabled="False" Click="BtnRestore_Click"/>
+                </WrapPanel>
+            </DockPanel>
+        </Border>
     </StackPanel>
 </UserControl>

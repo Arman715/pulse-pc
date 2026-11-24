@@ -42,7 +42,7 @@ public sealed class BiosInfo
     public int AgeDays => Date == null ? -1 : Math.Max(0, (DateTime.Today - Date.Value.Date).Days);
 }
 
-/// <summary>Что известно о драйвере видеокарты по последней проверке (для разделов «Драйвер» и «Новые версии»).</summary>
+/// <summary>Что известно о драйвере видеокарты по последней проверке (для раздела «Драйверы»).</summary>
 public sealed class DriverStatus
 {
     /// <summary>Производитель проверяется программой (сейчас — только NVIDIA).</summary>
@@ -58,7 +58,7 @@ public sealed class DriverStatus
 }
 
 /// <summary>
-/// «Новые версии»: драйвер видеокарты (NVIDIA — по официальному сервису NVIDIA), BIOS (только сведения и ссылка:
+/// «Обновление программы» и сведения для раздела «Драйверы» (DriverCheck): драйвер видеокарты (NVIDIA — по официальному сервису NVIDIA), BIOS (только сведения и ссылка:
 /// сайты производителей плат программам не отвечают), обновление самой программы из настраиваемого источника.
 /// Драйвер и BIOS программа не скачивает и не ставит. Себя обновляет по кнопке или (если включено) сама вне игры — с проверкой SHA-256 и подписи.
 /// Запросы в интернет — раз в сутки (если не выключено) и кнопкой; в них нет ничего о пользователе:
@@ -69,7 +69,7 @@ public static class VersionCheck
     /// <summary>Источник обновлений по умолчанию: выпуски публичного репозитория на GitHub (там только установщики).</summary>
     public const string DefaultFeed = "Arman715/pulse-pc";
     public const int TimeoutMs = 15000;
-    public const string SectionTitle = "Новые версии";
+    public const string SectionTitle = "Обновление программы";
     // Язык: причины сбоев (error) и сообщения Download/Launch/WaitForInstaller остаются здесь по-русски — их сохраняют
     // в настройках и проверяет самопроверка (Contains("подпись") и т. п.). Переводит их тот, кто показывает: L.T(текст),
     // английские строки и шаблоны с {0} для них — в Lang\en\g4.json.
@@ -79,6 +79,8 @@ public static class VersionCheck
         "https://gfwsl.geforce.com/nvidia_web_services/controller.gfeclientcontent.NG.php/com.nvidia.services.GFEClientContent_NG.getDispDrvrByDevid/";
     /// <summary>Адрес API GitHub (самопроверка подменяет его на локальный сервер).</summary>
     internal static string GitHubApi = "https://api.github.com";
+    /// <summary>Сайт GitHub — запасной путь, когда API отказал по лимиту (самопроверка подменяет его).</summary>
+    internal static string GitHubWeb = "https://github.com";
 
     private static PanelHost host;
     private static Timer timer;
@@ -130,7 +132,10 @@ public static class VersionCheck
         if (s == null) return;
         try
         {
-            if (AutoCheck(s) && Due(s)) Check(s);
+            bool app = AutoCheck(s), drivers = DriverCheck.Auto(s);
+            app = app && Due(s);
+            drivers = drivers && Late(ReadTime(s.Get("versions.nv.due")));
+            if (app || drivers) Check(s, drivers, app);
             NotifyNew(s);
         }
         catch { }
@@ -140,7 +145,13 @@ public static class VersionCheck
     public static bool AutoCheck(AppSettings s) => s.GetBool("versions.auto", true);
 
     /// <summary>Пора проверить: не проверялось или прошло почти сутки.</summary>
-    public static bool Due(AppSettings s) => LastChecked(s) is not DateTime t || (DateTime.Now - t).TotalHours >= 23;
+    public static bool Due(AppSettings s) => Late(LastChecked(s));
+
+    /// <summary>Отметки нет, ей почти сутки или она из будущего (часы переводили).</summary>
+    private static bool Late(DateTime? t) => t is not DateTime x || (DateTime.Now - x).TotalHours >= 23 || x > DateTime.Now.AddMinutes(5);
+
+    /// <summary>На сколько часов «состарить» отметку неудачной проверки: следующая попытка — через 3 часа.</summary>
+    private const int RetryEarlier = 20;
 
     public static DateTime? LastChecked(AppSettings s) => ReadTime(s.Get("versions.checked"));
 
@@ -156,10 +167,10 @@ public static class VersionCheck
             changed = true;
             // Название раздела вписано в текст: SectionTitle — ключ раздела, он не переводится.
             var auto = AutoState();
-            string how = Portable.Enabled ? L.T("Переносная версия обновляется вручную: ссылка на новую версию — в разделе «Новые версии» вкладки «Система».")
-                : AutoInstall(s) && auto.Ok ? L.T("Она установится сама, когда вы не будете играть. Можно и сразу — кнопкой в разделе «Новые версии» вкладки «Система».")
-                : !AutoAsked(s) && auto.Ok ? L.T("Обновить можно в разделе «Новые версии» вкладки «Система». Там же можно разрешить ставить обновления без нажатия.")
-                : L.T("Обновить можно в разделе «Новые версии» вкладки «Система».");
+            string how = Portable.Enabled ? L.T("Переносная версия обновляется вручную: ссылка на новую версию — в разделе «Обновление программы» вкладки «Система».")
+                : AutoInstall(s) && auto.Ok ? L.T("Она установится сама, когда вы не будете играть. Можно и сразу — кнопкой в разделе «Обновление программы» вкладки «Система».")
+                : !AutoAsked(s) && auto.Ok ? L.T("Обновить можно в разделе «Обновление программы» вкладки «Система». Там же можно разрешить ставить обновления без нажатия.")
+                : L.T("Обновить можно в разделе «Обновление программы» вкладки «Система».");
             host.Notify(L.T("Вышла новая версия «Пульс ПК»"), L.F("Версия {0}.", app.Release.Version) + " " + how,
                 false, () => host.Open("sys:" + SectionTitle));
         }
@@ -172,7 +183,7 @@ public static class VersionCheck
             host.Notify(L.T("Вышел новый драйвер видеокарты"), d.Latest.Date is DateTime dt
                     ? L.F("NVIDIA {0} от {1}. Сейчас установлен {2}.", d.Latest.Version, DayMonth(dt), gpu.Version)
                     : L.F("NVIDIA {0}. Сейчас установлен {1}.", d.Latest.Version, gpu.Version),
-                false, () => host.Open("sys:" + SectionTitle));
+                false, () => host.Open("sys:" + DriverCheck.SectionTitle));
         }
         if (changed) Save(s);
     }
@@ -247,24 +258,29 @@ public static class VersionCheck
     /// Проверить всё, что проверяется по сети: драйвер NVIDIA и источник обновлений программы. Итог — в настройках
     /// (ключи versions.* и update.*). Если проверка уже идёт — дождаться её. Вызывать в фоне.
     /// </summary>
-    public static void Check(AppSettings s)
+    public static void Check(AppSettings s, bool driver = true, bool app = true)
     {
         if (!gate.Wait(0))
         {
-            // Уже проверяем (кнопка во время плановой проверки): дождаться той же.
-            if (gate.Wait(TimeoutMs * 3)) gate.Release();
-            return;
+            // Уже проверяем (кнопка во время плановой проверки): дождаться и не спрашивать то, что как раз проверено.
+            if (!gate.Wait(TimeoutMs * 3)) return;
+            bool Just(string key) => ReadTime(s.Get(key)) is DateTime t && Math.Abs((DateTime.Now - t).TotalSeconds) < 60;
+            if (driver && Just("versions.nv.checked")) driver = false;
+            if (app && Just("update.checked")) app = false;
+            if (!driver && !app) { gate.Release(); return; }
         }
         Checking = true;
         try
         {
+            bool failed = false;
             var gpu = SafeMainGpu();
             string dev = DeviceId(gpu);
-            if (gpu != null && gpu.Vendor == "NVIDIA" && dev != "")
+            if (driver && gpu != null && gpu.Vendor == "NVIDIA" && dev != "")
             {
                 var rel = QueryNvidia(dev, out string error);
                 s.Set("versions.nv.dev", dev);
                 s.Set("versions.nv.checked", Stamp(DateTime.Now));
+                s.Set("versions.nv.due", Stamp(rel != null ? DateTime.Now : DateTime.Now.AddHours(-RetryEarlier)));
                 s.Set("versions.nv.error", rel == null ? error : null);
                 if (rel != null)
                 {
@@ -276,24 +292,34 @@ public static class VersionCheck
                 }
             }
 
-            string feed = Feed(s);
-            s.Set("update.source", feed);
-            if (Classify(feed, out _) is FeedKind.Manifest or FeedKind.GitHub)
+            if (app)
             {
-                var app = QueryFeed(feed, out string error);
-                s.Set("update.checked", Stamp(DateTime.Now));
-                s.Set("update.error", app == null ? error : null);
-                s.Set("update.version", app?.Version);
-                s.Set("update.url", app?.Url);
-                s.Set("update.sha256", app?.Sha256);
-                s.Set("update.date", app?.Date);
-                s.Set("update.notes", app == null ? null : string.Join("\n", app.Notes));
+                string feed = Feed(s);
+                bool sameFeed = s.Get("update.source") == feed;
+                s.Set("update.source", feed);
+                if (Classify(feed, out _) is FeedKind.Manifest or FeedKind.GitHub)
+                {
+                    var release = QueryFeed(feed, out string error);
+                    s.Set("update.checked", Stamp(DateTime.Now));
+                    s.Set("update.error", release == null ? error : null);
+                    failed = release == null;
+                    // Нет связи — известная новая версия остаётся известной: иначе уведомление пропадало бы, а скачанное бросалось.
+                    if (release != null || !sameFeed)
+                    {
+                        s.Set("update.version", release?.Version);
+                        s.Set("update.url", release?.Url);
+                        s.Set("update.sha256", release?.Sha256);
+                        s.Set("update.date", release?.Date);
+                        s.Set("update.notes", release == null ? null : string.Join("\n", release.Notes));
+                    }
+                }
+                else
+                {
+                    foreach (string k in new[] { "update.checked", "update.error", "update.version", "update.url", "update.sha256", "update.date", "update.notes" }) s.Set(k, null);
+                }
             }
-            else
-            {
-                foreach (string k in new[] { "update.checked", "update.error", "update.version", "update.url", "update.sha256", "update.date", "update.notes" }) s.Set(k, null);
-            }
-            s.Set("versions.checked", Stamp(DateTime.Now));
+            // Не ответили — следующая попытка через три часа, а не через сутки.
+            if (app) s.Set("versions.checked", Stamp(failed ? DateTime.Now.AddHours(-RetryEarlier) : DateTime.Now));
             Save(s);
         }
         finally
@@ -518,7 +544,10 @@ public static class VersionCheck
                 case FeedKind.GitHub:
                 {
                     string api = $"{GitHubApi.TrimEnd('/')}/repos/{norm}/releases/latest";
-                    return ParseGitHub(FetchText(api, timeoutMs, github: true), url => FetchText(url, timeoutMs), out error);
+                    string json;
+                    try { json = FetchText(api, timeoutMs, github: true); }
+                    catch (Exception ex) when (RateLimited(ex)) { json = LatestViaWeb(norm, timeoutMs); }
+                    return ParseGitHub(json, url => FetchText(url, timeoutMs), out error);
                 }
                 case FeedKind.None: error = "источник обновлений не настроен"; return null;
                 default: error = "источник записан непонятно: нужен адрес https://…/update.json или «владелец/репозиторий» на GitHub"; return null;
@@ -581,7 +610,16 @@ public static class VersionCheck
         {
             string api = $"{GitHubApi.TrimEnd('/')}/repos/{OfficialRepo}/releases/latest";
             if (!OfficialHop(new Uri(api), true, true)) { error = "адрес API GitHub не подходит"; return null; }
-            return ParseGitHub(FetchOfficialText(api, timeoutMs, true), url => FetchOfficialText(url, timeoutMs, false), out error, official: true);
+            string json;
+            try { json = FetchOfficialText(api, timeoutMs, true); }
+            catch (Exception ex) when (RateLimited(ex))
+            {
+                // API GitHub отказал по лимиту (60 запросов в час на адрес; через VPN адрес общий с тысячами людей) —
+                // последняя версия по странице выпуска. Файлы, сумма и подпись проверяются так же строго.
+                Log.Info("GitHub API отказал (лимит запросов) — версия по странице выпуска");
+                json = LatestViaWeb(OfficialRepo, timeoutMs);
+            }
+            return ParseGitHub(json, url => FetchOfficialText(url, timeoutMs, false), out error, official: true);
         }
         catch (Exception ex) { error = NetError(ex, "GitHub"); return null; }
     }
@@ -1252,7 +1290,7 @@ public static class VersionCheck
                 s.Set(KAutoFailed, pending);
                 s.Set(KAutoError, why);
                 host?.Notify(L.T("Обновление не установилось"),
-                    L.F("Версия {0} не встала сама: {1}. Программа работает в прежней версии; обновить можно кнопкой в разделе «Новые версии».", pending, why),
+                    L.F("Версия {0} не встала сама: {1}. Программа работает в прежней версии; обновить можно кнопкой в разделе «Обновление программы».", pending, why),
                     true, () => host.Open("sys:" + SectionTitle));
             }
             s.Set(KAutoPending, null);
@@ -1267,8 +1305,8 @@ public static class VersionCheck
                 s.Set(KUpdatedFrom, last);
                 s.Set(KUpdatedAt, Stamp(DateTime.Now));
                 var notes = WhatsNew(s);
-                string text = notes.Count > 0 ? string.Join(" ", notes.Take(2).Select(n => n.TrimEnd('.') + ".")) + (notes.Count > 2 ? " " + L.T("Остальное — в разделе «Новые версии».") : "")
-                    : L.T("Что нового — в разделе «Новые версии».");
+                string text = notes.Count > 0 ? string.Join(" ", notes.Take(2).Select(n => n.TrimEnd('.') + ".")) + (notes.Count > 2 ? " " + L.T("Остальное — в разделе «Обновление программы».") : "")
+                    : L.T("Что нового — в разделе «Обновление программы».");
                 host?.Notify(L.F("Обновлено до {0} — что нового", current), text, false, () => host.Open("sys:" + SectionTitle));
             }
             s.Set(KLastRun, current);
@@ -1448,6 +1486,47 @@ public static class VersionCheck
         throw new InvalidDataException("слишком много перенаправлений");
     }
 
+    /// <summary>API GitHub отказал из-за лимита запросов (403 или 429).</summary>
+    private static bool RateLimited(Exception ex)
+    {
+        while (ex is AggregateException { InnerException: not null } ag) ex = ag.InnerException;
+        return ex is HttpStatusException { Code: 403 or 429 };
+    }
+
+    /// <summary>
+    /// Последний выпуск без API GitHub: страница «…/releases/latest» перенаправляет на «…/releases/tag/&lt;метка&gt;». Из метки
+    /// собирается то же описание выпуска, что отдаёт API (имена файлов — как их кладёт build-release.ps1); дальше всё
+    /// проверяется обычным порядком: только официальный репозиторий, SHA-256 и подпись.
+    /// </summary>
+    private static string LatestViaWeb(string repo, int timeoutMs)
+    {
+        string web = GitHubWeb.TrimEnd('/');
+        repo = repo.Trim('/');
+        var uri = new Uri($"{web}/{repo}/releases/latest");
+        using var cts = new CancellationTokenSource(timeoutMs);
+        using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+        using var resp = strict.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult();
+        int code = (int)resp.StatusCode;
+        var loc = resp.Headers.Location;
+        if (code is not (301 or 302 or 303 or 307 or 308) || loc == null) throw new HttpStatusException(code);
+        string tag = TagFromLatest(loc.IsAbsoluteUri ? loc : new Uri(uri, loc), web, repo)
+                     ?? throw new InvalidDataException("GitHub перенаправил не на страницу выпуска");
+        string exe = $"PulsePC-Setup-{CleanVersion(tag)}.exe";
+        string dl = $"{web}/{repo}/releases/download/{Uri.EscapeDataString(tag)}/";
+        var assets = new[] { exe, exe + ".sha256", exe + ".sig", "update.json" }.Select(n => new { name = n, browser_download_url = dl + n }).ToArray();
+        return JsonSerializer.Serialize(new { tag_name = tag, assets });
+    }
+
+    /// <summary>Метка выпуска из адреса «&lt;сайт&gt;/&lt;репозиторий&gt;/releases/tag/v1.6.0»; чужой адрес или не версия — null.</summary>
+    internal static string TagFromLatest(Uri u, string web, string repo)
+    {
+        if (u == null || !u.IsAbsoluteUri) return null;
+        var b = new Uri(web.TrimEnd('/') + "/");
+        if (u.Scheme != b.Scheme || !u.Host.Equals(b.Host, StringComparison.OrdinalIgnoreCase) || u.Port != b.Port || u.Query.Length > 0) return null;
+        var m = Regex.Match(u.AbsolutePath, "^/" + Regex.Escape(repo.Trim('/')) + @"/releases/tag/(v?\d+(?:\.\d+){1,3})$", RegexOptions.IgnoreCase);
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
     /// <summary>Тело ответа текстом, не больше 2 МБ; код не 2xx — HttpStatusException.</summary>
     private static string ReadLimited(HttpResponseMessage resp, CancellationToken ct)
     {
@@ -1522,6 +1601,11 @@ public static class VersionCheck
         {
             sb.AppendLine("Сравнение версий:");
             Expect(CompareVersions("621.24", "625.10") < 0, "621.24 < 625.10");
+            Expect(TagFromLatest(new Uri("https://github.com/Arman715/pulse-pc/releases/tag/v1.6.0"), "https://github.com", "Arman715/pulse-pc") == "v1.6.0"
+                   && TagFromLatest(new Uri("https://evil.example/Arman715/pulse-pc/releases/tag/v1.6.0"), "https://github.com", "Arman715/pulse-pc") == null
+                   && TagFromLatest(new Uri("https://github.com/other/repo/releases/tag/v1.6.0"), "https://github.com", "Arman715/pulse-pc") == null
+                   && TagFromLatest(new Uri("https://github.com/Arman715/pulse-pc/releases"), "https://github.com", "Arman715/pulse-pc") == null,
+                   "запасной путь без API (лимит GitHub через VPN): метка только из своего репозитория на github.com");
             Expect(CompareVersions("621.24", "621.24") == 0, "621.24 = 621.24");
             Expect(CompareVersions("566.36", "621.24") < 0, "566.36 < 621.24");
             Expect(CompareVersions("1.10.0", "1.9.3") > 0, "1.10.0 > 1.9.3");

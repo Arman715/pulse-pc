@@ -1,39 +1,73 @@
 <UserControl x:Class="PulsePC.Panels.LanguagePanel"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:local="clr-namespace:PulsePC">
-    <StackPanel MaxWidth="780" HorizontalAlignment="Left">
+             xmlns:local="clr-namespace:PulsePC"
+             xmlns:p="clr-namespace:PulsePC.Panels">
+    <UserControl.Resources>
+        <!-- Строка меню на языке плитки: как будет выглядеть программа. -->
+        <Style x:Key="Mini" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource Base}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="{DynamicResource BtnCorner}"/>
+            <Setter Property="Padding" Value="10,7"/>
+            <Setter Property="Margin" Value="0,12,0,0"/>
+        </Style>
+    </UserControl.Resources>
+
+    <StackPanel x:Name="Root" MaxWidth="1080" HorizontalAlignment="Left">
         <!-- Раздел двуязычный: его должен понять и тот, кто не читает на текущем языке. -->
-        <TextBlock x:Name="State" Style="{StaticResource Verdict}"/>
-        <TextBlock Style="{StaticResource Body}" Margin="0,8,0,0" x:Name="Intro"/>
+        <WrapPanel>
+            <TextBlock x:Name="State" Style="{StaticResource Verdict}" Margin="0,0,16,6" VerticalAlignment="Center"/>
+            <local:StatusPill x:Name="Pill" Margin="0,0,0,6"/>
+        </WrapPanel>
+        <TextBlock Style="{StaticResource PkSub}" x:Name="Intro"/>
 
-        <local:TrackedText x:Name="ChoiceLabel" Style="{StaticResource Label}" Margin="0,24,0,6"/>
-        <Rectangle Style="{StaticResource Hairline}"/>
-        <StackPanel Margin="0,14,0,0">
-            <RadioButton x:Name="OptRu" GroupName="Lang" Margin="0,0,0,10" Click="Option_Click">
-                <!-- Подписи двуязычные и задаются в коде (LanguagePanel.xaml.cs): на любом языке интерфейса их поймут оба. -->
-                <StackPanel>
-                    <TextBlock x:Name="RuTitle" Style="{StaticResource RowTitle}"/>
-                    <TextBlock x:Name="RuCaption" Style="{StaticResource Caption}"/>
-                </StackPanel>
-            </RadioButton>
-            <RadioButton x:Name="OptEn" GroupName="Lang" Margin="0,0,0,10" Click="Option_Click">
-                <StackPanel>
-                    <TextBlock x:Name="EnTitle" Style="{StaticResource RowTitle}"/>
-                    <TextBlock x:Name="EnCaption" Style="{StaticResource Caption}"/>
-                </StackPanel>
-            </RadioButton>
-            <RadioButton x:Name="OptAuto" GroupName="Lang" Click="Option_Click">
-                <StackPanel>
-                    <TextBlock x:Name="AutoTitle" Style="{StaticResource RowTitle}"/>
-                    <TextBlock x:Name="AutoCaption" Style="{StaticResource Caption}"/>
-                </StackPanel>
-            </RadioButton>
+        <StackPanel Margin="0,26,0,12">
+            <local:TrackedText x:Name="ChoiceLabel" Style="{StaticResource Label}" Margin="0,0,0,8"/>
+            <Rectangle Style="{StaticResource Hairline}"/>
         </StackPanel>
+        <!-- Подписи двуязычные и задаются в коде (LanguagePanel.xaml.cs): на любом языке интерфейса их поймут оба. -->
+        <p:TileGrid MinColumn="230" MaxColumns="3" Gap="12">
+            <RadioButton x:Name="OptRu" GroupName="Lang" Style="{StaticResource PkTile}" Margin="0" Click="Option_Click">
+                <StackPanel>
+                    <DockPanel>
+                        <p:RadioDot IsOn="{Binding IsChecked, ElementName=OptRu}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <TextBlock x:Name="RuTitle" Style="{StaticResource PkCardTitle}" FontSize="15"/>
+                    </DockPanel>
+                    <TextBlock x:Name="RuCaption" Style="{StaticResource Caption}" Margin="28,2,0,0"/>
+                    <Border Style="{StaticResource Mini}"><p:MenuStrip x:Name="RuMenu"/></Border>
+                </StackPanel>
+            </RadioButton>
+            <RadioButton x:Name="OptEn" GroupName="Lang" Style="{StaticResource PkTile}" Margin="0" Click="Option_Click">
+                <StackPanel>
+                    <DockPanel>
+                        <p:RadioDot IsOn="{Binding IsChecked, ElementName=OptEn}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <TextBlock x:Name="EnTitle" Style="{StaticResource PkCardTitle}" FontSize="15"/>
+                    </DockPanel>
+                    <TextBlock x:Name="EnCaption" Style="{StaticResource Caption}" Margin="28,2,0,0"/>
+                    <Border Style="{StaticResource Mini}"><p:MenuStrip x:Name="EnMenu"/></Border>
+                </StackPanel>
+            </RadioButton>
+            <RadioButton x:Name="OptAuto" GroupName="Lang" Style="{StaticResource PkTile}" Margin="0" Click="Option_Click">
+                <StackPanel>
+                    <DockPanel>
+                        <p:RadioDot IsOn="{Binding IsChecked, ElementName=OptAuto}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <TextBlock x:Name="AutoTitle" Style="{StaticResource PkCardTitle}" FontSize="15"/>
+                    </DockPanel>
+                    <TextBlock x:Name="AutoCaption" Style="{StaticResource Caption}" Margin="28,2,0,0"/>
+                    <Border Style="{StaticResource Mini}"><p:MenuStrip x:Name="AutoMenu"/></Border>
+                </StackPanel>
+            </RadioButton>
+        </p:TileGrid>
 
-        <StackPanel x:Name="RestartBlock" Visibility="Collapsed" Margin="0,18,0,0">
-            <TextBlock x:Name="RestartText" Style="{StaticResource Body}" Foreground="{StaticResource Ink1}"/>
-            <Button x:Name="BtnRestart" Style="{StaticResource Primary}" HorizontalAlignment="Left" Margin="0,12,0,0" Click="Restart_Click"/>
-        </StackPanel>
+        <!-- Выбран язык, отличный от нынешнего: перезапуск. Пунктирная рамка — «ждёт действия». -->
+        <Grid x:Name="RestartBlock" Visibility="Collapsed" Margin="0,18,0,0">
+            <Rectangle Stroke="{DynamicResource LineStrong}" StrokeThickness="1" StrokeDashArray="3,3" RadiusX="4" RadiusY="4" SnapsToDevicePixels="True"/>
+            <StackPanel Margin="16,14,16,14">
+                <TextBlock x:Name="RestartText" Style="{StaticResource Body}" Foreground="{DynamicResource Ink1}"/>
+                <Button x:Name="BtnRestart" Style="{StaticResource Primary}" HorizontalAlignment="Left" Margin="0,12,0,0" Click="Restart_Click"/>
+            </StackPanel>
+        </Grid>
     </StackPanel>
 </UserControl>

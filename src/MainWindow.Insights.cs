@@ -25,6 +25,12 @@ public class BarVm
     public Brush Ink { get; set; }
 }
 
+/// <summary>Игра в сводке за неделю и доля её времени (для полосы).</summary>
+public class WeekGameVm : WeekGameRow
+{
+    public double Share { get; set; }
+}
+
 public class BootSlowVm
 {
     public string Name { get; set; } = "";
@@ -61,6 +67,7 @@ public partial class MainWindow
             return;
         }
         SessDipsBlock.Visibility = Visibility.Visible;
+        SessDipsHead.Note = s.Dips.Count > 0 ? L.F("{0} · номер совпадает с отметкой на графике кадров", s.Dips.Count) : "";
         SessDipsNone.Visibility = s.Dips.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         // Просадка — FPS упал и держался низким хотя бы секунду; фриз на долю секунды FPS за секунду почти не меняет и
         // считается рывком. «Просадок не было» при рывках читалось как «программа фризов не видит» (вопрос пользователя, 1.6).
@@ -161,7 +168,7 @@ public partial class MainWindow
         {
             // Проводник открывает окно с обычными правами, даже если программа запущена от администратора.
             if (sharedPath != null && File.Exists(sharedPath))
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "/select,\"" + sharedPath + "\"") { UseShellExecute = false });
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Shell.Explorer, "/select,\"" + sharedPath + "\"") { UseShellExecute = false });
             else GameLibrary.OpenAsUser(ShareCard.Folder);
         }
         catch (Exception ex) { ShareResult.Text = L.F("Не удалось открыть папку: {0}", ex.Message); }
@@ -215,7 +222,7 @@ public partial class MainWindow
             return;
         }
         SessServerBlock.Visibility = Visibility.Visible;
-        SessServerAddr.Text = L.F("адрес {0} — найден по сетевому трафику игры", s.Server);
+        SessServerHead.Note = L.F("адрес {0} — найден по сетевому трафику игры", s.Server);
         SessSrvPing.Value = s.ServerPingMs ?? double.NaN;
         SessSrvJitter.Value = s.ServerJitterMs ?? double.NaN;
         SessSrvLoss.Value = s.ServerLossPct ?? double.NaN;
@@ -236,6 +243,9 @@ public partial class MainWindow
         else if (s.NetGaps != null)
             notes.Add(L.T("Поток данных от сервера шёл ровно, без обрывов."));
         SessServerNote.Text = string.Join(" ", notes);
+        // Точка у вывода: связь ровная — зелёная, обрывы — охрой; без оценки обрывов — серая.
+        SessServerDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, s.NetGaps >= 3 ? "Warn" : s.NetGaps != null ? "Good" : "Ink3");
+        SessServerDot.Visibility = notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ================================================================== сводка за неделю
@@ -248,6 +258,7 @@ public partial class MainWindow
         SessionEmpty.Visibility = Visibility.Collapsed;
         SessionReport.Visibility = Visibility.Collapsed;
         WeekReport.Visibility = Visibility.Visible;
+        HdrSessions.Line2 = L.T("СВОДКА ЗА НЕДЕЛЮ");
 
         var w = Weekly.Build(sessions.ToList(), DateTime.Now);
         WeekRange.Text = L.En ? $"{w.From:MMMM d} – {w.To:MMMM d}" : $"{w.From:d MMMM} — {w.To:d MMMM}";
@@ -263,8 +274,20 @@ public partial class MainWindow
             WeekDips.Value = w.Dips;
             WeekTemp.Value = w.MaxTemp;
             WeekTemp.Foreground = w.MaxTemp >= SessionAnalysis.HotMaxTempC(LaptopCheck.Applies) ? Palette.Warn : Palette.Ink1;
+            double hot = SessionAnalysis.HotMaxTempC(LaptopCheck.Applies);
+            WeekTempBar.Value = w.MaxTemp / 100;
+            WeekTempBar.Marker = hot / 100;
+            WeekTempBar.Kind = w.MaxTemp >= hot ? PkKind.Warn : PkKind.Neutral;
         }
-        WeekGames.ItemsSource = w.Games;
+        // Доля времени каждой игры — полосой (по тем же дням недели, что и в сводке).
+        var hours = sessions.Where(x => x.Start >= w.From.Date && x.Start < w.To.Date.AddDays(1))
+                            .GroupBy(x => x.Game).ToDictionary(g => g.Key, g => g.Sum(x => x.Duration.TotalHours));
+        double most = hours.Count > 0 ? Math.Max(1e-6, hours.Values.Max()) : 1;
+        WeekGames.ItemsSource = w.Games.Select(g => new WeekGameVm
+        {
+            Game = g.Game, Hours = g.Hours, Sessions = g.Sessions, Fps = g.Fps, Change = g.Change, ChangeInk = g.ChangeInk,
+            Share = hours.TryGetValue(g.Game, out double h) ? h / most : 0,
+        }).ToList();
         WeekNotes.ItemsSource = w.Notes;
         SessionScroll.ScrollToTop();
         Motion.Reveal(WeekReport, 0, 8);

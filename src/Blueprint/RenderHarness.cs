@@ -18,6 +18,10 @@ public static class RenderHarness
     {
         int a = Array.IndexOf(args, "--blueprint-anim");
         if (a >= 0) { AnimTest(a + 1 < args.Length ? args[a + 1] : Path.GetTempPath()); return true; }
+        int st = Array.IndexOf(args, "--render-styles");
+        if (st >= 0) { StyleShots(st + 1 < args.Length ? args[st + 1] : Path.Combine(Path.GetTempPath(), "styles")); return true; }
+        int sp = Array.IndexOf(args, "--style-perf");
+        if (sp >= 0) { StylePerf(sp + 1 < args.Length ? args[sp + 1] : Path.Combine(Path.GetTempPath(), "style-perf.txt")); return true; }
         int c = Array.IndexOf(args, "--render-charts");
         if (c >= 0) { ChartCases(c + 1 < args.Length ? args[c + 1] : Path.Combine(Path.GetTempPath(), "charts")); return true; }
         int i = Array.IndexOf(args, "--render-blueprints");
@@ -38,6 +42,13 @@ public static class RenderHarness
                 Render(dir, "pc-draw-50", v => { v.Scene = Scene.Pc; v.Progress = 0.5; });
                 Render(dir, "pc-720x500", v => { v.Scene = Scene.Pc; v.Highlight = Part.Cpu; PcCallouts(v); }, 720, 500);
                 log.AppendLine(Perf(Scene.Pc));
+            }
+            if (only.Contains("fans"))
+            {
+                // Вращение лопастей: тот же рисунок с лопастями, повёрнутыми на 0 и 25° в плоскости вентилятора.
+                foreach (var (sc, nm) in new[] { (Scene.Pc, "pc"), (Scene.Gpu, "gpu"), (Scene.Laptop, "laptop"), (Scene.Cpu, "cpu") })
+                    foreach (double deg in new[] { 0.0, 25.0 })
+                        Render(dir, $"fans-{nm}-{deg:0}", v => { v.DebugFanAngle = deg; v.Scene = sc; });
             }
             if (Want("laptop"))
             {
@@ -155,6 +166,30 @@ public static class RenderHarness
                         }, w, h);
                 }
                 BlueprintLabels.Drives = Array.Empty<DriveSpec>(); Scenes.Reset();
+            }
+            if (Want("board"))
+            {
+                // материнская плата: с надписью модели, все выноски; прорисовка и разнесение 0/1; размер окна главной
+                BlueprintLabels.Board = "MSI PRO B760-P WIFI"; Scenes.Reset();
+                static void BoardCallouts(BlueprintView v)
+                {
+                    v.SetCallout("board.socket", "Сокет", "LGA1700");
+                    v.SetCallout("board.vrm", "VRM", "42 °C");
+                    v.SetCallout("board.io", "Задняя панель", "");
+                    v.SetCallout("board.ram", "Память", "2 × 8 ГБ");
+                    v.SetCallout("board.m2", "M.2", "1 из 2");
+                    v.SetCallout("board.pcie", "PCIe x16", "4.0");
+                    v.SetCallout("board.chipset", "Чипсет", "B760");
+                    v.SetCallout("board.bios", "BIOS", "7D98v1E");
+                    v.SetDimension("ATX · 305 × 244 мм");
+                }
+                Render(dir, "board", v => { v.Scene = Scene.Board; BoardCallouts(v); });
+                Render(dir, "board-draw-50", v => { v.Scene = Scene.Board; v.Progress = 0.5; v.Explode = 0; });
+                Render(dir, "board-explode-0", v => { v.Scene = Scene.Board; v.Explode = 0; });
+                Render(dir, "board-explode-1", v => { v.Scene = Scene.Board; v.Explode = 1; });
+                Render(dir, "board-host", v => { v.Scene = Scene.Board; BoardCallouts(v); }, 760, 600);
+                log.AppendLine(Perf(Scene.Board));
+                BlueprintLabels.Board = ""; Scenes.Reset();
             }
             if (Want("router"))
                 Render(dir, "router", v =>
@@ -304,6 +339,73 @@ public static class RenderHarness
         return (root, view);
     }
 
+    /// <summary>Сцены стилей, собранные загрузчиком SVG (без анимации): для сверки с тем, как их рисует браузер.</summary>
+    private static void StyleShots(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        var log = new StringBuilder();
+        foreach (var s in PulsePC.Styles.StyleCatalog.All)
+            foreach (bool dark in new[] { true, false })
+                foreach (bool laptop in new[] { false, true })
+                {
+                    string name = $"{s.Id}-{(dark ? "dark" : "light")}-{(laptop ? "nb" : "pc")}";
+                    try
+                    {
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        var scene = PulsePC.Styles.SvgScene.Load(PulsePC.Styles.StyleCatalog.SceneSvg(s.Id, laptop), PulsePC.Styles.StyleCatalog.SceneVars(s, dark), animate: true);
+                        long ms = sw.ElapsedMilliseconds;
+                        var host = new Grid { Width = 900, Height = 720, Background = new SolidColorBrush(PulsePC.Styles.StyleCatalog.ColorOf(s, dark, "base", Colors.Gray)) };
+                        host.Children.Add(scene.Root);
+                        host.Measure(new Size(900, 720)); host.Arrange(new Rect(0, 0, 900, 720)); host.UpdateLayout();
+                        var rtb = new RenderTargetBitmap(1800, 1440, 192, 192, PixelFormats.Pbgra32);
+                        rtb.Render(host);
+                        var enc = new PngBitmapEncoder();
+                        enc.Frames.Add(BitmapFrame.Create(rtb));
+                        using (var fs = File.Create(Path.Combine(dir, name + ".png"))) enc.Save(fs);
+                        log.AppendLine($"{name}: {scene.ElementCount} элементов, {scene.AnimationCount} анимаций, группы [{string.Join(",", scene.Groups.Keys)}], загрузка {ms} мс");
+                    }
+                    catch (Exception ex) { log.AppendLine($"{name}: ОШИБКА {ex}"); }
+                }
+        // Подробные виды деталей в стиле.
+        foreach (var s in PulsePC.Styles.StyleCatalog.All)
+            foreach (bool dark in new[] { true, false })
+                foreach (var comp in new[] { "cpu", "gpu", "ram", "ssd", "mb", "ram-1", "ram-3", "ram-4", "drive-nvme", "drive-ssd", "drive-hdd", "cpu@asm", "gpu@asm", "ram@asm", "ssd@asm", "mb@asm", "ram-4@asm" })
+                {
+                    bool asm = comp.EndsWith("@asm");
+                    string file = asm ? comp[..^4] : comp;
+                    string name = $"{s.Id}-{(dark ? "dark" : "light")}-{comp.Replace("@", "-")}";
+                    string svg = PulsePC.Styles.StyleCatalog.DetailSvg(s.Id, file);
+                    if (svg == null) { log.AppendLine($"{name}: нет сцены"); continue; }
+                    try
+                    {
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        var scene = PulsePC.Styles.SvgScene.Load(svg, PulsePC.Styles.StyleCatalog.SceneVars(s, dark), animate: true);
+                        long ms = sw.ElapsedMilliseconds;
+                        if (asm)
+                        {
+                            // собранный вид: части сдвинуты на -data-explode, линии сборки скрыты (как в начале раскрытия)
+                            foreach (var (el, v) in scene.Explode)
+                            {
+                                var t = new TranslateTransform(-v.X, -v.Y);
+                                el.RenderTransform = el.RenderTransform is { } own && !(own is MatrixTransform mt && mt.Matrix.IsIdentity) ? new TransformGroup { Children = { own, t } } : t;
+                            }
+                            foreach (var g in scene.Guides) g.Opacity = 0;
+                        }
+                        var host = new Grid { Width = 900, Height = 720, Background = new SolidColorBrush(PulsePC.Styles.StyleCatalog.ColorOf(s, dark, "base", Colors.Gray)) };
+                        host.Children.Add(scene.Root);
+                        host.Measure(new Size(900, 720)); host.Arrange(new Rect(0, 0, 900, 720)); host.UpdateLayout();
+                        var rtb = new RenderTargetBitmap(900, 720, 96, 96, PixelFormats.Pbgra32);
+                        rtb.Render(host);
+                        var enc = new PngBitmapEncoder();
+                        enc.Frames.Add(BitmapFrame.Create(rtb));
+                        using (var fs = File.Create(Path.Combine(dir, name + ".png"))) enc.Save(fs);
+                        log.AppendLine($"{name}: {scene.ElementCount} элементов, {scene.AnimationCount} анимаций, разнесение {scene.Explode.Count}, линий сборки {scene.Guides.Count}, группы [{string.Join(",", scene.Groups.Keys)}], загрузка {ms} мс");
+                    }
+                    catch (Exception ex) { log.AppendLine($"{name}: ОШИБКА {ex}"); }
+                }
+        File.WriteAllText(Path.Combine(dir, "styles.txt"), log.ToString());
+    }
+
     private static void Render(string dir, string name, Action<BlueprintView> setup, int w = 1200, int h = 820)
     {
         var (root, view) = Make(v =>
@@ -323,6 +425,52 @@ public static class RenderHarness
     }
 
     /// <summary>Проверка цепочки анимаций в живом окне: Play → разнесение → выноски → Collapse → повторный Play → подсветка.</summary>
+    /// <summary>
+    /// Нагрузка сцен стилей: каждая сцена (общий вид и детали) с идущими анимациями 5 с в окне 1100×850;
+    /// доля одного ядра = процессорное время программы / прошедшее время. Для сравнения — пустое окно.
+    /// </summary>
+    private static void StylePerf(string file)
+    {
+        var log = new StringBuilder();
+        var win = new Window { Width = 1100, Height = 850, Left = 0, Top = 0, WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false, Topmost = false };
+        win.Show();
+        var proc = Process.GetCurrentProcess();
+        double Measure(int ms)
+        {
+            proc.Refresh();
+            var cpu0 = proc.TotalProcessorTime; var sw = Stopwatch.StartNew();
+            var frame = new System.Windows.Threading.DispatcherFrame();
+            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            t.Tick += (_, _) => { t.Stop(); frame.Continue = false; };
+            t.Start();
+            System.Windows.Threading.Dispatcher.PushFrame(frame);
+            proc.Refresh();
+            return (proc.TotalProcessorTime - cpu0).TotalMilliseconds / sw.Elapsed.TotalMilliseconds * 100;
+        }
+        win.Content = new Grid { Background = Brushes.Black };
+        Measure(1500);
+        log.AppendLine($"пустое окно: {Measure(5000):0.0} % ядра");
+        foreach (var s in PulsePC.Styles.StyleCatalog.All)
+            foreach (var comp in (Environment.GetEnvironmentVariable("PULSEPC_PERF_ONLY") ?? "pc,laptop,cpu,gpu,ram,ssd").Split(','))
+            {
+                string svg = comp switch { "pc" => PulsePC.Styles.StyleCatalog.SceneSvg(s.Id, false), "laptop" => PulsePC.Styles.StyleCatalog.SceneSvg(s.Id, true), _ => PulsePC.Styles.StyleCatalog.DetailSvg(s.Id, comp) };
+                if (svg == null) continue;
+                var scene = PulsePC.Styles.SvgScene.Load(svg, PulsePC.Styles.StyleCatalog.SceneVars(s, true));
+                var box = new Viewbox { Child = scene.Root, Stretch = Stretch.Uniform };
+                win.Content = new Grid { Background = new SolidColorBrush(PulsePC.Styles.StyleCatalog.ColorOf(s, true, "base", Colors.Black)), Children = { box } };
+                win.UpdateLayout();
+                double dpi = PresentationSource.FromVisual(box)?.CompositionTarget?.TransformToDevice.M11 ?? 1;
+                scene.SetCacheScale(Math.Min(1100 / 900.0, 850 / 720.0) * dpi);
+                scene.SetRunning(true);
+                Measure(1500);
+                double load = Measure(5000);
+                scene.SetRunning(false);
+                log.AppendLine($"{s.Id}-{comp}: {load:0.0} % ядра ({scene.AnimationCount} анимаций)");
+            }
+        win.Close();
+        File.WriteAllText(file, log.ToString());
+    }
+
     private static void AnimTest(string dir)
     {
         Directory.CreateDirectory(dir);

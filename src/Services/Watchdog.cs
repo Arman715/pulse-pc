@@ -32,11 +32,15 @@ public static class Watchdog
         if (!firstRun)
         {
             var reverted = settings.KnownApplied.Where(t => !applied.Contains(t)).ToList();
+            // Сама программа возвращает настройку, только если с прошлой проверки обновилась Windows: иначе её выключил человек
+            // (или другая программа), и включать обратно без спроса нельзя — об этом говорится один раз.
+            string build = WindowsBuild(), before = settings.Get("watch.build");
+            bool updated = before != "" && build != "" && before != build;
             if (reverted.Count > 0)
             {
                 // Автовозврат: применяется заново то, что пользователь уже применял и что сбросила Windows.
                 var restored = new List<string>();
-                if (settings.AutoRestoreTweaks && Shell.IsAdmin())
+                if (updated && settings.AutoRestoreTweaks && Shell.IsAdmin())
                 {
                     foreach (var tweak in all.Where(t => reverted.Contains(t.Title)))
                     {
@@ -56,11 +60,14 @@ public static class Watchdog
                     messages.Add(L.F("Сбросились настройки: {0}. Вернуть их можно {1}.", string.Join("; ", left.Select(L.T)), where));
                 }
                 settings.RevertedTweaks = left;
-                // Невозвращённые остаются «известными», чтобы напоминать о них, пока их не вернут или не выключат вручную.
-                applied.AddRange(left);
+                // Сброшенные обновлением и невозвращённые остаются «известными», чтобы напоминать о них. Выключенное без обновления
+                // Windows — решение человека: больше не напоминаем.
+                if (!updated) settings.KnownApplied = settings.KnownApplied.Except(left).ToList();
             }
         }
-        settings.KnownApplied = applied.Distinct().ToList();
+        // Список — только то, что включено через программу (Tweaks.Remember, «Применить»): найденное включённым само по себе сторож не ведёт.
+        settings.KnownApplied = settings.KnownApplied.Distinct().ToList();
+        settings.Set("watch.build", WindowsBuild());
 
         // --- Журнал: новые серьёзные события с прошлой проверки ---
         // Те же правила, что в «Диагностике»; отмеченное там как просмотренное сторож тоже не считает.
@@ -91,6 +98,17 @@ public static class Watchdog
         settings.LastWatchSummary = messages.Count == 0 ? "изменений нет" : string.Join(" ", messages);
         settings.Save();
         return messages;
+    }
+
+    /// <summary>Сборка Windows с номером обновления: «26300.9974».</summary>
+    private static string WindowsBuild()
+    {
+        try
+        {
+            using var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            return $"{k?.GetValue("CurrentBuild")}.{k?.GetValue("UBR")}";
+        }
+        catch { return ""; }
     }
 
     /// <summary>

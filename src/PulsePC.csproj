@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -10,9 +10,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>PulsePC</AssemblyName>
     <RootNamespace>PulsePC</RootNamespace>
-    <Version>1.5.0</Version>
+    <Version>1.6.0</Version>
     <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- Программа работает с правами администратора: чужую библиотеку из переменной DOTNET_STARTUP_HOOKS не подключать. -->
+    <StartupHookSupport>false</StartupHookSupport>
+    <!-- Программа у часов: меньше памяти и потоков важнее скорости сборки мусора. -->
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
     <!-- Обычная сборка требует прав администратора (нужны для дисков, служб и очистки).
          Сборка с -p:NoElevate=true запускается без них: только просмотр, для проверки интерфейса. -->
     <ApplicationManifest Condition="'$(NoElevate)' != 'true'">app.manifest</ApplicationManifest>
@@ -26,10 +32,16 @@
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
     <Resource Include="app.ico" />
+    <Resource Include="Assets\scene\*.jpg" />
     <!-- Значок панели на телефоне: «на экран Домой» и профиль для iPhone. -->
     <EmbeddedResource Include="Assets\apple-touch-icon.png" LogicalName="apple-touch-icon.png" />
     <!-- Английский интерфейс: словари «русская строка → английская» (см. L.cs). -->
     <EmbeddedResource Include="Lang\en\*.json" LogicalName="lang.en.%(Filename).json" />
+    <!-- Стили оформления (Аркада, Сакура, Вулкан, Орбита): палитры и сцены «Обзора», выгружаются из мастерской макетов (export_app.mjs). -->
+    <EmbeddedResource Include="Styles\Assets\*.svg;Styles\Assets\themes.json" LogicalName="styles.%(Filename)%(Extension)" />
+    <!-- Шрифты стилей (SIL Open Font License 1.1, тексты лицензий встроены рядом): Press Start 2P, Russo One, Unbounded, Oswald. -->
+    <Resource Include="Styles\Fonts\*.ttf" />
+    <EmbeddedResource Include="Styles\Fonts\*-OFL.txt" LogicalName="fonts.%(Filename).txt" />
   </ItemGroup>
 
   <ItemGroup>

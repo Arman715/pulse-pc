@@ -17,6 +17,13 @@ public class FpsResult
     /// <summary>Обычное (медианное) время кадра и время кадра в худшем 1 %, мс.</summary>
     public double MedianMs, P99Ms;
     public List<(DateTime From, DateTime To)> Pauses = new();
+    /// <summary>
+    /// Генерация кадров (DLSS Frame Generation, FSR FG, AFMF, XeSS-FG): во сколько раз кадров на экране больше, чем рисует
+    /// сама игра (1 — генерации не было). При генерации время кадра, 1 % и рывки считаются по кадрам на экране.
+    /// </summary>
+    public double GenFactor = 1;
+    /// <summary>FPS самой игры без сгенерированных кадров (NaN — генерации не было или её не видно).</summary>
+    public double AppAvg = double.NaN;
 }
 
 /// <summary>Одна секунда записи кадров: сколько кадров, обычное и худшее время кадра, сколько рывков.</summary>
@@ -35,7 +42,7 @@ public struct FrameSpike
 }
 
 /// <summary>Кадры за последние секунды (для оверлея): сколько кадров в окне, худший 1 % и обычный FPS, время кадра по отрезкам, мс.</summary>
-public readonly record struct RecentFrames(int Count, double Low1Fps, double MedianFps, float[] FrameMs);
+public readonly record struct RecentFrames(int Count, double Low1Fps, double MedianFps, float[] FrameMs, double AppFps = double.NaN);
 
 /// <summary>
 /// Идущая игра для оверлея: процесс, запись кадров (null — кадры не пишутся: нет прав администратора или игра с античитом
@@ -75,7 +82,18 @@ public sealed class FpsCapture
     private Process process;
     private string exe;
     private bool headerSeen;
-    private int colFrame = -1, colTime = -1;
+    private int colFrame = -1, colTime = -1, colDisp = -1, colSim = -1, colType = -1;
+    // Генерация кадров. Кадры самой игры видны двумя путями: по меткам NVIDIA Reflex (MsBetweenSimulationStart есть только
+    // у кадров, которые нарисовала игра) и по типу кадра (FrameType: AMD AFMF, Intel XeSS-FG). Остальные кадры — сгенерированные.
+    private long appFrames, simRows, genRows;
+    private int secondAppFrames;
+    /// <summary>Генерация замечена: дальше время кадра берётся по экрану (MsBetweenDisplayChange), а не между вызовами Present —
+    /// сгенерированные кадры приходят пачками, и промежутки между ними ложно выглядят как рывки.</summary>
+    private bool genMode;
+    // Время кадров на экране с самого начала записи: генерация замечается не сразу (через пару сотен кадров), а 1 % при ней
+    // должен считаться по экрану за всю запись.
+    private readonly int[] histDisp = new int[2001], histDispFocus = new int[2001];
+    private long framesDisp, framesDispFocus;
     private long frames;
     private double sumMs, clock;
     private double bucketStart = double.NaN, secondStart = double.NaN;
@@ -110,6 +128,19 @@ public sealed class FpsCapture
     /// </summary>
     public static bool IsStutter(double ms, double normalMs) => normalMs > 0 && ms >= 2 * normalMs && ms - normalMs >= 8;
 
+    private double timeScale = 1, lastRawTime = double.NaN;
+    private int unitChecks, unitMs;
+
+    /// <summary>Единицы времени оказались другими: все отсчёты начинаются заново со следующего кадра (под замком gate).</summary>
+    private void RestartClock()
+    {
+        tBase = statSecStart = bucketStart = secondStart = double.NaN;
+        bucketFrames = secondFrames = secondAppFrames = 0;
+        recentCount = recentPos = 0;
+        secFrames.Clear(); secStutters = 0; perSecond.Clear(); series.Clear(); spikes.Clear(); pauses.Clear();
+        LiveFps = double.NaN;
+    }
+
     private DateTime Wall(double t) => wallBase.AddSeconds(t - tBase);
 
     /// <summary>Свернуть накопленную секунду в обычное, худшее и максимальное время кадра.</summary>
@@ -127,6 +158,10 @@ public sealed class FpsCapture
 
     /// <summary>FPS за последнюю секунду (NaN, пока данных нет).</summary>
     public double LiveFps { get; private set; } = double.NaN;
+    /// <summary>FPS самой игры за последнюю секунду, когда работает генерация кадров (иначе NaN).</summary>
+    public double LiveAppFps { get; private set; } = double.NaN;
+    /// <summary>Замечена генерация кадров (DLSS FG, FSR FG, AFMF, XeSS-FG).</summary>
+    public bool Generating => genMode;
     /// <summary>Когда LiveFps обновлялся последний раз (игра свёрнута — кадры не идут, значение устаревает).</summary>
     public DateTime LiveAt { get; private set; } = DateTime.MinValue;
 
@@ -217,11 +252,38 @@ public sealed class FpsCapture
     {
         exe = FindExe();
         if (exe == null) return false;
+        if (!Launch(pid, true)) return false;
+        // Новый набор метрик не поднялся (PresentMon вышел, так и не прислав заголовок) — прежний набор 1.x.
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(4000);
+            lock (launchGate)
+            {
+                if (stopped || headerSeen || pid <= 0) return;       // запись уже остановлена — второй PresentMon не запускаем
+                var p = process;
+                bool dead; try { dead = p == null || p.HasExited; } catch { dead = true; }
+                if (!dead) return;
+                Log.Info("PresentMon: новый набор метрик не запустился, записываю по 1.x");
+                try { p?.Dispose(); } catch { }
+                Launch(pid, false);
+            }
+        });
+        return true;
+    }
+
+    private readonly object launchGate = new();
+    private volatile bool stopped;
+
+    private bool Launch(int pid, bool full)
+    {
         try
         {
             // --terminate_on_proc_exit: игра закрылась — PresentMon выходит сам и не висит, даже если программа не успела его остановить.
+            // Набор по умолчанию (PresentMon 2.4+): время между кадрами на экране и метки Reflex (--track_pc_latency) — по ним видна
+            // генерация кадров. Ключ --v2_metrics здесь НЕ нужен: он включает старый набор 2.0–2.3 (FrameTime, CPUStartTime) без этих столбцов.
+            string metrics = full ? "--track_pc_latency" : "--v1_metrics";
             var psi = new ProcessStartInfo(exe,
-                $"--process_id {pid} --output_stdout --no_console_stats --v1_metrics --no_track_input --no_track_gpu --session_name {sessionName} --stop_existing_session --terminate_on_proc_exit")
+                $"--process_id {pid} --output_stdout --no_console_stats {metrics} --no_track_input --no_track_gpu --session_name {sessionName} --stop_existing_session --terminate_on_proc_exit")
             {
                 UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
             };
@@ -253,13 +315,60 @@ public sealed class FpsCapture
         {
             // Заголовок: ищем столбцы времени кадра и времени события (названия отличаются в разных версиях).
             colFrame = IndexOf(parts, "msBetweenPresents", "FrameTime", "MsBetweenPresents");
-            colTime = IndexOf(parts, "TimeInSeconds", "CPUStartTime");
-            if (colFrame >= 0) headerSeen = true;
+            colTime = IndexOf(parts, "TimeInSeconds", "TimeInMs", "CPUStartTimeInSeconds", "CPUStartTimeInMs", "CPUStartTime");
+            // Время события бывает в секундах и в миллисекундах — по названию столбца; CPUStartTime — миллисекунды.
+            timeScale = colTime >= 0 && parts[colTime].Trim().EndsWith("InSeconds", StringComparison.OrdinalIgnoreCase) ? 1 : 0.001;
+            colDisp = IndexOf(parts, "msBetweenDisplayChange", "MsBetweenDisplayChange");
+            colSim = IndexOf(parts, "MsBetweenSimulationStart");
+            colType = IndexOf(parts, "FrameType");
+            if (colFrame >= 0) { headerSeen = true; Log.Info("PresentMon: " + string.Join(",", parts.Skip(6))); }
             return;
         }
         if (colFrame >= parts.Length) return;
         if (!double.TryParse(parts[colFrame], NumberStyles.Float, CultureInfo.InvariantCulture, out double ms)) return;
         if (ms <= 0) return;
+        double stamp = double.NaN;
+        if (colTime >= 0 && colTime < parts.Length && double.TryParse(parts[colTime], NumberStyles.Float, CultureInfo.InvariantCulture, out double rawTime))
+        {
+            // Проверка единиц по самим данным (первые кадры): время между событиями должно совпадать со временем кадра.
+            if (unitChecks < 8 && !double.IsNaN(lastRawTime) && rawTime > lastRawTime && ms < 2000)
+            {
+                double ratio = (rawTime - lastRawTime) / ms;       // ≈1 — миллисекунды, ≈0,001 — секунды
+                unitMs += ratio > 0.1 ? 1 : -1;
+                if (++unitChecks == 8)
+                {
+                    double real = unitMs > 0 ? 0.001 : 1;
+                    if (real != timeScale) { Log.Info($"PresentMon: единицы времени уточнены по кадрам ({real})"); timeScale = real; lock (gate) RestartClock(); }
+                }
+            }
+            lastRawTime = rawTime;
+            stamp = rawTime * timeScale;
+        }
+        // Кадр самой игры или сгенерированный (см. genMode); при генерации — время по экрану.
+        bool app = true;
+        if (colType >= 0 && colType < parts.Length)
+        {
+            string ft = parts[colType].Trim();
+            if (ft.Length > 0 && ft != "NA" && !ft.Equals("Application", StringComparison.OrdinalIgnoreCase) && !ft.Equals("Repeated", StringComparison.OrdinalIgnoreCase))
+            { app = false; genRows++; }
+        }
+        if (app && colSim >= 0 && colSim < parts.Length)
+        {
+            if (double.TryParse(parts[colSim], NumberStyles.Float, CultureInfo.InvariantCulture, out double sim) && sim > 0) simRows++;
+            else if (simRows > 0) app = false;          // метки Reflex идут, а у этого кадра её нет — кадр сгенерирован
+        }
+        if (!genMode && frames >= 120)
+        {
+            // Генерация — когда кадров на экране хотя бы в 1,6 раза больше, чем нарисовала игра (×2, ×3, ×4).
+            bool byType = genRows >= 0.25 * frames;
+            bool byReflex = simRows >= 30 && frames >= 1.6 * simRows;
+            if (byType || byReflex) genMode = true;
+        }
+        double dms = double.NaN;
+        if (colDisp >= 0 && colDisp < parts.Length
+            && double.TryParse(parts[colDisp], NumberStyles.Float, CultureInfo.InvariantCulture, out double disp) && disp > 0 && disp < 10000)
+            dms = disp;
+        if (genMode && !double.IsNaN(dms)) ms = dms;
         if (ms > 10000)
         {
             // Первый кадр и паузы (загрузки, свёрнутое окно) в статистику не идут. Отрезки для FPS «сейчас» и для ряда
@@ -270,8 +379,7 @@ public sealed class FpsCapture
                 bucketStart = secondStart = double.NaN;
                 bucketFrames = secondFrames = 0;
                 // Пауза в кадрах (игра свёрнута, загрузка) — отдельной отметкой; секунда до неё закрывается, после — начинается заново.
-                double tp = colTime >= 0 && colTime < parts.Length && double.TryParse(parts[colTime], NumberStyles.Float, CultureInfo.InvariantCulture, out double pt)
-                    ? pt : clock + ms / 1000.0;
+                double tp = !double.IsNaN(stamp) ? stamp : clock + ms / 1000.0;
                 FlushSecond();
                 statSecStart = double.NaN;
                 if (!double.IsNaN(tBase) && pauses.Count < 500) pauses.Add((Wall(tp - ms / 1000.0), Wall(tp)));
@@ -282,13 +390,18 @@ public sealed class FpsCapture
 
         lock (gate)
         {
-            double t;
-            if (colTime >= 0 && colTime < parts.Length && double.TryParse(parts[colTime], NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)) t = parsed;
-            else t = clock + ms / 1000.0;
+            double t = !double.IsNaN(stamp) ? stamp : clock + ms / 1000.0;
             clock = t;
 
             frames++;
             sumMs += ms;
+            if (app) { appFrames++; secondAppFrames++; }
+            if (!double.IsNaN(dms))
+            {
+                int bin = Math.Min(2000, (int)(dms * 10));
+                histDisp[bin]++; framesDisp++;
+                if (!Away) { histDispFocus[bin]++; framesDispFocus++; }
+            }
             histogram[Math.Min(2000, (int)(ms * 10))]++;
             if (!Away) { framesFocus++; sumMsFocus += ms; histogramFocus[Math.Min(2000, (int)(ms * 10))]++; }
             recentMs[recentPos] = (float)ms;
@@ -318,8 +431,9 @@ public sealed class FpsCapture
             if (t - secondStart >= 1)
             {
                 LiveFps = secondFrames / (t - secondStart);
+                LiveAppFps = genMode ? secondAppFrames / (t - secondStart) : double.NaN;
                 LiveAt = DateTime.Now;
-                secondStart = t; secondFrames = 0;
+                secondStart = t; secondFrames = 0; secondAppFrames = 0;
             }
             secondFrames++;
         }
@@ -358,7 +472,7 @@ public sealed class FpsCapture
         if (n < 30) return new RecentFrames(n, double.NaN, double.NaN, graph);
         window.Sort();
         double p99 = window[Math.Clamp((int)Math.Ceiling(n * 0.99) - 1, 0, n - 1)], p50 = window[n / 2];
-        return new RecentFrames(n, p99 > 0 ? 1000.0 / p99 : double.NaN, p50 > 0 ? 1000.0 / p50 : double.NaN, graph);
+        return new RecentFrames(n, p99 > 0 ? 1000.0 / p99 : double.NaN, p50 > 0 ? 1000.0 / p50 : double.NaN, graph, LiveAppFps);
     }
 
     private static int IndexOf(string[] header, params string[] names)
@@ -372,6 +486,7 @@ public sealed class FpsCapture
     /// <summary>Остановить запись и вернуть итог (null, если кадров почти не было). Может занять несколько секунд.</summary>
     public FpsResult Stop()
     {
+        lock (launchGate) stopped = true;
         try
         {
             if (process != null && exe != null)
@@ -416,19 +531,28 @@ public sealed class FpsCapture
             bool focus = framesFocus >= 500 && framesFocus < frames && framesFocus >= 0.5 * frames;
             var hist = focus ? histogramFocus : histogram;
             long count = focus ? framesFocus : frames;
+            // Генерация кадров: 1 %, 0,1 % и обычное время кадра — по кадрам на экране (если экран виден почти у всех кадров).
+            var lowHist = hist; long lowCount = count;
+            if (genMode && framesDisp >= 0.8 * frames)
+            {
+                bool f2 = focus && framesDispFocus >= 500;
+                lowHist = f2 ? histDispFocus : histDisp; lowCount = f2 ? framesDispFocus : framesDisp;
+            }
             return new FpsResult
             {
                 Frames = frames,
                 Avg = 1000.0 * count / (focus ? sumMsFocus : sumMs),
-                Low1 = FpsAtPercentile(hist, count, 0.99),
-                Low01 = FpsAtPercentile(hist, count, 0.999),
+                Low1 = FpsAtPercentile(lowHist, lowCount, 0.99),
+                Low01 = FpsAtPercentile(lowHist, lowCount, 0.999),
                 Series = series.ToArray(),
                 PerSecond = seconds,
                 Spikes = spikes.ToList(),
                 Stutters = stutters,
-                MedianMs = MsAtPercentile(hist, count, 0.5),
-                P99Ms = MsAtPercentile(hist, count, 0.99),
+                MedianMs = MsAtPercentile(lowHist, lowCount, 0.5),
+                P99Ms = MsAtPercentile(lowHist, lowCount, 0.99),
                 Pauses = pauses.ToList(),
+                GenFactor = genMode && appFrames > 0 ? Math.Round((double)frames / appFrames, 1) : 1,
+                AppAvg = genMode && appFrames > 0 && sumMs > 0 ? 1000.0 * appFrames / sumMs : double.NaN,
             };
         }
     }

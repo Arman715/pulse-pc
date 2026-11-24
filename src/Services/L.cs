@@ -31,12 +31,43 @@ public static class L
     public static CultureInfo Culture { get; private set; } = CultureInfo.GetCultureInfo("ru-RU");
 
     private static Dictionary<string, string> exact = new(StringComparer.Ordinal);
+    /// <summary>Те же тексты, но с обычными пробелами: в коде и словаре неразрывный пробел ставили по-разному.</summary>
+    private static readonly Dictionary<string, string> plain = new(StringComparer.Ordinal);
     private static readonly List<Pattern> patterns = new();
     private static readonly Dictionary<string, List<Pattern>> byPrefix = new(StringComparer.Ordinal);
     private static readonly List<Pattern> noPrefix = new();
     private static readonly ConcurrentDictionary<string, string> cache = new(StringComparer.Ordinal);
 
-    private sealed record Pattern(Regex Regex, string Template, int Slots);
+    /// <summary>Шаблон с подстановками. Регулярное выражение строится при первой надобности: их сотни, а нужны единицы.</summary>
+    private sealed class Pattern
+    {
+        private readonly string ru;
+        private Regex regex;
+        private bool failed;
+        public string Template { get; }
+        public int Slots { get; private set; }
+
+        public Pattern(string ru, string en)
+        {
+            this.ru = ru;
+            // В английском шаблоне форматы чисел уже не нужны: подставляется готовый текст.
+            Template = Regex.Replace(en, @"\{(\d+):[^}]*\}", "{$1}");
+        }
+
+        public Regex Regex
+        {
+            get
+            {
+                if (regex != null || failed) return regex;
+                try { (regex, Slots) = Build(ru); } catch { failed = true; }
+                return regex;
+            }
+        }
+    }
+
+    private static string Plain(string s) => s.Replace('\u00A0', ' ').Replace('\u202F', ' ');
+
+    private static bool Exact(string ru, out string en) => exact.TryGetValue(ru, out en) || plain.TryGetValue(Plain(ru), out en);
 
     /// <summary>Язык из настройки ("ru", "en" или пусто — по языку Windows). Вызывается один раз при запуске, до первого окна.</summary>
     public static void Init(string setting)
@@ -72,7 +103,7 @@ public static class L
         if (!En || string.IsNullOrEmpty(ru) || !HasCyrillic(ru)) return ru;
         if (WindowsNames.TryGetValue(ru.Trim(), out var win))
             return ru.Trim() == ru.Trim().ToUpperInvariant() ? win.ToUpperInvariant() : win;   // подпись заглавными — и перевод заглавными
-        if (exact.TryGetValue(ru, out var en)) return en;
+        if (Exact(ru, out var en)) return en;
         if (cache.TryGetValue(ru, out en)) return en;
         en = Match(ru) ?? TrimmedMatch(ru) ?? ru;
         if (cache.Count < 20000) cache[ru] = en;
@@ -82,7 +113,7 @@ public static class L
     /// <summary>string.Format по переведённому шаблону: L.F("Свободно {0} из {1}", a, b).</summary>
     public static string F(string ru, params object[] args)
     {
-        string template = En && exact.TryGetValue(ru, out var en) ? en : ru;
+        string template = En && Exact(ru, out var en) ? en : ru;
         if (En && args != null)
             for (int i = 0; i < args.Length; i++)
                 if (args[i] is string s) args[i] = Data(s);
@@ -120,7 +151,7 @@ public static class L
     {
         string core = ru.Trim();
         if (core.Length == ru.Length || core.Length == 0) return null;
-        string en = exact.TryGetValue(core, out var v) ? v : Match(core);
+        string en = Exact(core, out var v) ? v : Match(core);
         if (en == null) return null;
         int start = ru.IndexOf(core, StringComparison.Ordinal);
         return ru[..start] + en + ru[(start + core.Length)..];
@@ -134,8 +165,8 @@ public static class L
         if (head != null && byPrefix.TryGetValue(head, out var list)) candidates = list.Concat(noPrefix);
         foreach (var p in candidates)
         {
-            var m = p.Regex.Match(ru);
-            if (!m.Success) continue;
+            var m = p.Regex?.Match(ru);
+            if (m is not { Success: true }) continue;
             var args = new object[p.Slots];
             for (int i = 0; i < p.Slots; i++) args[i] = Units(T(m.Groups["a" + i].Value));
             try { return string.Format(Culture, p.Template, args); } catch { return null; }
@@ -185,12 +216,13 @@ public static class L
             }
             catch (Exception ex) { Services.Log.Error("словарь " + name, ex); }
         }
+        foreach (var (k, v) in map)
+            plain.TryAdd(Plain(k), v);
         exact = map;
         foreach (var (k, v) in map)
         {
             if (!Regex.IsMatch(k, @"\{\d+(:[^}]*)?\}")) continue;
-            var p = Compile(k, v);
-            if (p == null) continue;
+            var p = new Pattern(k, v);
             patterns.Add(p);
             int brace = k.IndexOf('{');
             string head = brace >= 3 ? k[..3] : null;
@@ -203,30 +235,24 @@ public static class L
     }
 
     /// <summary>Шаблон «Свободно {0:0.0} ГБ» → регулярное выражение ^Свободно (?&lt;a0&gt;.+?) ГБ$.</summary>
-    private static Pattern Compile(string ru, string en)
+    private static (Regex, int) Build(string ru)
     {
-        try
+        var sb = new StringBuilder("^");
+        int last = 0, slots = 0;
+        var seen = new HashSet<int>();
+        // Обычный и неразрывный пробел считаются одним: сессии старых версий (и тексты, набранные по-разному) записаны
+        // то с тем, то с другим, а перевод должен находиться в обоих случаях.
+        static string Lit(string s) => Regex.Escape(Plain(s)).Replace("\\ ", "[ \u00A0\u202F]");
+        foreach (Match m in Regex.Matches(ru, @"\{(\d+)(:[^}]*)?\}"))
         {
-            var sb = new StringBuilder("^");
-            int last = 0, slots = 0;
-            var seen = new HashSet<int>();
-            // Обычный и неразрывный пробел считаются одним: сессии старых версий (и тексты, набранные по-разному) записаны
-            // то с тем, то с другим, а перевод должен находиться в обоих случаях.
-            static string Lit(string s) => Regex.Escape(s).Replace(" ", "\\ ").Replace("\\ ", "[  ]");
-            foreach (Match m in Regex.Matches(ru, @"\{(\d+)(:[^}]*)?\}"))
-            {
-                sb.Append(Lit(ru[last..m.Index]));
-                int n = int.Parse(m.Groups[1].Value);
-                sb.Append(seen.Add(n) ? $"(?<a{n}>.+?)" : $"\\k<a{n}>");
-                slots = Math.Max(slots, n + 1);
-                last = m.Index + m.Length;
-            }
-            sb.Append(Lit(ru[last..])).Append('$');
-            // В английском шаблоне форматы чисел уже не нужны: подставляется готовый текст.
-            string template = Regex.Replace(en, @"\{(\d+):[^}]*\}", "{$1}");
-            return new Pattern(new Regex(sb.ToString(), RegexOptions.Singleline | RegexOptions.CultureInvariant), template, slots);
+            sb.Append(Lit(ru[last..m.Index]));
+            int n = int.Parse(m.Groups[1].Value);
+            sb.Append(seen.Add(n) ? $"(?<a{n}>.+?)" : $"\\k<a{n}>");
+            slots = Math.Max(slots, n + 1);
+            last = m.Index + m.Length;
         }
-        catch { return null; }
+        sb.Append(Lit(ru[last..])).Append('$');
+        return (new Regex(sb.ToString(), RegexOptions.Singleline | RegexOptions.CultureInvariant), slots);
     }
 
     // ------------------------------------------------------------------ разметка

@@ -30,7 +30,7 @@ public partial class MainWindow
     {
         sessionSnapshot = sessions.ToList();
         sessions.CollectionChanged += (_, _) => sessionSnapshot = sessions.ToList();
-        // Отметки «просмотрено» общие для «Диагностики», осмотра, раздела «Драйвер» и сторожа — в одних настройках.
+        // Отметки «просмотрено» общие для «Диагностики», осмотра, раздела «Сбои драйвера» и сторожа — в одних настройках.
         LogMarks.Settings = settings;
 
         panelHost = new PanelHost
@@ -111,6 +111,15 @@ public partial class MainWindow
         {
             case "sys": ShowSystemSection(name); break;
             case "clean": OpenCleanFor(name); break;
+            case "help": ShowHelp(name); break;
+            // «comp:Cpu» (Gpu, Ram, Storage, Board) — подробный вид детали на «Обзоре».
+            case "comp" when Enum.TryParse(name, out Comp c): OpenComp(c); break;
+            case "theme": ShowThemePicker(); break;
+            // служебные снимки: наведение на деталь общего вида, на часть детали, кнопка анимации
+            case "hover" when Enum.TryParse(name, out PulsePC.Blueprint.Part hp): OnPartHovered(hp); break;
+            case "hot": StyledScene.DebugHot(name); break;
+            case "anim": Anim_Click(null, null); break;
+            case "scroll" when double.TryParse(name, out double off): SysScroll.ScrollToVerticalOffset(off); break;
             case "tab":
                 int index = name switch { "Обзор" => PgOverview, "Сессии" => PgSessions, "История" => PgHistory, "Сеть" => PgNet, "Диагностика" => PgDiag, "Очистка" => PgClean, "Оптимизация" => PgTweaks, "Система" => PgSystem, _ => -1 };
                 if (index >= 0) SelectTab(index);
@@ -163,12 +172,13 @@ public static class SystemSections
         Section("ИГРА", "Звук", "SoundPanel"),
         Section("ИГРА", "Оверлей", "OverlayPanel"),
         Section("ИГРА", "Заряд устройств", "DeviceBatteryPanel"),
-        Section("ВИДЕОКАРТА", "Драйвер", "GpuDriverPanel"),
+        Section("ИГРА", "Подсветка", "LightingPanel"),
+        Section("ВИДЕОКАРТА", "Сбои драйвера", "GpuDriverPanel"),
         Section("ВИДЕОКАРТА", GpuVendors.SectionTitle(GpuVendors.MainVendor), "NvidiaPanel"),
         Section("ВИДЕОКАРТА", "Вентиляторы", "FansPanel"),
         Section("WINDOWS", "Оформление", "VisualPanel"),
         Section("WINDOWS", "Файл подкачки", "PagefilePanel"),
-        Section("WINDOWS", "Новые версии", "VersionsPanel"),
+        Section("WINDOWS", "Драйверы", "DriversPanel"),
         Section("WINDOWS", "Установленные программы", "ProgramsPanel"),
         Section("ПРИБОРЫ", "Ноутбук", "LaptopPanel", onlyIf: "LaptopCheck"),
         Section("ПРИБОРЫ", "Совет по апгрейду", "UpgradePanel"),
@@ -176,6 +186,7 @@ public static class SystemSections
         Section("ПРИБОРЫ", "Панель на телефоне", "PhonePanel"),
         Section("ПРИБОРЫ", "Замер до и после", "BenchPanel"),
         Section("ПРОЧЕЕ", "Язык · Language", "LanguagePanel"),
+        Section("ПРОЧЕЕ", "Обновление программы", "VersionsPanel"),
         Section("ПРОЧЕЕ", "Состояние программы", "StatusPanel"),
     }.Where(s => s != null).ToList();
 
@@ -186,6 +197,8 @@ public static class SystemSections
         // Версия 1.5: службы подключаются по имени, отсутствующая просто пропускается.
         "HardwareChecks", "StabilityChecks", "LaptopCheck", "ProgramsList", "GameFinder", "HealthScore", "NetDiag",
         "Overlay", "DeviceBattery",
+        // Версия 1.6: подсветка (ставит выбранный цвет при запуске, только если пользователь это включил).
+        "Lighting",
     };
 
     // Пока разделы пишутся, они подключаются по имени: отсутствующий раздел показывает заглушку, а не ломает сборку.

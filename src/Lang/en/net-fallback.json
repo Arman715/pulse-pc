@@ -1,0 +1,6 @@
+{
+  "ИНТЕРНЕТ": "INTERNET",
+  "интернет": "internet",
+  "1.1.1.1 в этой сети не отвечает, поэтому задержка до интернета меряется до {0} ({1})": "1.1.1.1 doesn't answer on this network, so internet latency is measured to {0} ({1})",
+  " — DNS-запросом: пинг эта сеть не пропускает.": " using a DNS query: this network blocks ping."
+}

@@ -127,6 +127,8 @@ public static class Feedback
         catch (Exception ex) { text = "report failed: " + ex.Message; }
         // Окно обещает «версия, процессор и видеокарта» — модели берутся из реестра (только названия, ничего личного).
         try { text = Hardware() + Environment.NewLine + text; } catch { }
+        // Устройства ввода (VID:PID, модель) — чтобы по отчёту можно было добавить заряд новой мыши или гарнитуры.
+        try { text += Environment.NewLine + Environment.NewLine + DeviceBattery.HidSummary(); } catch { }
         // Те же правила, что в самом отчёте: имя пользователя и компьютера — только целым словом. Простая замена подстроки
         // при коротком имени («Ann», «PC») портила весь отчёт («ch%USERNAME%el»), а при пустом имени бросала исключение.
         return HealthWatch.Scrub(text);
@@ -222,7 +224,7 @@ public static class Feedback
 
     public static void ShowInFolder(string file)
     {
-        try { Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + file + "\"") { UseShellExecute = false })?.Dispose(); }
+        try { Process.Start(new ProcessStartInfo(Shell.Explorer, "/select,\"" + file + "\"") { UseShellExecute = false })?.Dispose(); }
         catch (Exception ex) { Log.Error("обратная связь: показать архив", ex); }
     }
 

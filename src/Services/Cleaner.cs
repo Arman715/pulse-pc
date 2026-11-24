@@ -72,6 +72,21 @@ public static class SafeFs
         catch { return 0; }
     }
 
+    /// <summary>
+    /// Ни сама папка, ни папки над ней не подменены ссылкой (junction, symlink): программа работает с правами администратора, и по чужой
+    /// ссылке она удалила бы содержимое совсем другой папки.
+    /// </summary>
+    public static bool NoLinks(string path)
+    {
+        try
+        {
+            for (var d = new DirectoryInfo(Path.GetFullPath(path)); d?.Parent != null; d = d.Parent)
+                if (d.Exists && (d.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            return true;
+        }
+        catch { return false; }
+    }
+
     /// <summary>Защита от ошибки в пути: чистим только вложенные папки системного диска, никогда не корни.</summary>
     public static bool IsSafe(string path)
     {
@@ -215,7 +230,7 @@ public static class Cleaner
                 Hint = L.T("Пакеты драйверов, которые скачала NVIDIA App. Установленный драйвер остаётся, а для переустановки пакет скачается заново."),
                 Scan = () => ScanRules(nvidia), Clean = () => CleanRules(nvidia),
             },
-            // Тот же кэш и тот же код, что в разделе «Драйвер» (оттуда сюда ведёт ссылка): папки NVIDIA, AMD, Intel и DirectX.
+            // Тот же кэш и тот же код, что в разделе «Сбои драйвера» (оттуда сюда ведёт ссылка): папки NVIDIA, AMD, Intel и DirectX.
             new()
             {
                 Title = ShaderCacheTitle,
@@ -320,7 +335,7 @@ public static class Cleaner
         catch { return null; }
     }
 
-    /// <summary>Название пункта кэша шейдеров: по нему раздел «Драйвер» открывает «Очистку» на этом пункте.</summary>
+    /// <summary>Название пункта кэша шейдеров: по нему раздел «Сбои драйвера» открывает «Очистку» на этом пункте.</summary>
     public const string ShaderCacheTitle = "Кэш шейдеров видеокарты";
 
     public static long SystemDriveFree()
@@ -336,7 +351,7 @@ public static class Cleaner
 
     private static long Process(CleanRule rule, bool delete)
     {
-        if (!SafeFs.IsSafe(rule.Dir) || !Directory.Exists(rule.Dir)) return 0;
+        if (!SafeFs.IsSafe(rule.Dir) || !Directory.Exists(rule.Dir) || !SafeFs.NoLinks(rule.Dir)) return 0;
         DateTime cutoff = DateTime.Now.AddDays(-rule.OlderThanDays);
         long total = 0;
 
@@ -372,13 +387,13 @@ public static class Cleaner
     private static long ClaudeDrafts(bool delete)
     {
         string root = Path.Combine(Temp, "claude");
-        if (!SafeFs.IsSafe(root) || !Directory.Exists(root)) return 0;
+        if (!SafeFs.IsSafe(root) || !Directory.Exists(root) || !SafeFs.NoLinks(root)) return 0;
         DateTime cutoff = DateTime.Now.AddDays(-3);
         long total = 0;
 
         foreach (var hashDir in Directory.GetDirectories(root))
         {
-            if (!Regex.IsMatch(Path.GetFileName(hashDir), "^[0-9a-f]{16}$")) continue;
+            if (!Regex.IsMatch(Path.GetFileName(hashDir), "^[0-9a-f]{16}$") || !SafeFs.NoLinks(hashDir)) continue;
             string[] sessions; try { sessions = Directory.GetDirectories(hashDir); } catch { continue; }
             foreach (var session in sessions)
             {

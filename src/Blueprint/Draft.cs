@@ -76,8 +76,16 @@ internal sealed class Item
     public readonly List<Op> Ops = new();
     public bool IsProjection; public Point A, B; public int LayerB;
     public bool NoHit;
+    /// <summary>Номер вентилятора в Model.Fans, если элемент — его лопасти или ступица (вращается); −1 — нет.</summary>
+    public int Fan = -1;
     public double Depth => (DepthCount == 0 ? 0 : DepthSum / DepthCount) + DepthBias;
 }
+
+/// <summary>
+/// Вентилятор на рисунке: центр и оси его плоскости на экране (единицы модели). Проекция ортографическая, поэтому поворот
+/// лопастей в плоскости вентилятора на экране — это одно аффинное преобразование: A · R(угол) · A⁻¹ вокруг центра.
+/// </summary>
+internal sealed class FanDef { public Point C; public Vector U, V; public int Blades; public Part Part; public int Layer; }
 
 internal sealed class AnchorDef { public string Id; public Point P; public int Layer; public Part Part; public int Side; }
 internal sealed class DimDef { public Point A, B; public int LayerA, LayerB; }
@@ -87,6 +95,7 @@ internal sealed class Model
     public readonly List<Item> Items = new();
     public readonly List<Vector> Layers = new() { new Vector() };
     public readonly List<AnchorDef> Anchors = new();
+    public readonly List<FanDef> Fans = new();
     public DimDef Dimension;
     public int Groups = 1;
     public double Angle;          // угол оси глубины на экране, градусы
@@ -808,6 +817,21 @@ internal sealed class Draft
     /// Лопасти рисуются отдельными элементами без перекрытия.
     /// </summary>
     public void Fan(V3 center, V3 u, V3 v, double rHub, double rOut, int blades, double sweep = 38, double rot = 0, double fill = 0.78, int engrave = 3, bool hubCap = true)
+    {
+        // Лопасти и ступица — отдельные элементы с отметкой вентилятора: программа может их вращать (BlueprintView).
+        // Внутри Merge всё сливается в один элемент с другими деталями — такой вентилятор остаётся неподвижным.
+        int first = M.Items.Count;
+        bool own = merge == null;
+        FanBody(center, u, v, rHub, rOut, blades, sweep, rot, fill, engrave, hubCap);
+        if (!own || M.Items.Count == first) return;
+        var c = cam.Project(W(center));
+        var fan = new FanDef { C = c, U = cam.Project(W(center + u)) - c, V = cam.Project(W(center + v)) - c, Blades = blades, Part = Part, Layer = Layer };
+        int idx = M.Fans.Count;
+        M.Fans.Add(fan);
+        for (int i = first; i < M.Items.Count; i++) M.Items[i].Fan = idx;
+    }
+
+    private void FanBody(V3 center, V3 u, V3 v, double rHub, double rOut, int blades, double sweep, double rot, double fill, int engrave, bool hubCap)
     {
         double step = 360.0 / blades;
         for (int k = 0; k < blades; k++)

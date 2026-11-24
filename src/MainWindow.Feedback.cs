@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -20,7 +20,7 @@ public partial class MainWindow
         BtnLang.ToolTip = L.En ? "Язык: русский (программа перезапустится)" : "Language: English (the app will restart)";
         System.Windows.Automation.AutomationProperties.SetName(BtnLang, L.En ? "Switch language to Russian" : "Сменить язык на английский");
         BtnTheme.Content = Theme.Dark ? "" : "";          // солнце / луна
-        BtnTheme.ToolTip = Theme.Dark ? L.T("Светлая тема") : L.T("Тёмная тема");
+        BtnTheme.ToolTip = L.T("Тема и стиль оформления");
         System.Windows.Automation.AutomationProperties.SetName(BtnTheme, (string)BtnTheme.ToolTip);
         UpdateRateBar();
         if (TabBar.Parent is FrameworkElement title) title.SizeChanged += (_, _) => FitTitle();
@@ -81,17 +81,13 @@ public partial class MainWindow
         });
     }
 
-    private void Theme_Click(object sender, RoutedEventArgs e)
+    /// <summary>Меню кнопки темы: светлая или тёмная и стиль оформления. Применяется после перезапуска.</summary>
+    private void Theme_Click(object sender, RoutedEventArgs e) => ShowThemePicker();
+
+    private void ChangeStyle(string id)
     {
-        string target = Theme.Dark ? "light" : "dark";
-        string text = target == "dark"
-            ? L.T("Включить тёмную тему? Программа перезапустится, запись и настройки сохранятся.")
-            : L.T("Включить светлую тему? Программа перезапустится, запись и настройки сохранятся.");
-        ShowTitlePopup(BtnTheme, text, new[]
-        {
-            (L.T("Перезапустить"), true, (Action)(() => SaveAndRestart(Theme.SettingKey, target))),
-            (L.T("Отмена"), false, (Action)null),
-        });
+        if (id == (Theme.Style?.Id ?? Styles.StyleCatalog.Blueprint)) return;
+        SaveAndRestart(Theme.StyleKey, id);
     }
 
     private void SaveAndRestart(string key, string value)

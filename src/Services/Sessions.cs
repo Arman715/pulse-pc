@@ -265,6 +265,10 @@ public class GameSession
     public double? AvgFps { get; set; }
     public double? Low1Fps { get; set; }
     public double? Low01Fps { get; set; }
+    /// <summary>Генерация кадров: во сколько раз кадров на экране больше, чем рисовала игра (null — генерации не было).</summary>
+    public double? GenFactor { get; set; }
+    /// <summary>FPS самой игры без сгенерированных кадров (только при генерации).</summary>
+    public double? AppFps { get; set; }
     public double[] FpsSeries { get; set; } = Array.Empty<double>();
     public string Game { get; set; } = "";
     public DateTime Start { get; set; }
@@ -275,6 +279,8 @@ public class GameSession
     public double MaxGpu { get; set; }
     public double AvgTemp { get; set; }
     public double MaxTemp { get; set; }
+    /// <summary>Наибольшая температура процессора за игру — из MSI Afterburner, если он был запущен (иначе null).</summary>
+    public double? MaxCpuTemp { get; set; }
     public double MinRamGb { get; set; }
     public double MaxVramGb { get; set; }
     public double VramTotalGb { get; set; }
@@ -377,7 +383,7 @@ public class GameSession
 /// <summary>Запись сессии: копит показания, пока игра запущена, и подводит итог, когда она закрыта.</summary>
 public sealed class SessionRecorder
 {
-    private readonly List<double> cpu = new(), gpu = new(), temp = new(), fan = new();
+    private readonly List<double> cpu = new(), gpu = new(), temp = new(), fan = new(), cpuTemp = new();
     private double minRam = double.MaxValue, maxVram, vramTotal, powerSum;
     private int powerCount, misses;
     private PingTarget.Mark netMark;
@@ -416,6 +422,9 @@ public sealed class SessionRecorder
     public bool IsRecording => CurrentGame != null;
     /// <summary>Записывать кадры через PresentMon (нужны права администратора).</summary>
     public bool RecordFps { get; set; }
+    /// <summary>Сохранять сессии. Выключено — игра всё равно узнаётся (оверлей, авторежимы при запуске игры работают),
+    /// но отчёт не собирается, на диск и в список ничего не ложится.</summary>
+    public bool Keep { get; set; } = true;
     /// <summary>FPS за последнюю секунду, если идёт запись кадров.</summary>
     public double LiveFps => fps?.LiveFps ?? double.NaN;
 
@@ -464,13 +473,20 @@ public sealed class SessionRecorder
         else if (CurrentGame != null)
         {
             // Игра могла на секунду пропасть из списка (перезапуск через лаунчер) - не рвём сессию сразу.
+            // Замеры рабочего стола за эти секунды в отчёт не идут: на короткой сессии они заметно меняли бы средние.
             if (++misses >= 8) Finish(net);
-            else Add(sample, gpuSample, net);
         }
     }
 
     /// <summary>Завершить запись немедленно (при выходе из программы).</summary>
-    public void Stop(NetMonitor net) { if (CurrentGame != null) Finish(net, wait: true); }
+    public void Stop(NetMonitor net)
+    {
+        if (CurrentGame != null) Finish(net, wait: true);
+        // Игра закрылась только что, и её итог ещё подводится в фоне: без ожидания сессия пропала бы вместе с программой.
+        try { finishing?.Wait(8000); } catch { }
+    }
+
+    private volatile Task finishing;
 
     /// <summary>
     /// Процесс ещё работает. Открывается только с правом PROCESS_QUERY_LIMITED_INFORMATION (код завершения) — так можно и для игр
@@ -544,9 +560,9 @@ public sealed class SessionRecorder
     private void Begin(DetectedGame game, NetMonitor net)
     {
         CurrentGame = game.Name; GamePid = game.Pid; StartedAt = DateTime.Now; startedUtc = DateTime.UtcNow; misses = 0;
-        framesFrom = null; framesDropped = false;
+        framesFrom = null; framesDropped = false; linkProbed = false;
         lastAddTs = 0; recordedSec = 0;
-        cpu.Clear(); gpu.Clear(); temp.Clear(); fan.Clear();
+        cpu.Clear(); gpu.Clear(); temp.Clear(); fan.Clear(); cpuTemp.Clear();
         samples.Clear(); recentFps.Clear();
         // Под замком: фоновая проба памяти прошлой сессии может как раз дописывать словарь.
         lock (memoryAt) { memoryAt.Clear(); probeGen++; }
@@ -615,6 +631,8 @@ public sealed class SessionRecorder
         }
 
         cpu.Add(cpuLoad);
+        double ct = Afterburner.CpuTempC();             // только если запущен MSI Afterburner
+        if (!double.IsNaN(ct)) cpuTemp.Add(ct);
         gpu.Add(g?.Load ?? double.NaN);
         temp.Add(g?.Temp ?? double.NaN);
         if (g != null && !double.IsNaN(g.Fan)) fan.Add(g.Fan);
@@ -702,6 +720,7 @@ public sealed class SessionRecorder
             Seconds = Math.Round(recordedSec, 1), StartUtc = startedUtc, EndUtc = DateTime.UtcNow,
             AvgCpu = Avg(cpu), MaxCpu = Max(cpu), AvgGpu = Avg(gpu), MaxGpu = Max(gpu),
             AvgTemp = Avg(temp), MaxTemp = Max(temp),
+            MaxCpuTemp = cpuTemp.Count >= 5 ? cpuTemp.Max() : null,
             MinRamGb = minRam == double.MaxValue ? 0 : minRam,
             MaxVramGb = maxVram, VramTotalGb = vramTotal,
             AvgPowerW = powerCount > 0 ? powerSum / powerCount : 0,
@@ -713,6 +732,7 @@ public sealed class SessionRecorder
             Cautious = cautious?.Cautious, CautiousBy = cautious?.By, FramesFrom = framesFrom,
             AntiCheat = cautious?.AntiCheat?.Name, AntiCheatKernel = cautious?.AntiCheat?.Kernel,
         };
+        bool wasCautious = cautious?.Cautious == true;
         cautious = null; gamePath = null;
         CautiousMode.SetCurrent(null, 0);
         var activity = procs; var probe = gpuProbe;
@@ -738,20 +758,21 @@ public sealed class SessionRecorder
         var recorded = samples.ToList();
         // Запись кадров остановилась посреди игры (осторожный режим): FPS сессии не сохраняется — и просадки FPS по отдельным
         // замерам тоже не ищутся, иначе отчёт говорил бы «FPS не записывался» и тут же показывал просадки FPS.
-        if (framesDropped && cautious?.Cautious == true)
+        if (framesDropped && wasCautious)
             for (int i = 0; i < recorded.Count; i++) { var x = recorded[i]; x.Fps = double.NaN; recorded[i] = x; }
         Dictionary<int, string> memory;
         lock (memoryAt) memory = new Dictionary<int, string>(memoryAt);
         double baseGhz = CpuBaseGhz;
         fps = null; gameNet = null;
         CurrentGame = null;
-        bool keep = session.Duration.TotalSeconds >= MinSeconds;     // слишком короткий запуск - не сессия
+        bool keep = Keep && session.Duration.TotalSeconds >= MinSeconds;     // слишком короткий запуск - не сессия; запись выключена - тоже
 
         void Complete(FpsResult result, GameNetStats netStats)
         {
             if (result != null)
             {
                 session.AvgFps = result.Avg; session.Low1Fps = result.Low1; session.Low01Fps = result.Low01;
+                if (result.GenFactor >= 1.6 && result.AppAvg > 0) { session.GenFactor = result.GenFactor; session.AppFps = result.AppAvg; }
                 session.FpsSeries = Downsample(result.Series.ToList(), 240);
             }
             if (netStats?.Server != null)
@@ -816,7 +837,7 @@ public sealed class SessionRecorder
         }
 
         // Остановка записи кадров занимает несколько секунд, поэтому итог подводится в фоне.
-        Task.Run(() =>
+        finishing = Task.Run(() =>
         {
             try
             {
@@ -856,7 +877,7 @@ public sealed class SessionRecorder
         }
         int resets = s.Events?.Count(e => e.Kind == "driver") ?? 0;
         if (resets > 0)
-            notes.Add(L.F("Драйвер видеокарты сбрасывался во время игры ({0}): экран на секунду гас, игра могла вылететь. Если это повторяется — смотрите раздел «Драйвер» на вкладке «Система».", SessionAnalysis.Times(resets)));
+            notes.Add(L.F("Драйвер видеокарты сбрасывался во время игры ({0}): экран на секунду гас, игра могла вылететь. Если это повторяется — смотрите раздел «Сбои драйвера» на вкладке «Система».", SessionAnalysis.Times(resets)));
         if (s.AvgFps > 0 && s.Low1Fps > 0 && s.Low1Fps < 0.5 * s.AvgFps)
             notes.Add(L.F("Сильные просадки: в среднем {0:0} FPS, а в худшие моменты — {1:0} FPS. Игра шла рывками.", s.AvgFps, s.Low1Fps));
         if (s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb)
@@ -975,10 +996,18 @@ public static class SessionStore
             // PULSEPC_DATA — отдельная папка данных для проверок, чтобы подставные данные не смешались с настоящими.
             string dir = Environment.GetEnvironmentVariable("PULSEPC_DATA") is { Length: > 0 } test ? test
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PulsePC");
+            // С правами администратора по ссылке не пишем: любая программа могла бы подменить папку ссылкой на чужую. Убирается только сама ссылка.
+            if (!linkChecked)
+            {
+                linkChecked = true;
+                try { var di = new DirectoryInfo(dir); if (di.Exists && (di.Attributes & FileAttributes.ReparsePoint) != 0 && Shell.IsAdmin()) di.Delete(); } catch { }
+            }
             Directory.CreateDirectory(dir);
             return dir;
         }
     }
+
+    private static bool linkChecked;
 
     private static string SessionsFile => Path.Combine(Folder, "sessions.json");
 
@@ -1175,6 +1204,8 @@ public class AppSettings
     public bool TrayHintShown { get; set; }
     /// <summary>Записывать FPS в играх через PresentMon.</summary>
     public bool RecordFps { get; set; } = true;
+    /// <summary>Сохранять игровые сессии (вкладка «Сессии»). Выключено — игры узнаются, но не записываются.</summary>
+    public bool RecordSessions { get; set; } = true;
     /// <summary>После игры открывать программы, закрытые кнопкой «Играть».</summary>
     public bool RestoreApps { get; set; } = true;
     /// <summary>Игра, выбранная в прошлый раз для кнопки «Играть».</summary>
@@ -1215,6 +1246,9 @@ public class AppSettings
 
     /// <summary>Выбранная тема ("light", "dark" или пусто — как в Windows).</summary>
     public static string ThemeSetting() => StartupValue(Theme.SettingKey);
+
+    /// <summary>Выбранный стиль оформления ("blueprint", "arcade", "sakura", "volcano", "orbit" или пусто — «Чертёж»).</summary>
+    public static string StyleSetting() => StartupValue(Theme.StyleKey);
 
     private static AppSettings startupCopy;
     private static string StartupValue(string key)

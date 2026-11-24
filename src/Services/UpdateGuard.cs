@@ -198,7 +198,8 @@ public static class UpdateGuard
         foreach (string name in running)
         {
             var (ok, error) = StopService(name);
-            if (ok) stopped.Add(name); else failed.Add($"«{TitleOf(name)}» — {error}");
+            // Останавливается дольше 20 секунд — всё равно остановится; запомнить, чтобы запустить после игры.
+            if (ok || Query(name) == "stopping") stopped.Add(name); else failed.Add($"«{TitleOf(name)}» — {error}");
         }
         var keep = held.Concat(stopped).ToList();
         s.Set(KeyStopped, keep.Count > 0 ? string.Join(",", keep) : null);
@@ -551,7 +552,10 @@ public static class UpdateGuard
             if (manager == IntPtr.Zero) return (false, true, Why(Marshal.GetLastWin32Error()));
             service = OpenService(manager, name, SvcStart | SvcQuery);
             if (service == IntPtr.Zero) { int e = Marshal.GetLastWin32Error(); return (false, e != 1060, Why(e)); }
-            if (QueryServiceStatus(service, out var st) && st.State is StateRunning or StateStartPending) return (true, false, "");
+            QueryServiceStatus(service, out var st);
+            if (st.State is StateRunning or StateStartPending) return (true, false, "");
+            // Ещё останавливается после нашей просьбы: дождаться, иначе запуск «не нужен», а через миг служба остановится совсем.
+            for (int i = 0; i < 80 && st.State == StateStopPending; i++) { Thread.Sleep(250); if (!QueryServiceStatus(service, out st)) break; }
             if (StartService(service, 0, IntPtr.Zero)) return (true, false, "");
             int error = Marshal.GetLastWin32Error();
             if (error == 1056) return (true, false, "");         // уже запущена
@@ -635,12 +639,12 @@ internal static class ActiveHours
         var (newStart, newEnd) = Window(now);
         var saved = LoadBackup(backupFile);
         // В файле — исходные значения и то, что записали мы: по второму после игры видно, не менял ли период кто-то ещё.
-        File.WriteAllLines(backupFile, new[]
+        AtomicFile.WriteAllText(backupFile, string.Join(Environment.NewLine, new[]
         {
             StartName + "=" + (saved != null ? Text(saved.Value.Start) : Text(start)),
             EndName + "=" + (saved != null ? Text(saved.Value.End) : Text(end)),
             $"Written={newStart}-{newEnd}",
-        });
+        }) + Environment.NewLine);
         using var key = hive.CreateSubKey(path, true);
         key.SetValue(StartName, newStart, RegistryValueKind.DWord);
         key.SetValue(EndName, newEnd, RegistryValueKind.DWord);

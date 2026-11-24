@@ -73,7 +73,9 @@ public class NumberText : TextBlock
         double shown = (double)t.GetValue(ShownProperty);
         bool tween = Motion.On && t.IsVisible && !double.IsNaN(to) && !double.IsNaN(shown)
                      && Math.Abs(to - shown) >= 3 * t.Step;
-        if (tween) Motion.To(t, ShownProperty, to, Motion.Data, Motion.Out, 30);
+        // Плавная смена числа — пока на окно смотрят (Motion.Ambient); в бездействии число просто подставляется.
+        if (tween && Motion.Lively) Motion.To(t, ShownProperty, to, Motion.Data, Motion.Out, 30);
+        else if (tween) Motion.Snap(t, ShownProperty, to);
         else Motion.Snap(t, ShownProperty, to);
     }
 
@@ -329,7 +331,7 @@ public class LoadChart : FrameworkElement
         InvalidateVisual();
 
         double step = PlotRect().Width / (Capacity - 1) / CurrentView().w;
-        if (animate && Motion.On && cpu.Count > 2 && step > 0)
+        if (animate && Motion.Lively && cpu.Count > 2 && step > 0)
         {
             var slide = new DoubleAnimation(step, 0, TimeSpan.FromMilliseconds(Motion.Data)) { EasingFunction = Motion.Out, FillBehavior = FillBehavior.Stop };
             Timeline.SetDesiredFrameRate(slide, 30);
@@ -814,7 +816,7 @@ public abstract class Gauge : FrameworkElement
     {
         var g = (Gauge)d;
         double to = (double)e.NewValue, current = g.Value;
-        if (double.IsNaN(current) || double.IsNaN(to) || !g.IsVisible || Math.Abs(to - current) < g.Threshold)
+        if (double.IsNaN(current) || double.IsNaN(to) || !g.IsVisible || !Motion.Lively || Math.Abs(to - current) < g.Threshold)
             Motion.Snap(g, ValueProperty, to);
         else
             Motion.To(g, ValueProperty, to, Motion.Data, Motion.Out, 30);

@@ -28,10 +28,56 @@ public static class Motion
     // Для проверки анимации из скрипта, когда окно не получает фокус: PULSEPC_FORCE_MOTION=1.
     private static readonly bool forced = Environment.GetEnvironmentVariable("PULSEPC_FORCE_MOTION") == "1";
 
-    public static bool On => forced || (systemAllows && windowActive);
+    // Служебный замер нагрузки (PULSEPC_PERF_EXP=nomotion): без анимаций вообще — для сравнения.
+    internal static readonly string PerfExp = Environment.GetEnvironmentVariable("PULSEPC_PERF_EXP") ?? "";
 
-    /// <summary>Вызывается, когда меняется возможность анимировать (активность окна, настройки Windows).</summary>
+    public static bool On => !PerfExp.Contains("nomotion") && (forced || (systemAllows && windowActive));
+
+    /// <summary>Вызывается, когда меняется возможность анимировать (активность окна, настройки Windows, бездействие).</summary>
     public static event Action Changed;
+
+    // ───────── фоновая анимация главного экрана ─────────
+    // Вентиляторы чертежа, сцены стилей, геймпад «Сессий» — то, что движется само, без действий пользователя. Это главный
+    // расход ресурсов программы, поэтому: выключается кнопкой на «Обзоре» (настройка ui.anim) и замирает сама, если минуту
+    // никто не трогает окно (оставили открытым и ушли). Движение мыши над окном — снова оживает. Разовые переходы
+    // (раскрытие детали, появление страницы) от этого не зависят — они идут по On.
+
+    /// <summary>Кнопка «Анимация на главном экране» (по умолчанию включена).</summary>
+    public static bool AmbientEnabled
+    {
+        get => ambientEnabled;
+        set { if (ambientEnabled == value) return; ambientEnabled = value; Changed?.Invoke(); }
+    }
+    private static bool ambientEnabled = true;
+
+    /// <summary>Через сколько секунд без мыши и клавиатуры фоновая анимация замирает.</summary>
+    public const int IdleSeconds = 60;
+    private static long lastInput = Environment.TickCount64;
+    private static bool idle;
+    private static System.Windows.Threading.DispatcherTimer idleTimer;
+
+    /// <summary>Минуту никто не трогал окно (фоновая анимация замерла).</summary>
+    public static bool Idle => idle;
+
+    /// <summary>Можно ли сейчас крутить фоновую анимацию.</summary>
+    public static bool Ambient => On && ambientEnabled && !idle;
+
+    /// <summary>Через сколько секунд без мыши фоновая анимация переходит в спокойный режим (реже кадры).</summary>
+    public const int CalmSeconds = 15;
+    private static bool calm;
+    /// <summary>Частота кадров фоновой анимации: 24, а в спокойном режиме (на окно смотрят, но не трогают) — 12.</summary>
+    public static int AmbientFps => calm ? 12 : 24;
+
+    /// <summary>Плавная смена чисел, сдвиг графиков, пульс логотипа — только пока окном пользуются (не в спокойном режиме).</summary>
+    public static bool Lively => Ambient && !calm;
+
+    private static void Touch()
+    {
+        lastInput = Environment.TickCount64;
+        if (!idle && !calm) return;
+        idle = false; calm = false;
+        Changed?.Invoke();
+    }
 
     private static bool systemHooked;
 
@@ -45,9 +91,29 @@ public static class Motion
             systemHooked = true;
             SystemParameters.StaticPropertyChanged += (_, _) => { Evaluate(); Changed?.Invoke(); };
         }
-        window.Activated += (_, _) => { windowActive = true; Changed?.Invoke(); };
+        window.Activated += (_, _) => { windowActive = true; lastInput = Environment.TickCount64; idle = false; calm = false; Changed?.Invoke(); };
+        window.PreviewMouseMove += (_, _) => Touch();
+        window.PreviewMouseDown += (_, _) => Touch();
+        window.PreviewKeyDown += (_, _) => Touch();
+        window.PreviewMouseWheel += (_, _) => Touch();
+        if (idleTimer == null && !forced)
+        {
+            idleTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(5) };
+            idleTimer.Tick += (_, _) =>
+            {
+                long quiet = Environment.TickCount64 - lastInput;
+                bool nowCalm = quiet >= CalmSeconds * 1000L, nowIdle = quiet >= IdleSeconds * 1000L;
+                if (nowCalm == calm && nowIdle == idle) return;
+                calm = nowCalm; idle = nowIdle;
+                Changed?.Invoke();
+            };
+            idleTimer.Start();
+        }
         window.Deactivated += (_, _) => { windowActive = false; Changed?.Invoke(); };
     }
+
+    /// <summary>Запуск у часов: окно загружается невидимым и активным не становилось — двигать в нём нечего.</summary>
+    public static void StartedHidden() { windowActive = false; Changed?.Invoke(); }
 
     private static void Evaluate()
     {

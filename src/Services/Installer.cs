@@ -909,6 +909,7 @@ $@"<?xml version=""1.0"" encoding=""UTF-16""?>
                     Log.Info($"PulsePC (процесс {p.Id}) не вышел за {GracefulExitMs / 1000} с — завершается принудительно");
                     p.Kill(true);
                     p.WaitForExit(5000);
+                    FanControl.ReleaseHeld();
                 }
             }
             catch { }

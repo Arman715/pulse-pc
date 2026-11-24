@@ -14,7 +14,7 @@ public sealed class VersionLink
     public string Url { get; set; } = "";
 }
 
-/// <summary>Строка таблицы «Новые версии».</summary>
+/// <summary>Карточка версии программы.</summary>
 public sealed class VersionRowView
 {
     public string Title { get; set; } = "";
@@ -29,22 +29,32 @@ public sealed class VersionRowView
     public Brush VerdictInk { get; set; } = Palette.Ink2;
     public List<VersionLink> Links { get; set; } = new();
     public bool HasLinks => Links.Count > 0;
+    /// <summary>Значок карточки (контур 24×24).</summary>
+    public Geometry Icon { get; set; }
+    /// <summary>Чип в углу карточки: «последняя», «новая», «сверьте сами»; пусто — без чипа.</summary>
+    public string ChipText { get; set; } = "";
+    public PkKind ChipKind { get; set; } = PkKind.Neutral;
+
+    public static readonly Geometry PulseIcon = Make("M2,12 H6 L9,5 L14,19 L17,12 H22");
+
+    private static Geometry Make(string d) { var g = Geometry.Parse(d); g.Freeze(); return g; }
 }
 
 /// <summary>
-/// Раздел «Новые версии»: драйвер видеокарты, BIOS и «Пульс ПК» — что установлено, что последнее, что делать.
+/// Раздел «Обновление программы»: что установлено, что последнее, что нового. Драйверы и BIOS — в разделе «Драйверы».
 /// Проверка по сети — в фоне (раз в сутки или кнопкой); открытие раздела ничего не меняет в системе.
 /// Обновление программы — по кнопке: скачать, сверить SHA-256, запустить установщик и выйти.
 /// </summary>
 public partial class VersionsPanel : UserControl, ISystemPanel
 {
     private PanelHost host;
-    private int generation;
     private bool checkingHere, updating, feedLoaded;
 
     public VersionsPanel()
     {
         InitializeComponent();
+        SysLook.FitWidth(this, Root);
+        SizeChanged += (_, _) => Layout();
         // Ключ «Обновить» в словаре — «Refresh» (обновить список); здесь это установка новой версии — «Update».
         BtnUpdate.Content = L.Pick("Обновить", "Update");
         VersionCheck.Changed += () => host?.Ui(() => { if (!checkingHere) Shown(); });
@@ -62,52 +72,58 @@ public partial class VersionsPanel : UserControl, ISystemPanel
     public void Shown()
     {
         if (host == null) return;
-        int gen = ++generation;
-        var hw = host.Hardware();
-        Task.Run(() =>
-        {
-            var gpu = VersionCheck.SafeMainGpu();
-            var bios = Safe(() => VersionCheck.ReadBios(hw)) ?? new BiosInfo();
-            string nvApp = Safe(VersionCheck.NvidiaAppPath);
-            host.Ui(() => { if (gen == generation) Show(gpu, bios, nvApp); });
-        });
+        Show();
         // Раз в сутки — и при открытии раздела, если плановая проверка ещё не успела.
         if (VersionCheck.AutoCheck(host.Settings) && VersionCheck.Due(host.Settings) && !VersionCheck.Checking && !checkingHere) StartCheck();
     }
 
-    private static T Safe<T>(Func<T> read)
+    /// <summary>Широко — обновление рядом с «что нового»; узко — одно под другим.</summary>
+    private void Layout()
     {
-        try { return read(); } catch { return default; }
+        double w = ActualWidth;
+        SysLook.Flow(Rows, 1, 12);
+        SysLook.Flow(UpdateBlock, w >= 820 ? 2 : 1, 12, w >= 820 ? new[] { 1.3, 1.0 } : null);
+    }
+
+    /// <summary>Карточки версий: «установлена → последняя», вывод и ссылки.</summary>
+    private void ShowCards(IEnumerable<VersionRowView> rows)
+    {
+        Rows.Children.Clear();
+        var template = (DataTemplate)FindResource("VersionCard");
+        foreach (var r in rows) Rows.Children.Add(new ContentPresenter { Content = r, ContentTemplate = template });
+        Layout();
+    }
+
+    /// <summary>«проверено сегодня в 12:53» — в пилюле у заголовка и в подписи раздела «Версии».</summary>
+    private void ShowChecked(string text)
+    {
+        CheckedText.Text = text;
+        VersionsHead.Note = text;
+        Pill.Text = text;
+        Pill.Visibility = text == "" ? Visibility.Collapsed : Visibility.Visible;
     }
 
     // ================================================================== показ
 
-    private void Show(GpuDriverInfo gpu, BiosInfo bios, string nvApp)
+    private void Show()
     {
         var s = host.Settings;
-        var driver = VersionCheck.DriverStatusFor(gpu, s);
         var app = VersionCheck.AppStatus(s);
-        Rows.ItemsSource = new[] { DriverRow(gpu, driver, nvApp), BiosRow(bios), AppRow(app) };
+        ShowCards(new[] { AppRow(app) });
 
         bool busy = checkingHere || VersionCheck.Checking;
         var last = VersionCheck.LastChecked(s);
-        CheckedText.Text = busy ? L.T("проверяю…") : last is DateTime t ? L.F("проверено {0}", VersionCheck.When(t)) : L.T("ещё не проверялось");
+        ShowChecked(busy ? L.T("проверяю…") : last is DateTime t ? L.F("проверено {0}", VersionCheck.When(t)) : L.T("ещё не проверялось"));
         BtnCheck.IsEnabled = !busy;
 
-        bool newDriver = driver.Newer, newApp = app.Release != null && app.Diff > 0;
-        bool driverKnown = driver.Checked, appKnown = app.Release != null;
-        bool anyError = driver.Checkable && !driver.Checked && driver.Error != "" || app.Kind is FeedKind.Manifest or FeedKind.GitHub && app.Release == null && app.Error != "";
-        State.Text =
-            newDriver && newApp ? L.T("Вышли новый драйвер видеокарты и новая версия программы")
-            : newDriver ? L.F("Вышел драйвер видеокарты {0}", driver.Latest.Version)
-            : newApp ? L.F("Вышла новая версия «Пульс ПК» — {0}", app.Release.Version)
-            : busy && !driverKnown && !appKnown ? L.T("Проверяю версии…")
-            : driverKnown && appKnown ? L.T("У драйвера видеокарты и программы последние версии")
-            : driverKnown ? L.T("Драйвер видеокарты последней версии")
-            : appKnown ? L.T("Программа последней версии")
-            : anyError ? L.T("Проверить новые версии не удалось")
-            : !driver.Checkable && app.Kind == FeedKind.None ? L.T("Новые версии — на сайтах производителей")
-            : L.T("Новые версии ещё не проверялись");
+        bool newApp = app.Release != null && app.Diff > 0, known = app.Release != null;
+        bool failed = app.Kind is FeedKind.Manifest or FeedKind.GitHub && app.Release == null && app.Error != "";
+        State.Text = newApp ? L.F("Вышла новая версия «Пульс ПК» — {0}", app.Release.Version)
+            : busy && !known ? L.T("Проверяю версию программы…")
+            : known ? L.T("Программа последней версии")
+            : failed ? L.T("Проверить новую версию не удалось")
+            : L.T("Новая версия ещё не проверялась");
+        Pill.Kind = newApp ? PkKind.Accent : failed ? PkKind.Warn : known ? PkKind.Good : PkKind.Neutral;
 
         // Обновление программы
         var auto = VersionCheck.AutoState(host.Admin);
@@ -115,6 +131,8 @@ public partial class VersionsPanel : UserControl, ISystemPanel
         if (newApp)
         {
             UpdateLabel.Source = L.F("ПУЛЬС ПК {0}: ЧТО НОВОГО", app.Release.Version);
+            UpdateHead.Note = Installer.Version + " → " + app.Release.Version;
+            NotesHead.Note = L.F("Пульс ПК {0}", app.Release.Version);
             NotesList.ItemsSource = app.Release.Notes.Count > 0 ? app.Release.Notes : new List<string> { L.T("Описание изменений источник не прислал.") };
             BtnUpdate.IsEnabled = host.Admin && !updating;
             UpdateButtons.Visibility = Portable.Enabled ? Visibility.Collapsed : Visibility.Visible;
@@ -142,95 +160,9 @@ public partial class VersionsPanel : UserControl, ISystemPanel
     /// <summary>Дата цифрами в культуре языка: 17.11.2026 / 11/17/2026.</summary>
     private static string Date(DateTime d) => d.ToString("d", L.Culture);
 
-    private VersionRowView DriverRow(GpuDriverInfo gpu, DriverStatus st, string nvApp)
-    {
-        var row = new VersionRowView { Title = L.T("Драйвер видеокарты") };
-        if (gpu == null)
-        {
-            row.Subtitle = L.T("видеокарта не найдена");
-            row.Verdict = L.T("Windows не сообщила о видеокарте с драйвером производителя. Подробности — в разделе «Драйвер».");
-            return row;
-        }
-        row.Subtitle = gpu.Name;
-        row.Installed = gpu.Version == "" ? "—" : gpu.Version;
-        // Дата в Windows — дата сборки драйвера; NVIDIA публикует его на несколько дней позже.
-        row.InstalledNote = gpu.Date is DateTime built ? L.F("сборка {0}", Date(built)) : "";
-        string page = GpuDriver.DownloadUrl(gpu.Vendor);
-
-        if (!st.Checkable)
-        {
-            row.LatestNote = L.T("на сайте");
-            row.Verdict = (gpu.AgeDays >= 0 ? L.F("Драйверу {0}.", gpu.AgeText) + " " : "")
-                          + (gpu.Vendor == ""
-                              ? L.T("Новые версии программа узнаёт только у NVIDIA, у производителя видеокарты открытого способа для этого нет. Сверьте номер версии на сайте производителя.")
-                              : L.F("Новые версии программа узнаёт только у NVIDIA, у {0} открытого способа для этого нет. Сверьте номер версии на сайте производителя.", gpu.Vendor));
-            if (page != "") row.Links.Add(new VersionLink { Label = L.F("Страница драйверов {0}", gpu.Vendor), Url = page });
-            return row;
-        }
-
-        if (st.Checked)
-        {
-            var l = st.Latest;
-            row.Latest = l.Version;
-            row.LatestNote = (l.Date is DateTime out_ ? L.F("вышел {0}", Date(out_)) : "") + (l.Beta ? L.T(", бета") : "");
-            // Причина сбоя хранится в настройках по-русски (её же проверяет самопроверка) — переводится при показе.
-            string stale = st.Error != "" && st.CheckedAt is DateTime at ? " " + L.F("Последняя проверка {0} не удалась ({1}), здесь — прежний ответ NVIDIA.", VersionCheck.When(at), L.T(st.Error)) : "";
-            if (st.Newer)
-            {
-                row.Level = Severity.Warn;
-                row.LatestInk = Palette.Warn;
-                row.Verdict = L.T("Вышла новая версия. Обновлять не обязательно: стоит, если её требует игра или в ней исправили вашу проблему — это написано в «Что нового». Программа драйвер не скачивает и не ставит.") + stale;
-                if (l.DetailsUrl != "") row.Links.Add(new VersionLink { Label = L.F("Что нового в {0}", l.Version), Url = l.DetailsUrl });
-                if (nvApp != null) row.Links.Add(new VersionLink { Label = L.T("Открыть NVIDIA App"), Url = nvApp });
-                row.Links.Add(new VersionLink { Label = L.T("Скачать на сайте NVIDIA"), Url = l.DownloadUrl != "" ? l.DownloadUrl : page });
-            }
-            else
-            {
-                row.Level = Severity.Ok;
-                row.Verdict = (st.Diff == 0
-                    ? L.T("Установлена последняя версия — обновлять нечего.")
-                    : L.T("Установлена версия новее той, что NVIDIA предлагает для обычной установки (например, бета). Ничего делать не нужно.")) + stale;
-                if (l.DetailsUrl != "") row.Links.Add(new VersionLink { Label = L.F("Что нового в {0}", l.Version), Url = l.DetailsUrl });
-            }
-            return row;
-        }
-
-        if (st.Error != "")
-        {
-            row.Verdict = L.F("Сервис NVIDIA не ответил: {0}. Программа попробует снова через сутки, а можно нажать «Проверить сейчас».", L.T(st.Error));
-        }
-        else row.Verdict = gpu.Version == "" ? L.T("Номер установленной версии Windows не сообщила.") : L.T("Ещё не проверялось: нажмите «Проверить сейчас».");
-        row.Links.Add(new VersionLink { Label = L.T("Страница драйверов NVIDIA"), Url = page });
-        return row;
-    }
-
-    private static VersionRowView BiosRow(BiosInfo b)
-    {
-        string board = b.Laptop && b.SystemModel != "" ? (b.Maker + " " + b.SystemModel).Trim() : (b.Maker + " " + b.Model).Trim();
-        var row = new VersionRowView
-        {
-            Title = "BIOS",
-            Subtitle = board == "" ? L.T("модель платы не определена") : b.Laptop ? L.F("ноутбук {0}", board) : L.F("плата {0}", board),
-            Installed = b.Version == "" ? "—" : b.Version,
-            InstalledNote = Day(b.Date),
-            LatestNote = L.T("на сайте"),
-        };
-        string age = "";
-        if (b.Date is DateTime d)
-        {
-            string date = d.ToString(L.En ? "MMMM d, yyyy" : "d MMMM yyyy", L.Culture);
-            age = (b.AgeDays > 0 ? L.F("Выпущен {0} года, {1} назад.", date, VersionCheck.BiosAge(b)) : L.F("Выпущен {0} года.", date)) + " ";
-        }
-        row.Verdict = age + L.T("Последнюю версию программа не проверяет: сайты производителей плат не отвечают программам.") + " "
-                      + (b.Version != "" ? L.F("Сравните «{0}» с самой новой версией на странице платы.", b.Version) : L.T("Версию BIOS Windows не сообщила."));
-        if (b.PageUrl != "") row.Links.Add(new VersionLink { Label = b.PageTitle, Url = b.PageUrl });
-        if (b.SearchUrl != "") row.Links.Add(new VersionLink { Label = b.PageUrl != "" ? L.T("Найти в интернете") : L.T("Найти страницу платы в интернете"), Url = b.SearchUrl });
-        return row;
-    }
-
     private static VersionRowView AppRow((FeedKind Kind, AppRelease Release, int Diff, string Error, DateTime? CheckedAt) a)
     {
-        var row = new VersionRowView { Title = L.T("Пульс ПК"), Subtitle = Portable.Enabled ? L.T("эта программа, переносная версия") : L.T("эта программа"), Installed = Installer.Version };
+        var row = new VersionRowView { Title = L.T("Пульс ПК"), Subtitle = Portable.Enabled ? L.T("эта программа, переносная версия") : L.T("эта программа"), Installed = Installer.Version, Icon = VersionRowView.PulseIcon };
         switch (a.Kind)
         {
             case FeedKind.None:
@@ -253,7 +185,8 @@ public partial class VersionsPanel : UserControl, ISystemPanel
         if (a.Diff > 0)
         {
             row.Level = Severity.Warn;
-            row.LatestInk = Palette.Warn;
+            row.LatestInk = Palette.Accent;
+            row.ChipText = L.T("новая"); row.ChipKind = PkKind.Accent;
             row.Verdict = Portable.Enabled
                 ? L.T("Вышла новая версия. Переносная версия обновляется вручную: что изменилось и ссылка на страницу выпусков — ниже.")
                 : L.T("Вышла новая версия. Что в ней изменилось и кнопка «Обновить» — ниже.");
@@ -261,6 +194,7 @@ public partial class VersionsPanel : UserControl, ISystemPanel
         else
         {
             row.Level = Severity.Ok;
+            row.ChipText = L.T("последняя"); row.ChipKind = PkKind.Good;
             row.Verdict = L.T("Установлена последняя версия.");
         }
         return row;
@@ -273,12 +207,12 @@ public partial class VersionsPanel : UserControl, ISystemPanel
         if (checkingHere) return;
         checkingHere = true;
         BtnCheck.IsEnabled = false;
-        CheckedText.Text = L.T("проверяю…");
+        ShowChecked(L.T("проверяю…"));
         host.BeginBusy();
         var s = host.Settings;
         Task.Run(() =>
         {
-            try { VersionCheck.Check(s); }
+            try { VersionCheck.Check(s, driver: false); }
             catch { }
             finally
             {

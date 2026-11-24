@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using PulsePC.Services;
 
 namespace PulsePC.Panels;
@@ -8,6 +9,7 @@ namespace PulsePC.Panels;
 /// <summary>
 /// Раздел «Питание»: текущая схема, когда включать максимальную (только в игре / всегда / не менять), список схем на ПК.
 /// Единственное место программы, где меняется схема питания (прежний переключатель «Оптимизации» перенесён сюда).
+/// Вид: вердикт с пилюлей, плитки режимов с графиком «вне игры / в игре», цепочка схем при запуске игры, схемы плитками.
 /// </summary>
 public partial class PowerPanel : UserControl, ISystemPanel
 {
@@ -15,7 +17,25 @@ public partial class PowerPanel : UserControl, ISystemPanel
     private PowerState state;
     private bool switching;
 
-    public PowerPanel() => InitializeComponent();
+    /// <summary>Плитка схемы: название, чем отличается, пометка и «насколько держит частоту» (1–4).</summary>
+    public sealed class SchemeVm
+    {
+        public string DisplayName { get; init; } = "";
+        public string Hint { get; init; } = "";
+        public string Mark { get; init; } = "";
+        public bool Active { get; init; }
+        public int Level { get; init; }
+        public Visibility MarkVisibility => string.IsNullOrEmpty(Mark) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private const string HighPerfGuid = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+    private const string SaverGuid = "a1841308-3541-4fab-bc81-f71556f20b4a";
+
+    public PowerPanel()
+    {
+        InitializeComponent();
+        SizeChanged += (_, _) => Layout();
+    }
 
     public void Attach(PanelHost h)
     {
@@ -43,13 +63,29 @@ public partial class PowerPanel : UserControl, ISystemPanel
         });
     }
 
+    // ------------------------------------------------------------------ раскладка
+
+    /// <summary>Широко — три плитки режимов в ряд, две карточки рядом, четыре схемы в ряд; узко — колонки складываются.</summary>
+    private void Layout()
+    {
+        double w = Root.ActualWidth > 0 ? Root.ActualWidth : ActualWidth;
+        if (w <= 0) return;
+        GV.Cols(ModeGrid, w >= 820 ? 3 : 1, 10);
+        GV.Two(LeadGrid, FlowCard, LastCard, w >= 760, 16);
+        if (GV.Find<UniformGrid>(SchemeList) is { } g) g.Columns = w >= 900 ? 4 : w >= 480 ? 2 : 1;
+    }
+
+    // ------------------------------------------------------------------ показ
+
     private void Show(PowerState st)
     {
         state = st;
         if (st == null || st.Active == null)
         {
             State.Text = L.T("Не удалось прочитать схему питания.");
+            Pill.Visibility = Visibility.Collapsed;
             OnGame.Text = "—";
+            Flow.Visibility = Visibility.Collapsed;
             SchemeList.ItemsSource = null;
             SchemesEmpty.Visibility = Visibility.Visible;
             Offer.Visibility = Visibility.Collapsed;
@@ -65,10 +101,23 @@ public partial class PowerPanel : UserControl, ISystemPanel
             : always && !st.Active.IsMax ? L.F("Сейчас «{0}», хотя выбрана «всегда максимальная».", active)
             : L.F("Сейчас включена схема «{0}».", active);
 
+        // Режим включён, игра не идёт, а стоит быстрая схема: вне игр от неё только нагрев и шум.
+        bool offer = st.Enabled && !st.InGame && st.ActiveIsFast && st.HasBalanced;
+
+        // Пилюля: что сейчас происходит со схемой, одним словом.
+        (Pill.Text, Pill.Kind) = held ? (GameHooks.Game.Length > 0 ? L.F("идёт игра · {0}", GameHooks.Game) : L.T("идёт игра"), PkKind.Accent)
+            : offer ? (L.T("вне игры — полная скорость"), PkKind.Warn)
+            : always && !st.Active.IsMax ? (L.T("схема сброшена"), PkKind.Warn)
+            : always ? (L.T("всегда максимальная"), PkKind.Good)
+            : st.Mode == PowerAuto.ModeGame ? (L.T("только в игре"), PkKind.Good)
+            : (L.T("программа схему не трогает"), PkKind.Neutral);
+        Pill.Visibility = Visibility.Visible;
+
         ModeGame.IsChecked = st.Mode == PowerAuto.ModeGame;
         ModeAlways.IsChecked = always;
         ModeOff.IsChecked = st.Mode == PowerAuto.ModeOff;
         SetModesEnabled(host.Admin && !switching);
+        ModeHead.Note = st.Mode == PowerAuto.ModeGame ? L.T("только в игре") : always ? L.T("всегда") : L.T("не менять");
 
         // Названия схем даёт Windows на своём языке, поэтому в текстах они стоят только в именительном падеже.
         OnGame.Text = always ? (st.Active.IsMax ? L.F("Ничего не изменится: «{0}» включена всегда.", active) : L.F("Схема сменится на «{0}» и останется после игры.", st.MaxName))
@@ -76,29 +125,71 @@ public partial class PowerPanel : UserControl, ISystemPanel
             : held ? L.F("Игра уже идёт. Когда вы её закроете, вернётся схема «{0}».", st.BeforeName)
             : st.Active.IsMax ? L.F("Схема не изменится: «{0}» уже включена. После игры она и останется.", active)
             : L.F("Схема сменится: «{0}» → «{1}». Когда игра закроется, вернётся «{0}».", active, st.MaxName);
+        ShowFlow(st, active, always, held);
 
         if (st.Last == null) { LastText.Text = L.T("Ещё не было."); LastWhen.Text = ""; }
         else { LastText.Text = st.LastText; LastWhen.Text = When(st.Last.Value); }
 
-        // Режим включён, игра не идёт, а стоит быстрая схема: вне игр от неё только нагрев и шум.
-        bool offer = st.Enabled && !st.InGame && st.ActiveIsFast && st.HasBalanced;
         Offer.Visibility = offer ? Visibility.Visible : Visibility.Collapsed;
         if (offer)
         {
-            OfferText.Text = L.F("Сейчас игра не идёт, а включена схема «{0}»: процессор держит полную частоту без нагрузки, поэтому сильнее греется и шумит. Со схемой «{1}» вне игр станет тише и прохладнее, а в игре программа сама включит полную скорость.", active, st.BalancedName);
+            Offer.Text = L.F("Сейчас игра не идёт, а включена схема «{0}»: процессор держит полную частоту без нагрузки, поэтому сильнее греется и шумит. Со схемой «{1}» вне игр станет тише и прохладнее, а в игре программа сама включит полную скорость.", active, st.BalancedName);
             BtnBalanced.Content = L.F("Включить схему «{0}»", st.BalancedName);
         }
         BtnBalanced.IsEnabled = host.Admin;
 
-        SchemeList.ItemsSource = st.Schemes;
+        SchemeList.ItemsSource = st.Schemes.Select(s => new SchemeVm
+        {
+            DisplayName = s.DisplayName, Hint = s.Hint, Mark = s.Mark, Active = s.Active,
+            Level = s.IsMax ? 4 : Same(s.Guid, HighPerfGuid) ? 3 : Same(s.Guid, SaverGuid) ? 1 : 2,
+        }).ToList();
         SchemesEmpty.Visibility = st.Schemes.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SchemesHead.Note = st.Schemes.Count > 0 ? Fmt.Plural(st.Schemes.Count, "схема", "схемы", "схем") : "";
 
         // Ноутбук: от батареи полная скорость быстро сажает заряд.
         var bat = FakeBattery() ?? st.Battery;
         string battery = BatteryInfo.Advice(bat, st.ActiveIsFast || st.Mode != PowerAuto.ModeOff);
         BatteryNote.Visibility = battery == "" ? Visibility.Collapsed : Visibility.Visible;
-        BatteryText.Text = battery;
-        BatteryMarker.Level = bat.OnBattery ? Severity.Warn : Severity.Info;
+        BatteryNote.Text = battery;
+        BatteryNote.Kind = bat.OnBattery ? PkKind.Warn : PkKind.Neutral;
+        Layout();
+    }
+
+    private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Цепочка «сейчас → в игре → после игры»; если схема не меняется — одно звено.</summary>
+    private void ShowFlow(PowerState st, string active, bool always, bool held)
+    {
+        Flow.Visibility = Visibility.Visible;
+        string a, b, c, capA, capB, capC;
+        if (held) { capA = L.T("до игры"); a = st.BeforeName; capB = L.T("сейчас · в игре"); b = active; capC = L.T("после игры"); c = st.BeforeName; }
+        else if (st.Enabled && !st.Active.IsMax && !always) { capA = L.T("сейчас"); a = active; capB = L.T("в игре"); b = st.MaxName; capC = L.T("после игры"); c = active; }
+        else if (always && !st.Active.IsMax) { capA = L.T("сейчас"); a = active; capB = L.T("в игре"); b = st.MaxName; capC = L.T("после игры"); c = st.MaxName; }
+        else
+        {
+            // Схема не меняется: одно звено.
+            FlowCapB.Text = L.T("сейчас и в игре · без изменений");
+            FlowNameB.Text = L.Data(active);
+            Paint(st.Active.IsMax);
+            FlowA.Visibility = FlowC.Visibility = FlowArrow1.Visibility = FlowArrow2.Visibility = Visibility.Collapsed;
+            Grid.SetColumn(FlowB, 0); Grid.SetColumnSpan(FlowB, 5);
+            FlowB.MaxWidth = 340; FlowB.HorizontalAlignment = HorizontalAlignment.Left;
+            return;
+        }
+        FlowA.Visibility = FlowC.Visibility = FlowArrow1.Visibility = FlowArrow2.Visibility = Visibility.Visible;
+        Grid.SetColumn(FlowB, 2); Grid.SetColumnSpan(FlowB, 1);
+        FlowB.MaxWidth = double.PositiveInfinity; FlowB.HorizontalAlignment = HorizontalAlignment.Stretch;
+        FlowCapA.Text = capA; FlowNameA.Text = L.Data(a);
+        FlowCapB.Text = capB; FlowNameB.Text = L.Data(b);
+        FlowCapC.Text = capC; FlowNameC.Text = L.Data(c);
+        Paint(true);
+
+        void Paint(bool accent)
+        {
+            FlowCapB.SetResourceReference(TextBlock.ForegroundProperty, accent ? "Accent" : "Ink3");
+            FlowNameB.SetResourceReference(TextBlock.ForegroundProperty, accent ? "Accent" : "Ink1");
+            FlowNodeB.SetResourceReference(Border.BorderBrushProperty, accent ? "Accent" : "Line");
+        }
     }
 
     /// <summary>Для снимков раздела при проверке на настольном ПК: PULSEPC_FAKE_BATTERY=«1|1|42» (батарея есть|от батареи|заряд).</summary>
@@ -154,7 +245,7 @@ public partial class PowerPanel : UserControl, ISystemPanel
         });
     }
 
-    /// <summary>Итог действия под переключателем; пока сказать нечего, строка места не занимает.</summary>
+    /// <summary>Итог действия под плитками; пока сказать нечего, строка места не занимает.</summary>
     private void Say(string text)
     {
         Result.Text = text;

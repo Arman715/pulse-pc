@@ -40,7 +40,7 @@
   "драйвер устройства": "device driver",
   "модуль программы": "program module",
   "Поставьте другую версию драйвера видеокарты (свежую или, если сбои начались после обновления, прошлую), уберите разгон видеокарты, если он есть.": "Install a different graphics driver version (the latest, or the previous one if the crashes started after an update) and remove any graphics card overclock.",
-  "Версия драйвера и где его скачать — в разделе «Драйвер»": "Driver version and where to download it — in the Driver section",
+  "Вышла ли новая версия драйвера — в разделе «Драйверы»": "Driver version and where to download it — in the Driver failures section",
   "Сама Windows тут обычно ни при чём — чаще виноват драйвер видеокарты: обновите или переустановите его. Ещё помогает очистка кэша шейдеров.": "Windows itself is rarely the cause — usually it's the graphics driver: update or reinstall it. Clearing the shader cache also helps.",
   "Обновите драйвер сетевой карты с сайта производителя платы или карты и выключите энергосбережение сетевой карты.": "Update the network card driver from the motherboard or card maker's website and turn off network card power saving.",
   "Энергосбережение сетевой карты — на вкладке «Оптимизация»": "Network card power saving — on the Tweaks tab",

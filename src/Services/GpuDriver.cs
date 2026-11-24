@@ -221,42 +221,13 @@ public static class GpuDriver
         return sb.ToString();
     }
 
-    public static string DriverAdvice(GpuDriverInfo d)
-    {
-        if (d == null) return L.T("Windows не сообщила ни об одной видеокарте с драйвером.");
-        string site = d.Vendor == "" ? L.T("производителя видеокарты") : d.Vendor;
-        if (d.Basic) return L.F("Драйвер производителя не установлен, поэтому игры работают медленно или не запускаются. Скачайте драйвер с сайта {0} и установите его.", site);
-        if (d.Date == null) return L.T("Дату выпуска драйвера Windows не сообщила, поэтому оценить его возраст нельзя. Сверьте версию с той, что на сайте производителя.");
-        string laptop = d.Integrated ? " " + L.T("Для встроенной графики ноутбука надёжнее брать драйвер с сайта производителя ноутбука.") : "";
-        if (d.Fresh) return L.F("Драйверу {0} — он свежий. Обновлять стоит, только если новую версию требует игра или в ней исправили вашу проблему.", d.AgeText) + laptop;
-        return L.F("Драйверу {0} — стоит обновить: в новых версиях исправляют ошибки и добавляют поддержку свежих игр. Скачайте драйвер с сайта {1} и установите поверх нынешнего.", d.AgeText, site) + laptop;
-    }
-
-    /// <summary>
-    /// Одна фраза о состоянии: возраст драйвера и ошибки. Если известна последняя версия на сайте производителя
-    /// (раздел «Новые версии»): newer — вышла новее установленной, latest — установлена последняя.
-    /// </summary>
-    public static string Verdict(GpuDriverInfo d, DriverEventReport r, string newer = null, bool latest = false)
-    {
-        if (d == null) return L.T("Видеокарта с драйвером не найдена");
-        if (d.Basic) return L.T("Драйвер видеокарты не установлен");
-        bool known = r != null && r.Ok;
-        string errors = !known ? "" : r.Total == 0 ? L.T("сбоев за месяц нет")
-            : r.OnCurrentDriver == 0 ? L.T("на нём сбоев нет")
-            : r.Resets > 0 ? L.F("за месяц он перезапускался {0}", Times(r.Resets))
-            : L.F("в журнале {0} о сбоях за месяц", Fmt.Plural(r.Total, "запись", "записи", "записей"));
-        bool trouble = known && r.Total > 0 && r.OnCurrentDriver != 0;
-        if (!string.IsNullOrEmpty(newer))
-        {
-            // «на нём» здесь читалось бы как о новом драйвере — говорим о нынешнем прямо.
-            string now = known && r.Total > 0 && r.OnCurrentDriver == 0 ? L.T("на нынешнем сбоев нет") : errors;
-            return L.F("Вышел драйвер {0}", newer) + (now == "" ? "" : trouble ? "; " + now : ", " + now);
-        }
-        if (latest) return errors == "" ? L.T("Драйвер последней версии") : trouble ? L.F("Драйвер последней версии, но {0}", errors) : L.F("Драйвер последней версии, {0}", errors);
-        if (d.Date == null) return errors == "" ? L.T("Возраст драйвера определить не удалось") : L.F("Возраст драйвера неизвестен, {0}", errors);
-        if (d.Fresh) return errors == "" ? L.T("Драйвер свежий") : trouble ? L.F("Драйвер свежий, но {0}", errors) : L.F("Драйвер свежий, {0}", errors);
-        return L.F("Драйверу {0} — стоит обновить", d.AgeText) + (errors == "" ? "" : trouble ? "; " + errors : ", " + errors);
-    }
+    /// <summary>Одна фраза о сбоях драйвера за месяц. Сверка версий — в разделе «Драйверы».</summary>
+    public static string FailVerdict(DriverEventReport r) =>
+        r == null || !r.Ok ? L.T("Журнал Windows прочитать не удалось")
+        : r.Total == 0 ? L.T("Сбоев драйвера за месяц нет")
+        : r.OnCurrentDriver == 0 ? L.T("На нынешнем драйвере сбоев нет")
+        : r.Resets > 0 ? L.F("За месяц драйвер перезапускался {0}", Times(r.Resets))
+        : L.F("В журнале {0} о сбоях за месяц", Fmt.Plural(r.Total, "запись", "записи", "записей"));
 
     // ------------------------------------------------------------------ кэш шейдеров
     private static (string Title, string Path)[] CacheRoots()
@@ -335,7 +306,7 @@ public static class GpuDriver
             try
             {
                 if (!SafeFs.IsSafe(root) || !Directory.Exists(root)) continue;
-                if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) continue;     // по ссылкам не ходим
+                if (!SafeFs.NoLinks(root)) continue;     // по ссылкам не ходим
                 foreach (string entry in Directory.GetFileSystemEntries(root)) freed += SafeFs.Delete(entry);
                 left += SafeFs.Size(root).Bytes;
             }
@@ -646,7 +617,6 @@ public static class GpuDriver
             if (main != null)
             {
                 sb.AppendLine("  строка раздела: " + DriverLine(main));
-                sb.AppendLine("  совет: " + DriverAdvice(main));
                 sb.AppendLine("  страница загрузки: " + DownloadUrl(main.Vendor));
             }
             sb.AppendLine("Формат версии: NVIDIA 32.0.15.6636 → " + FriendlyVersion("NVIDIA", "32.0.15.6636") + "; Intel 31.0.101.5186 → " + FriendlyVersion("Intel", "31.0.101.5186")
@@ -666,7 +636,7 @@ public static class GpuDriver
             foreach (var d in r.ByDay) sb.AppendLine($"  день: {d.Title} {d.Hint} — {d.Value}");
             foreach (var f in r.Facts) sb.AppendLine("  факт: " + f);
             sb.AppendLine($"  игровых сессий для сопоставления: {sessions.Count}; на нынешнем драйвере событий: {(r.OnCurrentDriver < 0 ? "неизвестно" : r.OnCurrentDriver.ToString())}; спокойный вывод: {(r.Calm ? "да" : "нет")}");
-            sb.AppendLine("Фраза раздела: " + Verdict(main, r));
+            sb.AppendLine("Фраза раздела: " + FailVerdict(r));
         }
         catch (Exception ex) { fail = ex.GetType().Name + ": " + ex.Message; }
         return (fail == null ? "OK" : "FAIL: " + fail) + "\n" + sb;

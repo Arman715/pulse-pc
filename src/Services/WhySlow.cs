@@ -123,7 +123,7 @@ public static class WhySlow
             if (total > 0) s.Cpu = Math.Clamp(100 * (total - idle) / total, 0, 100);
         }
         var cores1 = ReadCategory("Processor Information");
-        s.MaxCore = MaxOver(cores0, cores1, "% Processor Utility", "_Total");
+        s.MaxCore = MaxOver(cores0, cores1, "% Processor Time", "_Total");
         if (!double.IsNaN(s.MaxCore)) s.MaxCore = Math.Clamp(s.MaxCore, 0, 100);
 
         // Диски: самый занятый физический диск.

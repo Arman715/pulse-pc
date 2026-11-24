@@ -24,6 +24,14 @@ public partial class DisplayPanel : UserControl, ISystemPanel
         // Смена частоты, подтверждение или откат — перечитать экраны.
         DisplayCheck.Changed += () => host?.Ui(() => { if (IsVisible || !IsLoaded) Reload(); });
         IsVisibleChanged += (_, _) => { if (!IsVisible) countdown.Stop(); else ShowPending(); };
+        SizeChanged += (_, _) => Layout();
+    }
+
+    /// <summary>Широко — три карточки переменной частоты в ряд, узко — одна под другой.</summary>
+    private void Layout()
+    {
+        double w = Root.ActualWidth > 0 ? Root.ActualWidth : ActualWidth;
+        if (w > 0) GV.Cols(VrrGrid, w >= 820 ? 3 : 1, 10);
     }
 
     public void Attach(PanelHost h)
@@ -50,7 +58,8 @@ public partial class DisplayPanel : UserControl, ISystemPanel
             try { screens = DisplayCheck.ReadScreens(); } catch { }
             try { vrr = DisplayCheck.ReadVrr(); } catch { }
             try { vendor = GpuVendors.MainVendor ?? ""; } catch { }
-            var backups = screens.ToDictionary(s => s.Key, s => DisplayCheck.HasBackup(s.Key));
+            var backups = new Dictionary<string, bool>();
+            foreach (var s in screens) backups[s.Key] = DisplayCheck.HasBackup(s.Key);
             host.Ui(() => Show(screens, vrr, vendor, backups));
         });
     }
@@ -64,6 +73,10 @@ public partial class DisplayPanel : UserControl, ISystemPanel
         NoScreens.Visibility = screens.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var low = screens.Select(s => (s, j: DisplayCheck.Judge(s.Hz, s.Rates))).Where(x => x.j.Low).ToList();
+        (Pill.Text, Pill.Kind) = DisplayCheck.Pending != null ? (L.T("ждёт подтверждения"), PkKind.Accent)
+            : low.Count > 0 ? (L.T("ниже возможной"), PkKind.Warn)
+            : rows.Any(r => r.Kind == PkKind.Good) ? (L.T("максимум"), PkKind.Good) : ("", PkKind.Neutral);
+        Pill.Visibility = screens.Count > 0 && Pill.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (screens.Count == 0) State.Text = L.T("Экраны не прочитаны");
         else if (low.Count == 1)
             State.Text = many
@@ -82,6 +95,7 @@ public partial class DisplayPanel : UserControl, ISystemPanel
 
         ShowVrr(vrr, vendor);
         ShowPending();
+        Layout();
         var (text, at) = DisplayCheck.LastAction;
         if (text.Length > 0 && (DateTime.Now - at).TotalMinutes < 30)
         {
@@ -132,9 +146,15 @@ public partial class DisplayPanel : UserControl, ISystemPanel
             level = Severity.Ok;
         }
 
+        string aspect = MonitorPic.Aspect(s.Width, s.Height);
+        string native = !s.NativeKnown ? "" : s.AtNative ? L.T("РОДНОЕ") : L.T("НЕ РОДНОЕ");
         return new ScreenRow
         {
             Key = s.Key, Target = target,
+            Kind = level switch { Severity.Ok => PkKind.Good, Severity.Warn => PkKind.Warn, Severity.Bad => PkKind.Bad, _ => PkKind.Neutral },
+            PicCaption = string.Join(" · ", new[] { aspect, native }.Where(x => x.Length > 0)),
+            PicVisible = s.Width > 0 ? Visibility.Visible : Visibility.Collapsed,
+            Rates = s.Rates, Hz = s.Hz, Low = low,
             Label = s.Primary && many ? L.F("ЭКРАН {0} · ОСНОВНОЙ", s.Number) : L.F("ЭКРАН {0}", s.Number),
             Title = s.Title,
             NowText = DisplayCheck.HzText(s.Hz),
@@ -160,25 +180,25 @@ public partial class DisplayPanel : UserControl, ISystemPanel
     // ================================================================== переменная частота
     private void ShowVrr(VrrInfo v, string vendor)
     {
-        static (Severity, string) Flag(bool? on, string yes, string no) =>
-            on switch { true => (Severity.Ok, yes), false => (Severity.Info, no), _ => (Severity.Info, L.T("не задано")) };
+        static (PkKind, string) Flag(bool? on, string yes, string no) =>
+            on switch { true => (PkKind.Good, yes), false => (PkKind.Neutral, no), _ => (PkKind.Neutral, L.T("не задано")) };
 
-        (VrrMark.Level, VrrWord.Text) = v == null ? (Severity.Info, "—") : Flag(v.WindowsVrr, L.T("включена"), L.T("выключена"));
-        (WinOptMark.Level, WinOptWord.Text) = v == null ? (Severity.Info, "—") : Flag(v.WindowedOptimizations, L.T("включены"), L.T("выключены"));
+        (VrrWord.Kind, VrrWord.Text) = v == null ? (PkKind.Neutral, "—") : Flag(v.WindowsVrr, L.T("включена"), L.T("выключена"));
+        (WinOptWord.Kind, WinOptWord.Text) = v == null ? (PkKind.Neutral, "—") : Flag(v.WindowedOptimizations, L.T("включены"), L.T("выключены"));
 
         string windows = L.T("Переключатели Windows — в «Параметрах» → «Система» → «Дисплей» → «Графика», в параметрах графики по умолчанию.");
         if (v != null && v.Nvidia)
         {
-            SyncTitle.Text = L.T("G-SYNC в драйвере NVIDIA");
-            (SyncMark.Level, SyncWord.Text) = v.GsyncMode switch
+            SyncCard.Title = L.T("G-SYNC в драйвере NVIDIA");
+            (SyncWord.Kind, SyncWord.Text) = v.GsyncMode switch
             {
-                2 => (Severity.Ok, L.T("окно и полный экран")),
-                1 => (Severity.Ok, L.T("только полный экран")),
-                0 => (Severity.Info, L.T("выключен")),
-                -1 => (Severity.Info, L.T("не задан")),
-                _ => (Severity.Info, L.T("не прочитан")),
+                2 => (PkKind.Good, L.T("окно и полный экран")),
+                1 => (PkKind.Good, L.T("только полный экран")),
+                0 => (PkKind.Neutral, L.T("выключен")),
+                -1 => (PkKind.Neutral, L.T("не задан")),
+                _ => (PkKind.Neutral, L.T("не прочитан")),
             };
-            SyncText.Text = v.GsyncMode switch
+            SyncCard.Text = v.GsyncMode switch
             {
                 2 => L.T("Общая настройка драйвера: G-SYNC работает и в полноэкранных играх, и в оконных."),
                 1 => L.T("Общая настройка драйвера: G-SYNC работает только в полноэкранных играх. Для игр в окне без рамки выберите «полноэкранный и оконный режим»."),
@@ -190,10 +210,10 @@ public partial class DisplayPanel : UserControl, ISystemPanel
         }
         else
         {
-            SyncTitle.Text = vendor switch { "AMD" => L.T("FreeSync в драйвере AMD"), "Intel" => L.T("Adaptive Sync в драйвере Intel"), _ => L.T("Переменная частота в драйвере видеокарты") };
-            SyncMark.Level = Severity.Info;
+            SyncCard.Title = vendor switch { "AMD" => L.T("FreeSync в драйвере AMD"), "Intel" => L.T("Adaptive Sync в драйвере Intel"), _ => L.T("Переменная частота в драйвере видеокарты") };
+            SyncWord.Kind = PkKind.Neutral;
             SyncWord.Text = L.T("не читается");
-            SyncText.Text = vendor switch
+            SyncCard.Text = vendor switch
             {
                 "AMD" => L.T("Программа не может прочитать эту настройку. Проверьте в AMD Software: Adrenalin Edition → «Игры» → «Дисплей» → «AMD FreeSync»."),
                 "Intel" => L.T("Программа не может прочитать эту настройку. Проверьте в Intel Graphics Software → «Дисплей» → «Adaptive Sync»."),
@@ -244,9 +264,12 @@ public partial class DisplayPanel : UserControl, ISystemPanel
         var p = DisplayCheck.Pending;
         PendingBox.Visibility = p == null ? Visibility.Collapsed : Visibility.Visible;
         if (p == null) { countdown.Stop(); return; }
+        Pill.Text = L.F("ждёт подтверждения · {0} с", Math.Max(0, (int)Math.Ceiling((p.Deadline - DateTime.Now).TotalSeconds)));
+        Pill.Kind = PkKind.Accent;
+        Pill.Visibility = Visibility.Visible;
         int left = Math.Max(0, (int)Math.Ceiling((p.Deadline - DateTime.Now).TotalSeconds));
-        PendingTitle.Text = L.F("«{0}» переключён на {1}\u00A0Гц", p.Title, p.ToHz);
-        PendingText.Text = L.F("Если картинка в порядке, нажмите «Оставить». Без ответа через {0}\u00A0с вернётся {1}\u00A0Гц.", left, p.FromHz);
+        PendingBox.Title = L.F("«{0}» переключён на {1}\u00A0Гц", p.Title, p.ToHz);
+        PendingBox.Text = L.F("Если картинка в порядке, нажмите «Оставить». Без ответа через {0}\u00A0с вернётся {1}\u00A0Гц.", left, p.FromHz);
         BtnKeep.IsEnabled = BtnReject.IsEnabled = host?.Admin == true;
         if (IsVisible && !countdown.IsEnabled) countdown.Start();
     }
@@ -288,6 +311,12 @@ public partial class DisplayPanel : UserControl, ISystemPanel
     {
         public string Key { get; init; }
         public int Target { get; init; }
+        public PkKind Kind { get; init; }
+        public string PicCaption { get; init; }
+        public Visibility PicVisible { get; init; }
+        public int[] Rates { get; init; }
+        public double Hz { get; init; }
+        public bool Low { get; init; }
         public string Label { get; init; }
         public string Title { get; init; }
         public string NowText { get; init; }

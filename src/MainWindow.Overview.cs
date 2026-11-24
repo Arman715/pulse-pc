@@ -65,7 +65,7 @@ public partial class MainWindow
 
     private static Scene SceneOf(Comp c) => c switch
     {
-        Comp.Cpu => Scene.Cpu, Comp.Gpu => Scene.Gpu, Comp.Ram => Scene.Ram, Comp.Storage => Scene.Storage, _ => GeneralScene,
+        Comp.Cpu => Scene.Cpu, Comp.Gpu => Scene.Gpu, Comp.Ram => Scene.Ram, Comp.Storage => Scene.Storage, Comp.Board => Scene.Board, _ => GeneralScene,
     };
 
     /// <summary>
@@ -83,14 +83,10 @@ public partial class MainWindow
         CompRows.ItemsSource = readings;
 
         // Наведение связывает деталь на рисунке, её выноску и ячейку нижней полосы.
-        Drawing.PartHovered += part =>
-        {
-            if (detail) return;
-            hoverComp = CompOf(part);
-            Drawing.Highlight = hoverComp != null ? part : Part.None;
-            MarkStrip(hoverComp);
-        };
+        Drawing.PartHovered += OnPartHovered;
         Drawing.PartClicked += part => { if (!detail && CompOf(part) is Comp c) OpenComp(c); };
+        StyledScene.PartHovered += OnPartHovered;
+        StyledScene.PartClicked += part => { if (!detail && CompOf(part) is Comp c) OpenComp(c); };
 
         // Паспорт железа читается один раз в фоне.
         Task.Run(() => { var info = HardwareInfo.Query(); OnUi(() => { hw = info; metrics.FallbackGpuName = info.MainGpu?.Name ?? ""; metrics.FallbackGpuDriver = info.MainGpu?.Driver ?? ""; metrics.FallbackVramGb = info.MainGpu?.VramGb ?? 0; ApplyBlueprintLabels(); UpdateFooter(); if (!Hidden) UpdatePanelValues(); }); });
@@ -112,6 +108,74 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(new Action(() => Find(pages[index])?.Play()), System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
+    private void OnPartHovered(Part part)
+    {
+        if (detail) return;
+        hoverComp = CompOf(part);
+        Drawing.Highlight = hoverComp != null ? part : Part.None;
+        StyledScene.Highlight = hoverComp != null ? part : Part.None;
+        MarkStrip(hoverComp);
+    }
+
+    /// <summary>Выбран стиль оформления (не «Чертёж»): общий вид и детали — сцены стиля (чего у стиля нет — чертёж в его цветах).</summary>
+    private static bool Styled => Theme.Style != null;
+
+    /// <summary>Что сейчас на поле: сцена стиля (общий вид в стиле) или чертёж.</summary>
+    private FrameworkElement Stage => Styled && StyledScene.Visibility == Visibility.Visible ? StyledScene : Drawing;
+
+    /// <summary>Показать на общем виде сцену стиля или чертёж.</summary>
+    private void ShowStage(bool general)
+    {
+        bool styled = Styled && general;
+        if (styled) StyledScene.Show(Theme.Style, Theme.Dark, IsLaptopPc);
+        StyledScene.Visibility = styled ? Visibility.Visible : Visibility.Collapsed;
+        Drawing.Visibility = styled ? Visibility.Hidden : Visibility.Visible;
+        if (Styled) OvPlus.Visibility = Visibility.Collapsed;     // «плюсы» — украшение чертёжного листа
+    }
+
+    /// <summary>
+    /// Подробный вид в стиле: своя сцена детали. Память — сцена на столько планок, сколько стоит (1–4); дисков несколько —
+    /// стопка из модулей стиля по их типам; плата — своя сцена (если у стиля её нет — общий вид с подсвеченной платой).
+    /// </summary>
+    private void ShowDetailStage(Comp c)
+    {
+        bool styled = false;
+        if (Styled)
+        {
+            StyledScene.Highlight = Part.None;
+            if (c == Comp.Ram && hw.Ram.Count > 0 && StyledScene.ShowDetail(Theme.Style, Theme.Dark, "ram", "ram-" + Math.Clamp(hw.Ram.Count, 1, 4)))
+                styled = true;
+            else if (c == Comp.Storage && DriveStackShown && StyledScene.ShowDrives(Theme.Style, Theme.Dark,
+                         drawnDisks.Take(5).Select(d => d.Kind switch { DriveKind.Nvme => "nvme", DriveKind.Sata25 => "ssd", _ => "hdd" }).ToList(),
+                         drawnDisks.Take(5).Select(d => Engraving(d.Name)).ToList()))
+                styled = true;
+            else if (StyleComp(c) is string id && StyledScene.ShowDetail(Theme.Style, Theme.Dark, id))
+                styled = true;
+            else if (c == Comp.Board)
+            {
+                StyledScene.Show(Theme.Style, Theme.Dark, IsLaptopPc);
+                StyledScene.Highlight = Part.Motherboard;
+                styled = true;
+            }
+        }
+        StyledScene.Visibility = styled ? Visibility.Visible : Visibility.Collapsed;
+        Drawing.Visibility = styled ? Visibility.Hidden : Visibility.Visible;
+        if (Styled) OvPlus.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Сцена стопки дисков в стиле показана (иначе — системный накопитель или чертёж).</summary>
+    private bool StyledDriveStack => Styled && StyledScene.Visibility == Visibility.Visible && detail && comp == Comp.Storage && DriveStackShown
+                                     && StyledScene.ShowsDrives;
+
+    private static string StyleComp(Comp c) => c switch { Comp.Cpu => "cpu", Comp.Gpu => "gpu", Comp.Ram => "ram", Comp.Storage => "ssd", Comp.Board => "mb", _ => null };
+
+    /// <summary>Текущий рисунок «собирается» (чертёж) или гаснет (сцена стиля), затем then.</summary>
+    private void CollapseStage(Action then)
+    {
+        if (Stage == StyledScene) StyledScene.Collapse(then);
+        else Drawing.Collapse(then);
+    }
+
     // ------------------------------------------------------------------ переходы
     /// <summary>Общий вид системного блока.</summary>
     private void ShowGeneral(bool animate)
@@ -123,9 +187,11 @@ public partial class MainWindow
         Drawing.Interactive = true;
         Drawing.GhostOthers = false;
         Drawing.Highlight = Part.None;
+        StyledScene.Highlight = Part.None;
+        ShowStage(general: true);
         Crumbs(null);
-        if (IsLaptopPc) OvHeader.Play(L.T("ЧЕРТЁЖ"), L.T("НОУТБУК"), L.T("ОБЩИЙ ВИД, ПАНЕЛЬ С КЛАВИАТУРОЙ СНЯТА"));
-        else OvHeader.Play(L.T("ЧЕРТЁЖ"), L.T("СИСТЕМНЫЙ БЛОК"), L.T("ОБЩИЙ ВИД, БОКОВАЯ КРЫШКА СНЯТА"));
+        if (IsLaptopPc) OvHeader.Play(Theme.StyleTitle, L.T("НОУТБУК"), L.T("ОБЩИЙ ВИД, ПАНЕЛЬ С КЛАВИАТУРОЙ СНЯТА"));
+        else OvHeader.Play(Theme.StyleTitle, L.T("СИСТЕМНЫЙ БЛОК"), L.T("ОБЩИЙ ВИД, БОКОВАЯ КРЫШКА СНЯТА"));
         AngleMarkEl.Visibility = Visibility.Collapsed;
         RulerEl.Visibility = Visibility.Collapsed;
         ShowStrip(true, animate);
@@ -134,7 +200,7 @@ public partial class MainWindow
         SelectCompInList(null);
         MarkStrip(null);
         UpdateSheetNo();
-        Drawing.Play();
+        if (Styled) StyledScene.Play(); else Drawing.Play();
     }
 
     /// <summary>Подробный вид детали: разнесённый чертёж и показания.</summary>
@@ -153,20 +219,22 @@ public partial class MainWindow
             Drawing.ClearCallouts();
             Drawing.Interactive = false;
             Drawing.Scene = SceneOf(c);
-            Drawing.GhostOthers = c == Comp.Board;
-            Drawing.Highlight = c == Comp.Board ? Part.Motherboard : Part.None;
+            Drawing.GhostOthers = false;
+            Drawing.Highlight = Part.None;
+            ShowDetailStage(c);
             // Значок угла проекции (35°/45°) пользователю ничего не говорит — не показываем.
-            RulerEl.Visibility = Visibility.Visible;
-            Motion.Reveal(RulerEl, 180, 0, 300, 300);
+            // Линейка — принадлежность чертёжного листа; у сцены стиля её нет.
+            RulerEl.Visibility = Stage == StyledScene ? Visibility.Collapsed : Visibility.Visible;
+            if (RulerEl.Visibility == Visibility.Visible) Motion.Reveal(RulerEl, 180, 0, 300, 300);
             SetCallouts();
-            CameraIn(fromGeneral && c != Comp.Board ? 0.82 : 0.94, fromGeneral ? 560 : 420);
-            Drawing.Play();
+            CameraIn(fromGeneral ? 0.82 : 0.94, fromGeneral ? 560 : 420);
+            if (Stage == StyledScene) StyledScene.PlayExplode(); else Drawing.Play();
         }
 
         detail = true;
         Crumbs(c);
-        OvHeader.Play(L.T("ЧЕРТЁЖ"), L.F("ВИД {0} · {1}", ViewLetter(c), CompTitle(c).ToUpperInvariant()),
-            c == Comp.Board ? L.T("РАСПОЛОЖЕНИЕ НА ОБЩЕМ ВИДЕ") : c == Comp.Storage ? StorageSubtitle() : L.T("КОНСТРУКТИВНАЯ СХЕМА, РАЗНЕСЁННЫЙ ВИД"));
+        OvHeader.Play(Theme.StyleTitle, L.F("ВИД {0} · {1}", ViewLetter(c), CompTitle(c).ToUpperInvariant()),
+            c == Comp.Storage ? StorageSubtitle() : L.T("КОНСТРУКТИВНАЯ СХЕМА, РАЗНЕСЁННЫЙ ВИД"));
         ShowStrip(false, true);
         ShowPanel(c, animate: true);
         SelectCompInList(c);
@@ -175,8 +243,8 @@ public partial class MainWindow
 
         // С общего вида — камера «влетает» в деталь, и из глубины проявляется её разнесённый вид;
         // с другой детали — текущая собирается, отъезжает и сменяется новой.
-        if (fromGeneral) CameraOut(PartCenter(PartOf(c)), c == Comp.Board ? 1.22 : 2.1, c == Comp.Board ? 340 : 440, Swap);
-        else Drawing.Collapse(() => { if (my == navGen) CameraOut(ViewCenter, 0.9, 220, Swap); });
+        if (fromGeneral) CameraOut(PartCenter(PartOf(c)), 2.1, 440, Swap);
+        else CollapseStage(() => { if (my == navGen) CameraOut(ViewCenter, 0.9, 220, Swap); });
     }
 
     private void BtnBack_Click(object sender, RoutedEventArgs e) => GoBack();
@@ -186,14 +254,14 @@ public partial class MainWindow
     /// к ней — тогда сетка прячется, чтобы не ложиться на подписи (ей нужно примерно треть высоты поля под выносками).
     /// </summary>
     private void OvField_SizeChanged(object sender, SizeChangedEventArgs e) =>
-        OvPlus.Visibility = e.NewSize.Height >= 3 * (OvPlus.DesiredSize.Height > 0 ? OvPlus.DesiredSize.Height + 34 : 196) ? Visibility.Visible : Visibility.Collapsed;
+        OvPlus.Visibility = Visibility.Collapsed;          // «плюсы» убраны: украшение, которое ничего не значит (проверка unslop)
 
     /// <summary>Назад к общему виду: деталь собирается и отдаляется, системный блок наплывает навстречу.</summary>
     private void GoBack()
     {
         if (!detail) return;
         int my = ++navGen;
-        Drawing.Collapse(() =>
+        CollapseStage(() =>
         {
             if (my != navGen) return;
             CameraOut(ViewCenter, 0.78, 260, () => { ShowGeneral(animate: true); CameraIn(1.3, 600); });
@@ -233,10 +301,10 @@ public partial class MainWindow
     // ------------------------------------------------------------------ «камера» чертежа
     private int navGen;   // номер перехода: шаги устаревшей анимации отбрасываются
 
-    private Point ViewCenter => new(Drawing.ActualWidth / 2, Drawing.ActualHeight / 2);
+    private Point ViewCenter => new(Stage.ActualWidth / 2, Stage.ActualHeight / 2);
 
     private Point PartCenter(Part part) =>
-        Drawing.PartBounds(part) is Rect b && !b.IsEmpty ? new Point(b.X + b.Width / 2, b.Y + b.Height / 2) : ViewCenter;
+        (Stage == StyledScene ? StyledScene.PartBounds(part) : Drawing.PartBounds(part)) is Rect b && !b.IsEmpty ? new Point(b.X + b.Width / 2, b.Y + b.Height / 2) : ViewCenter;
 
     private static DoubleAnimation Tween(double from, double to, int ms, IEasingFunction ease, int delay = 0)
     {
@@ -248,9 +316,12 @@ public partial class MainWindow
     /// <summary>Рисунок без масштаба и полностью виден.</summary>
     private void ResetCamera()
     {
-        Drawing.BeginAnimation(OpacityProperty, null);
-        Drawing.Opacity = 1;
-        Drawing.RenderTransform = Transform.Identity;
+        foreach (var s in new FrameworkElement[] { Drawing, StyledScene })
+        {
+            s.BeginAnimation(OpacityProperty, null);
+            s.Opacity = 1;
+            s.RenderTransform = Transform.Identity;
+        }
     }
 
     /// <summary>
@@ -260,10 +331,11 @@ public partial class MainWindow
     private void CameraOut(Point center, double zoom, int ms, Action then)
     {
         int my = navGen;
-        if (!Motion.On || Drawing.ActualWidth < 4) { ResetCamera(); then(); return; }
+        var stage = Stage;
+        if (!Motion.On || stage.ActualWidth < 4) { ResetCamera(); then(); return; }
         var scale = new ScaleTransform(1, 1, center.X, center.Y);
         var move = new TranslateTransform();
-        Drawing.RenderTransform = new TransformGroup { Children = { scale, move } };
+        stage.RenderTransform = new TransformGroup { Children = { scale, move } };
         var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
         var z = Tween(1, zoom, ms, ease);
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, z);
@@ -272,21 +344,22 @@ public partial class MainWindow
         move.BeginAnimation(TranslateTransform.YProperty, Tween(0, (ViewCenter.Y - center.Y) * 0.5, ms, ease));
         var fade = Tween(1, 0, ms / 2, new QuadraticEase { EasingMode = EasingMode.EaseIn }, ms / 2);
         fade.Completed += (_, _) => { if (my != navGen) return; ResetCamera(); then(); };
-        Drawing.BeginAnimation(OpacityProperty, fade);
+        stage.BeginAnimation(OpacityProperty, fade);
     }
 
     /// <summary>Приход кадра: новый рисунок проявляется, масштаб fromScale → 1 с замедлением к концу.</summary>
     private void CameraIn(double fromScale, int ms)
     {
-        if (!Motion.On || Drawing.ActualWidth < 4) { ResetCamera(); return; }
+        var stage = Stage;
+        if (!Motion.On || stage.ActualWidth < 4) { ResetCamera(); return; }
         int my = navGen;
         var scale = new ScaleTransform(fromScale, fromScale, ViewCenter.X, ViewCenter.Y);
-        Drawing.RenderTransform = scale;
+        stage.RenderTransform = scale;
         var z = Tween(fromScale, 1, ms, new QuinticEase { EasingMode = EasingMode.EaseOut });
         z.Completed += (_, _) => { if (my == navGen) ResetCamera(); };
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, z);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, z);
-        Drawing.BeginAnimation(OpacityProperty, Tween(0, 1, ms * 6 / 10, Motion.Out));
+        stage.BeginAnimation(OpacityProperty, Tween(0, 1, ms * 6 / 10, Motion.Out));
     }
 
     private void Strip_Click(object sender, RoutedEventArgs e)
@@ -383,7 +456,7 @@ public partial class MainWindow
                     Row("IcoCores", L.T("Загрузка")); Row("IcoBolt", L.T("Потребление")); Row("IcoWave", L.T("Частота")); Row("IcoFan", L.T("Вентилятор")); Row("IcoRam", L.T("Видеопамять")); Row("IcoInfo", L.T("Драйвер"));
                     break;
                 case Comp.Cpu:
-                    Row("IcoWave", L.T("Частота сейчас")); Row("IcoCores", L.T("Ядра / потоки")); Row("IcoClock", L.T("Базовая частота")); Row("IcoCpu", L.T("Сокет"));
+                    Row("IcoWave", L.T("Частота сейчас")); Row("IcoCores", L.T("Ядра / потоки")); Row("IcoClock", L.T("Базовая частота")); Row("IcoCpu", L.T("Сокет")); Row("IcoTemp", L.T("Температура"));
                     break;
                 case Comp.Ram:
                     Row("IcoRam", L.T("Доступно программам")); Row("IcoCores", L.T("Планки")); Row("IcoWave", L.T("Частота"));
@@ -452,7 +525,20 @@ public partial class MainWindow
                 SetRow(1, hw.Cores > 0 ? $"{hw.Cores} / {hw.Threads}" : "—");
                 SetRow(2, hw.MaxMhz > 0 ? $"{hw.MaxMhz / 1000.0:0.0} {L.Pick("ГГц", "GHz")}" : "—");
                 SetRow(3, CpuSocket());
-                CompNote.Text = L.T("Температуру этого процессора Windows не сообщает без стороннего драйвера, поэтому её здесь нет.");
+                // Температура — из MSI Afterburner, если он запущен (своего драйвера у программы нет).
+                double cpuTemp = Afterburner.CpuTempC();
+                if (!double.IsNaN(cpuTemp))
+                {
+                    SetRow(4, $"{cpuTemp:0} °C", cpuTemp >= 85 ? Palette.Warn : null);
+                    CompNote.Text = L.T("Температуру процессора передаёт MSI Afterburner.");
+                }
+                else
+                {
+                    SetRow(4, Afterburner.Lost ? L.T("Afterburner закрыт") : "—", Afterburner.Lost ? Palette.Warn : null);
+                    CompNote.Text = Afterburner.Lost
+                        ? L.T("Температура пропала: MSI Afterburner закрыт. Запустите его снова — и она вернётся здесь и в оверлее.")
+                        : L.T("Температуру процессора Windows не сообщает без стороннего драйвера. Запустите бесплатный MSI Afterburner (работает на любых ПК, не только MSI) — и она появится здесь, в оверлее и в отчёте об игре.");
+                }
                 break;
             case Comp.Ram:
                 CompModel.Text = hw.Ram.Count > 0 ? $"{hw.Ram.Count} × {hw.Ram[0].SizeGb:0} {Fmt.GbUnit}  ·  {hw.Ram[0].Maker} {hw.RamType}".TrimEnd() : $"{Math.Round(total):0} {Fmt.GbUnit}";
@@ -614,7 +700,7 @@ public partial class MainWindow
         drawnDisks = list.Select(x => x with { Letters = letters[x].ToArray() }).ToList();
 
         // На корпусе — модель без производителя: «990 PRO», «S270», «WD20EZBX».
-        static string Engraving(string name) { var parts = name.Split(' ', 2); return parts.Length == 2 && parts[1].Length >= 3 ? parts[1] : name; }
+
         BlueprintLabels.Drives = drawnDisks.Select(x => new DriveSpec(x.Kind, Engraving(x.Name))).ToArray();
         if (!apply) return;
         BlueprintLabels.Apply();
@@ -622,19 +708,26 @@ public partial class MainWindow
         if (detail && comp == Comp.Storage)
         {
             Drawing.ClearCallouts();
-            OvHeader.Play(L.T("ЧЕРТЁЖ"), L.F("ВИД {0} · {1}", ViewLetter(Comp.Storage), CompTitle(Comp.Storage).ToUpperInvariant()), StorageSubtitle());
+            StyledScene.ClearCallouts();
+            ShowDetailStage(Comp.Storage);     // один NVMe — сцена стиля, стопка дисков — чертёж
+            OvHeader.Play(Theme.StyleTitle, L.F("ВИД {0} · {1}", ViewLetter(Comp.Storage), CompTitle(Comp.Storage).ToUpperInvariant()), StorageSubtitle());
         }
     }
 
-    private string StorageSubtitle() => DriveStackShown ? L.T("ВСЕ ДИСКИ, РАЗНЕСЁННЫЙ ВИД") : L.T("СИСТЕМНЫЙ ДИСК C:, РАЗНЕСЁННЫЙ ВИД");
+    /// <summary>Модель без производителя — как на корпусе: «990 PRO», «S270», «WD20EZBX».</summary>
+    private static string Engraving(string name) { var parts = (name ?? "").Split(' ', 2); return parts.Length == 2 && parts[1].Length >= 3 ? parts[1] : name ?? ""; }
+
+    private string StorageSubtitle() => DriveStackShown && (!Styled || Styles.StyleCatalog.HasDetail(Theme.Style.Id, "drive-hdd")) ? L.T("ВСЕ ДИСКИ, РАЗНЕСЁННЫЙ ВИД") : L.T("СИСТЕМНЫЙ ДИСК C:, РАЗНЕСЁННЫЙ ВИД");
 
     /// <summary>Выноски стопки накопителей: имя, объём и буквы; число — свободно, иначе температура или состояние.</summary>
-    private void SetDiskCallouts()
+    private void SetDiskCallouts(bool styledOnly = false, bool styledToo = false)
     {
+        var systemDisk = styledOnly ? SystemPhysDisk() : null;     // системный уже подписан на самой сцене
         for (int i = 0; i < drawnDisks.Count; i++)
         {
             var x = drawnDisks[i];
             var pd = x.Disk;
+            if (systemDisk != null && ReferenceEquals(pd, systemDisk)) continue;
             string label = $"{x.Name} · {DiskSize(pd.SizeGb)}" + (x.Letters.Length > 0 ? " · " + string.Join(" ", x.Letters) : "");
             double free = double.NaN;
             foreach (var l in x.Letters)
@@ -656,7 +749,12 @@ public partial class MainWindow
             }
             else if (pd.Temp is double t2) value = $"{t2:0} °C";
             else value = pd.Health == "Healthy" ? L.T("исправен") : "—";
-            Drawing.SetCallout($"disk.{i}", label, value, warn);
+            if (styledOnly) StyledScene.SetCallout($"disk.{i}", label, value, warn);
+            else
+            {
+                Drawing.SetCallout($"disk.{i}", label, value, warn);
+                if (styledToo) StyledScene.SetCallout($"disk.{i}", label, value, warn);
+            }
         }
     }
 
@@ -665,11 +763,14 @@ public partial class MainWindow
     private void SetCallouts()
     {
         Drawing.ClearCallouts();
+        StyledScene.ClearCallouts();
         UpdateCalloutValues();
     }
 
     private void UpdateCalloutValues()
     {
+        // Вентиляторы видеокарты на рисунке крутятся по её датчику (0 % — стоят).
+        Drawing.SetFanLevel(gpuOk ? gpu.Fan : double.NaN);
         double used = total - avail;
         var sys = SystemDrive();
         string free = sys == null ? "—" : $"{sys.AvailableFreeSpace / Fmt.Gib:0} {Fmt.GbUnit}";
@@ -679,26 +780,37 @@ public partial class MainWindow
             string gpuModel = GpuShortName();
             int disks = metrics.Disks.Count > 0 ? metrics.Disks.Count : drives.Count;
             bool diskTrouble = metrics.Disks.Any(d => d.Health != "Healthy" || d.ReadErrors > 0);
-            Drawing.SetCallout("pc.cpu", L.T("А  Процессор"), cpuModel, compact: true);
-            Drawing.SetCallout("pc.gpu", L.T("Б  Видеокарта"), gpuModel, gpuOk && gpu.Temp >= 83, compact: true);
-            Drawing.SetCallout("pc.ram", L.T("В  Память"), $"{Math.Round(total):0} {Fmt.GbUnit}", compact: true);
-            Drawing.SetCallout("pc.storage", L.T("Г  Диски"), disks > 0 ? Fmt.Plural(disks, "диск", "диска", "дисков") : "", diskTrouble, compact: true);
-            Drawing.SetCallout("pc.board", L.T("Д  Материнская плата"), hw.Loaded ? hw.Board.Split('(')[0].Trim() : "", compact: true);
+            void Pc(string anchor, string label, string value, bool warn = false)
+            {
+                Drawing.SetCallout(anchor, label, value, warn, compact: true);
+                StyledScene.SetCallout(anchor, label, value, warn);
+            }
+            Pc("pc.cpu", L.T("А  Процессор"), cpuModel);
+            Pc("pc.gpu", L.T("Б  Видеокарта"), gpuModel, gpuOk && gpu.Temp >= 83);
+            Pc("pc.ram", L.T("В  Память"), $"{Math.Round(total):0} {Fmt.GbUnit}");
+            Pc("pc.storage", L.T("Г  Диски"), disks > 0 ? Fmt.Plural(disks, "диск", "диска", "дисков") : "", diskTrouble);
+            Pc("pc.board", L.T("Д  Материнская плата"), hw.Loaded ? hw.Board.Split('(')[0].Trim() : "");
             return;
+        }
+        // В подробном виде выноски идут и на чертёж, и на сцену стиля (видна одна из них).
+        void D(string anchor, string label, string value, bool warn = false, bool compact = false)
+        {
+            Drawing.SetCallout(anchor, label, value, warn, compact: compact);
+            if (Styled) StyledScene.SetCallout(anchor, label, value, warn);
         }
         switch (comp)
         {
             case Comp.Gpu:
-                Drawing.SetCallout("gpu.fan", L.T("Вентилятор"), gpuOk ? gpu.FanText : "—");
-                Drawing.SetCallout("gpu.power", L.T("Потребление"), gpuOk ? gpu.PowerText : "—");
-                Drawing.SetCallout("gpu.die", L.T("Частота"), Num(gpuOk ? gpu.Clock : double.NaN, "0", L.Pick("МГц", "MHz")));
+                D("gpu.fan", L.T("Вентилятор"), gpuOk ? gpu.FanText : "—");
+                D("gpu.power", L.T("Потребление"), gpuOk ? gpu.PowerText : "—");
+                D("gpu.die", L.T("Частота"), Num(gpuOk ? gpu.Clock : double.NaN, "0", L.Pick("МГц", "MHz")));
                 break;
             case Comp.Cpu:
                 // Обе выноски с числами — на корпус процессора; кулер и сокет только подписаны.
-                Drawing.SetCallout("cpu.ihs", L.T("Загрузка"), Num(load, "0", "%"));
-                Drawing.SetCallout("cpu.package", L.T("Частота"), Num(ghz, "0.00", L.Pick("ГГц", "GHz")));
-                Drawing.SetCallout("cpu.cooler", L.T("Кулер"), "");
-                Drawing.SetCallout("cpu.socket", L.F("Сокет {0}", CpuSocket()), "");
+                D("cpu.ihs", L.T("Загрузка"), Num(load, "0", "%"));
+                D("cpu.package", L.T("Частота"), Num(ghz, "0.00", L.Pick("ГГц", "GHz")));
+                D("cpu.cooler", L.T("Кулер"), "");
+                D("cpu.socket", L.F("Сокет {0}", CpuSocket()), "");
                 break;
             case Comp.Ram:
             {
@@ -709,29 +821,47 @@ public partial class MainWindow
                     var r = hw.Ram[i];
                     string slot = SlotName(r.Slot);
                     string who = r.Maker != "" && slot != "" ? r.Maker + " · " + slot : r.Maker != "" ? r.Maker : slot != "" ? L.F("Слот {0}", slot) : L.F("Планка {0}", i + 1);
-                    Drawing.SetCallout($"ram.stick{i + 1}", who, $"{r.SizeGb:0} {Fmt.GbUnit}", compact: sticks > 4);
+                    D($"ram.stick{i + 1}", who, $"{r.SizeGb:0} {Fmt.GbUnit}", compact: sticks > 4);
                 }
-                Drawing.SetCallout("ram.chips", L.T("Занято"), $"{used:0.0} {Fmt.GbUnit}", avail < 2);
+                D("ram.chips", L.T("Занято"), $"{used:0.0} {Fmt.GbUnit}", avail < 2);
                 Drawing.SetDimension($"{total:0.0} {Fmt.GbUnit}");
                 break;
             }
-            case Comp.Storage when DriveStackShown:
-                SetDiskCallouts();
+            case Comp.Storage when DriveStackShown && (!(Styled && StyledScene.Visibility == Visibility.Visible) || StyledDriveStack):
+                SetDiskCallouts(styledToo: StyledDriveStack);
                 break;
             case Comp.Storage:
             {
                 var nvme = SystemPhysDisk();
-                Drawing.SetCallout("ssd.nand", L.T("Свободно на C:"), free);
-                if (nvme?.Temp is double t) Drawing.SetCallout("ssd.controller", L.T("Температура"), $"{t:0} °C", t >= 70);
-                else Drawing.SetCallout("ssd.controller", L.T("Контроллер"), "");
-                Drawing.SetCallout("ssd.heatsink", L.T("Состояние"), nvme == null ? L.T("нужны права") : nvme.Health == "Healthy" ? L.T("исправен") : nvme.Health, nvme != null && nvme.Health != "Healthy");
+                D("ssd.nand", L.T("Свободно на C:"), free);
+                if (nvme?.Temp is double t) D("ssd.controller", L.T("Температура"), $"{t:0} °C", t >= 70);
+                else D("ssd.controller", L.T("Контроллер"), "");
+                D("ssd.heatsink", L.T("Состояние"), nvme == null ? L.T("нужны права") : nvme.Health == "Healthy" ? L.T("исправен") : nvme.Health, nvme != null && nvme.Health != "Healthy");
+                // В стиле на сцене один накопитель (системный); остальные диски — списком справа, как выноски чертежа.
+                if (DriveStackShown) SetDiskCallouts(styledOnly: true);
+                break;
+            }
+            case Comp.Board when BoardScene:
+            {
+                // Подробный вид платы: что где стоит на ней.
+                int nvmes = drawnDisks.Count(d => d.Kind == DriveKind.Nvme);
+                D("board.socket", L.F("Сокет {0}", CpuSocket()), HardwareInfo.ShortCpu(metrics.CpuName));
+                D("board.chipset", L.T("Чипсет"), hw.Chipset != "" ? hw.Chipset : "—");
+                D("board.ram", L.T("Память"), hw.Ram.Count > 0 ? Fmt.Plural(hw.Ram.Count, "планка", "планки", "планок") + $" · {Math.Round(total):0} {Fmt.GbUnit}" : "—");
+                D("board.pcie", L.T("Видеокарта"), GpuShortName());
+                D("board.m2", "M.2", nvmes > 0 ? Fmt.Plural(nvmes, "накопитель", "накопителя", "накопителей") : L.T("свободны"));
+                D("board.bios", "BIOS", hw.Loaded ? hw.Bios : "—");
+                Drawing.SetDimension("ATX · 305 × 244 мм");
                 break;
             }
             case Comp.Board:
-                Drawing.SetCallout("pc.board", L.T("Материнская плата"), hw.Loaded ? hw.Board.Split('(')[0].Trim() : "—");
+                D("pc.board", L.T("Материнская плата"), hw.Loaded ? hw.Board.Split('(')[0].Trim() : "—");
                 break;
         }
     }
+
+    /// <summary>Плата открыта своей сценой (стиль с mb или чертёж платы), а не общим видом с подсветкой.</summary>
+    private bool BoardScene => Stage == StyledScene ? StyledScene.ShowsDetail : SceneOf(Comp.Board) != GeneralScene;
 
     private static string SlotName(string slot) => slot.Contains('-') ? slot[(slot.LastIndexOf('-') + 1)..] : slot;
 
@@ -739,6 +869,10 @@ public partial class MainWindow
     private void UpdateStrip()
     {
         StripCpuVal.Value = load;
+        // Температура процессора — из MSI Afterburner, если он запущен.
+        double cpuT = Afterburner.CpuTempC();
+        StripCpuVal.Unit = !double.IsNaN(cpuT) ? $"% · {cpuT:0} °C"
+            : Afterburner.Lost ? "% · " + L.T("Afterburner закрыт — температуры нет") : "%";
         StripGpuVal.Value = gpuOk ? gpu.Temp : double.NaN;     // у видеокарт без датчика в Windows — прочерк
         StripGpuVal.Foreground = gpuOk && gpu.Temp >= 83 ? Palette.Warn : Palette.Ink1;
         StripRamVal.Unit = $"/ {total:0.0} {Fmt.GbUnit}";

@@ -20,6 +20,17 @@ public partial class SoundPanel : UserControl, ISystemPanel
         public string Caption { get; init; } = "";
         public string Mark { get; init; } = "";
         public Brush MarkBrush { get; init; } = Palette.Ink3;
+        public PkKind MarkKind { get; init; }
+        public Visibility MarkVisibility => string.IsNullOrEmpty(Mark) ? Visibility.Collapsed : Visibility.Visible;
+        /// <summary>Значок по имени устройства: наушники, монитор, цифровой выход, колонки.</summary>
+        public string Icon { get; init; } = "speaker";
+        public bool IsDefault { get; init; }
+        public PkKind IconTone => IsDefault ? PkKind.Accent : PkKind.Neutral;
+        /// <summary>Строка круга переключения для этого устройства (флажок «в круг клавиши» на карточке).</summary>
+        public CycleRow Cycle { get; init; }
+        public PkKind FxKind { get; init; }
+        public bool FxOn { get; init; }
+        public string FxToggleName => L.T("Отключить улучшения") + ": " + Name;
         public Visibility ButtonVisibility { get; init; }
         public string ButtonText { get; init; } = L.T("Сделать основным");
         public bool CanChange { get; init; }
@@ -51,8 +62,29 @@ public partial class SoundPanel : UserControl, ISystemPanel
     public SoundPanel()
     {
         InitializeComponent();
+        SizeChanged += (_, _) => Layout();
         KeyBox.ItemsSource = SoundHotkey.Keys.Select(k => k.Title).ToList();
         SelectKey("F10");
+    }
+
+    /// <summary>Широко — устройства и улучшения по три в ряд, узко — одной колонкой.</summary>
+    private void Layout()
+    {
+        double w = Root.ActualWidth > 0 ? Root.ActualWidth : ActualWidth;
+        if (w <= 0) return;
+        int n = w >= 900 ? 3 : w >= 600 ? 2 : 1;
+        if (GV.Find<System.Windows.Controls.Primitives.UniformGrid>(OutputList) is { } a) a.Columns = n;
+        if (GV.Find<System.Windows.Controls.Primitives.UniformGrid>(FxList) is { } b) b.Columns = n;
+    }
+
+    /// <summary>Значок устройства по его имени (Windows не сообщает тип устройства прямо).</summary>
+    private static string IconOf(string name)
+    {
+        string n = name.ToLowerInvariant();
+        if (n.Contains("наушник") || n.Contains("гарнитур") || n.Contains("headphone") || n.Contains("headset") || n.Contains("earphone")) return "head";
+        if (n.Contains("digital output") || n.Contains("s/pdif") || n.Contains("spdif") || n.Contains("optical") || n.Contains("цифров")) return "optical";
+        if (n.Contains("nvidia high definition") || n.Contains("hdmi") || n.Contains("displayport") || n.Contains("amd high definition") || n.Contains("intel(r) display")) return "monitor";
+        return "speaker";
     }
 
     /// <summary>Выбранная в списке клавиша в виде для настроек («F10», «Num7»).</summary>
@@ -117,6 +149,7 @@ public partial class SoundPanel : UserControl, ISystemPanel
             Intro.Visibility = Visibility.Collapsed;
             NoAdmin.Visibility = Visibility.Collapsed;
             Sections.Visibility = Visibility.Collapsed;
+            Pill.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -132,6 +165,15 @@ public partial class SoundPanel : UserControl, ISystemPanel
             ? cycle.Where(c => c.InCycle).Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase)
             : saved.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
+        cycle = devices.Select(d => new CycleRow { Id = d.Id, Name = d.Name, InCycle = marked.Contains(d.Id), CanChange = admin })
+            .Concat(away.Select(a => new CycleRow
+            {
+                Id = a.Id,
+                Name = a.Name ?? L.T("Устройство, которого Windows больше не видит"),
+                Note = L.T(" — сейчас не подключено"),
+                InCycle = marked.Contains(a.Id),
+                CanChange = admin,
+            })).ToList();
         outputs = devices.Select(d =>
         {
             bool known = d.Enhancements != SysFxState.Unknown;
@@ -143,6 +185,12 @@ public partial class SoundPanel : UserControl, ISystemPanel
                 Caption = d.Format.Length > 0 ? d.Format : L.T("Формат прочитать не удалось"),
                 Mark = d.IsDefault ? L.T("ОСНОВНОЕ") : d.IsDefaultComm ? L.T("ДЛЯ СВЯЗИ") : "",
                 MarkBrush = d.IsDefault ? Palette.Accent : Palette.Ink3,
+                MarkKind = d.IsDefault ? PkKind.Accent : PkKind.Neutral,
+                Icon = IconOf(d.Name),
+                IsDefault = d.IsDefault,
+                Cycle = cycle.FirstOrDefault(c => c.Id == d.Id),
+                FxKind = d.Enhancements switch { SysFxState.On => PkKind.Warn, SysFxState.Off => PkKind.Good, _ => PkKind.Neutral },
+                FxOn = d.Enhancements == SysFxState.On,
                 ButtonVisibility = d.IsDefault && (d.IsDefaultComm || !devices.Any(x => x.IsDefaultComm)) ? Visibility.Collapsed : Visibility.Visible,
                 // Основное для программ, но звонки идут на другое устройство: кнопка переводит сюда и связь.
                 ButtonText = d.IsDefault ? L.T("Сделать и для связи") : L.T("Сделать основным"),
@@ -163,16 +211,12 @@ public partial class SoundPanel : UserControl, ISystemPanel
         OutputList.ItemsSource = outputs;
         FxList.ItemsSource = outputs;
 
-        cycle = devices.Select(d => new CycleRow { Id = d.Id, Name = d.Name, InCycle = marked.Contains(d.Id), CanChange = admin })
-            .Concat(away.Select(a => new CycleRow
-            {
-                Id = a.Id,
-                Name = a.Name ?? L.T("Устройство, которого Windows больше не видит"),
-                Note = L.T(" — сейчас не подключено"),
-                InCycle = marked.Contains(a.Id),
-                CanChange = admin,
-            })).ToList();
-        CycleList.ItemsSource = cycle;
+        CycleList.ItemsSource = cycle.Where(c => !devices.Any(d => d.Id == c.Id)).ToList();
+        UpdateRing();
+        (Pill.Text, Pill.Kind) = !AudioDevices.ActiveHotkey.IsEmpty ? (L.F("клавиша {0}", AudioDevices.ActiveHotkey.Text), PkKind.Good)
+            : (Fmt.Plural(devices.Count, "устройство вывода", "устройства вывода", "устройств вывода"), PkKind.Neutral);
+        Pill.Visibility = Visibility.Visible;
+        Layout();
 
         bool anyToggle = outputs.Any(o => o.FxToggleVisibility == Visibility.Visible);
         bool anyWritable = outputs.Any(o => o.FxCanToggle);
@@ -186,13 +230,17 @@ public partial class SoundPanel : UserControl, ISystemPanel
 
         if (mic == null)
         {
-            MicName.Text = L.T("Микрофон не найден");
-            MicNote.Text = L.T("Основного устройства записи в Windows сейчас нет.");
+            MicCard.Title = L.T("Микрофон не найден");
+            MicCard.Text = L.T("Основного устройства записи в Windows сейчас нет.");
+            MicWord.Text = ""; MicWord.Visibility = Visibility.Collapsed;
         }
         else
         {
-            MicName.Text = mic.Name;
-            MicNote.Text = (mic.Format.Length > 0 ? L.F("Основное устройство записи, {0}.", mic.Format) : L.T("Основное устройство записи.")) + " "
+            MicCard.Title = mic.Name;
+            MicWord.Visibility = Visibility.Visible;
+            MicWord.Text = mic.Listening ? L.T("прослушивание включено") : L.T("без прослушивания");
+            MicWord.Kind = mic.Listening ? PkKind.Warn : PkKind.Good;
+            MicCard.Text = (mic.Format.Length > 0 ? L.F("Основное устройство записи, {0}.", mic.Format) : L.T("Основное устройство записи.")) + " "
                 + (mic.Listening
                     ? L.T("Включено прослушивание: звук микрофона идёт в ваши наушники или колонки с задержкой. Выключается в свойствах микрофона, вкладка «Прослушать».")
                     : L.T("Прослушивание выключено: вы не слышите сами себя."));
@@ -212,7 +260,8 @@ public partial class SoundPanel : UserControl, ISystemPanel
         }
         hotkeyShown = true;
 
-        HotkeyNow.Text = !active.IsEmpty ? L.F("Сейчас работает: {0}.", active.Text)
+        HotkeyHead.Note = !active.IsEmpty ? L.T("работает") : "";
+        HotkeyCard.Text = !active.IsEmpty ? L.F("Сейчас работает: {0}.", active.Text)
             : AudioDevices.HotkeyProblem ?? L.T("Клавиша не включена.");
         BtnHotkeyOn.Content = active.IsEmpty ? L.T("Включить клавишу") : L.T("Сохранить");
         BtnHotkeyOff.IsEnabled = host.Admin && !active.IsEmpty;
@@ -251,13 +300,37 @@ public partial class SoundPanel : UserControl, ISystemPanel
 
     // ───────────────────────── горячая клавиша ─────────────────────────
 
-    private void CycleName_Click(object sender, MouseButtonEventArgs e) => Flip(sender);
-    private void ModName_Click(object sender, MouseButtonEventArgs e) => Flip(sender);
+    private void Cycle_Click(object sender, RoutedEventArgs e) => UpdateRing();
 
-    /// <summary>Нажатие на подпись ставит и снимает флажок рядом с ней.</summary>
-    private static void Flip(object label)
+    /// <summary>Круг переключения: отмеченные устройства в том порядке, в каком их будет перебирать клавиша.</summary>
+    private void UpdateRing()
     {
-        if ((label as FrameworkElement)?.Tag is CheckBox box && box.IsEnabled) box.IsChecked = box.IsChecked != true;
+        Ring.Children.Clear();
+        var order = host != null ? AudioDevices.SavedCycle(host.Settings) : new List<string>();
+        int Place(string id) { int i = order.FindIndex(o => AudioDevices.SameId(o, id)); return i < 0 ? int.MaxValue : i; }
+        var chosen = cycle.Where(c => c.InCycle).OrderBy(c => Place(c.Id)).ThenBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        RingBack.Visibility = chosen.Count >= 2 ? Visibility.Visible : Visibility.Collapsed;
+        if (chosen.Count < 2)
+        {
+            var hint = new TextBlock { Text = L.T("Отметьте два устройства или больше — здесь появится круг переключения."), TextWrapping = TextWrapping.Wrap };
+            hint.SetResourceReference(StyleProperty, "Caption");
+            hint.FontSize = 12.5;
+            Ring.Children.Add(hint);
+            return;
+        }
+        for (int i = 0; i < chosen.Count; i++)
+        {
+            var name = new TextBlock { Text = chosen[i].Name, FontSize = 12.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 260, ToolTip = chosen[i].Name };
+            name.SetResourceReference(TextBlock.ForegroundProperty, i == 0 ? "Accent" : "Ink1");
+            var node = new Border { Child = name, Padding = new Thickness(12, 6, 12, 7), BorderThickness = new Thickness(1), Margin = new Thickness(0, 3, 0, 3) };
+            node.SetResourceReference(Border.BorderBrushProperty, i == 0 ? "Accent" : "Line");
+            node.SetResourceReference(Border.BackgroundProperty, "Raised");
+            node.SetResourceReference(Border.CornerRadiusProperty, "CardCorner");
+            Ring.Children.Add(node);
+            var arrow = new TextBlock { Text = "→", Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            arrow.SetResourceReference(TextBlock.ForegroundProperty, "Ink3");
+            Ring.Children.Add(arrow);
+        }
     }
 
     private void HotkeyOn_Click(object sender, RoutedEventArgs e)

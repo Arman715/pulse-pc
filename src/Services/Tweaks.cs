@@ -521,13 +521,15 @@ public static class GameApps
     private static List<Process> Find(string[] names)
     {
         var result = new List<Process>();
-        int self = Environment.ProcessId;
+        int self = Environment.ProcessId, session = Process.GetCurrentProcess().SessionId;
         foreach (var name in names)
         {
             if (Protected.Contains(name)) continue;
             foreach (var p in Process.GetProcessesByName(name))
             {
                 if (p.Id == self) continue;
+                // Только этот сеанс: программы другого пользователя, вошедшего в Windows, не закрываются.
+                try { if (p.SessionId != session) continue; } catch { continue; }
                 if (name == "browser")
                 {
                     // "browser" - слишком общее имя: берём только Яндекс Браузер.
@@ -590,8 +592,12 @@ public static class GameApps
     public static string RestoreTarget(GameAppItem item)
     {
         var found = Find(item.ProcessName.Split('|'));
+        // Открывается снова только то, что было открыто окном. Браузеры часто живут в фоне без окна (ускорение запуска Edge,
+        // фоновый режим Яндекс Браузера и Chrome): после игры их нельзя запускать с окном — человек их не открывал
+        // (жалоба 23.11.2026: «после игры открываются сразу три браузера»).
+        if (!found.Any(HasWindow)) return null;
         // Главный процесс программы - тот, у которого есть окно; у вспомогательных его нет.
-        foreach (var p in found.OrderByDescending(p => { try { return p.MainWindowHandle != IntPtr.Zero; } catch { return false; } }))
+        foreach (var p in found.OrderByDescending(HasWindow))
         {
             IntPtr h = OpenProcess(0x1000, false, p.Id);
             if (h == IntPtr.Zero) continue;
@@ -612,6 +618,9 @@ public static class GameApps
         return null;
     }
 
+    private static bool HasWindow(Process p) { try { return p.MainWindowHandle != IntPtr.Zero && IsWindowVisible(p.MainWindowHandle); } catch { return false; } }
+
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern int GetApplicationUserModelId(IntPtr h, ref uint length, StringBuilder id);
@@ -631,6 +640,9 @@ public static class GameApps
         }
         // Что осталось в фоне (трей, фоновый режим) - завершить.
         Thread.Sleep(600);
-        foreach (var p in Find(names)) { try { p.Kill(); } catch { } }
+        var rest = Find(names);
+        // Окно всё ещё на экране — программа, скорее всего, спрашивает «сохранить изменения?»: такую не завершаем, иначе работа пропала бы.
+        if (rest.Any(HasWindow)) { Log.Info($"«{item.Title}» не закрылась сама (возможно, спрашивает о сохранении) — не завершаю"); return; }
+        foreach (var p in rest) { try { p.Kill(); } catch { } }
     }
 }

@@ -1,0 +1,5 @@
+{
+  "Эта модель сообщает не процент, а напряжение батареи — программа пересчитывает его в проценты, поэтому они примерные. Под громким звуком напряжение ненадолго проседает, поэтому резкие скачки вниз программа сглаживает.": "This model reports battery voltage, not a percentage — the app converts it to percent, so the value is approximate. Loud sound briefly lowers the voltage, so the app smooths out sudden drops.",
+  "гарнитуры, которые сообщают только напряжение батареи (Logitech G435, HyperX Cloud Flight и Cloud Stinger Core Wireless) — проценты пересчитаны из напряжения, поэтому примерные, со знаком ≈": "headsets that report only battery voltage (Logitech G435, HyperX Cloud Flight and Cloud Stinger Core Wireless) — percent is converted from voltage, so it's approximate and marked with ≈",
+  "По напряжению": "By voltage"
+}

@@ -1,6 +1,7 @@
 ﻿using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using PulsePC.Services;
 
 namespace PulsePC.Panels;
@@ -20,6 +21,7 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
     private List<StoreApp> store = new();
     private List<GameEntry> games = new();
     private bool loading, loaded;
+    private volatile bool usageFromPrefetch;
     private readonly HashSet<string> pending = new(StringComparer.OrdinalIgnoreCase);    // удаляются сейчас (ключ записи)
     private FrameworkElement confirm;                                                     // открытое подтверждение под строкой
 
@@ -55,6 +57,14 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
         {
             List<InstalledProgram> p = null; List<StoreApp> s = null; List<GameEntry> g = null;
             try { p = ProgramsList.Load(); } catch (Exception ex) { Log.Error("список программ", ex); }
+            // Когда запускали (1.6): Prefetch и UserAssist — только чтение; без сведений остаётся «нет данных».
+            try
+            {
+                var runs = ProgramUsage.Collect();
+                usageFromPrefetch = runs.PrefetchRead;
+                foreach (var prog in p ?? new()) prog.LastUsed = ProgramUsage.LastUsed(prog, runs);
+            }
+            catch (Exception ex) { Log.Error("последние запуски программ", ex); }
             try { s = ProgramsList.LoadStore(); } catch (Exception ex) { Log.Error("приложения Store", ex); }
             try { g = GameLibrary.Load(); } catch (Exception ex) { Log.Error("список игр", ex); }
             host.Ui(() =>
@@ -194,12 +204,16 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
         ViewStore.Content = L.F("Microsoft Store · {0}", store.Count);
         ViewGames.Content = L.F("Игры · {0}", games.Count);
         SortBar.Visibility = view == View.Games ? Visibility.Collapsed : Visibility.Visible;
-        SortSize.Visibility = view == View.Programs ? Visibility.Visible : Visibility.Collapsed;
-        if (view == View.Store && SortSize.IsChecked == true) SortName.IsChecked = true;
+        SortSize.Visibility = SortUnused.Visibility = SortSizeSep.Visibility = SortUnusedSep.Visibility = view == View.Programs ? Visibility.Visible : Visibility.Collapsed;
+        if (view == View.Store && (SortSize.IsChecked == true || SortUnused.IsChecked == true)) SortName.IsChecked = true;
+        UsageNote.Visibility = view == View.Programs ? Visibility.Visible : Visibility.Collapsed;
         AdminNote.Visibility = view == View.Programs && !host.Admin && programs.Any(p => p.Machine) ? Visibility.Visible : Visibility.Collapsed;
         StoreNote.Visibility = view == View.Store ? Visibility.Visible : Visibility.Collapsed;
         GamesBlock.Visibility = view == View.Games ? Visibility.Visible : Visibility.Collapsed;
         Intro.Visibility = view == View.Programs ? Visibility.Visible : Visibility.Collapsed;
+        StoreSub.Visibility = view == View.Store ? Visibility.Visible : Visibility.Collapsed;
+        SpaceRow.Visibility = Visibility.Collapsed;
+        TotalPill.Visibility = Visibility.Collapsed;
         BtnSettings.Visibility = view == View.Games ? Visibility.Collapsed : Visibility.Visible;
         SearchBox.Tag = view == View.Games ? L.T("Найти игру") : L.T("Найти по названию или издателю");
         int shown = view switch { View.Store => RenderStore(), View.Games => RenderGames(), _ => RenderPrograms() };
@@ -218,14 +232,32 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
     private int RenderPrograms()
     {
         long total = programs.Sum(p => p.SizeBytes);
+        // Давно не запускали (1.6): то, что можно удалить, — с кнопкой «Удалить» и без драйверов, защиты и библиотек.
+        var stale = programs.Where(p => p.Kind == ProgramKind.Normal && p.LastUsed is DateTime u && (DateTime.Now - u).TotalDays >= ProgramUsage.StaleDays).ToList();
+        // Вердикт — сколько программ; пилюля — сколько места вместе; совет про давно не запускавшиеся — отдельной карточкой.
         State.Text = programs.Count == 0 ? L.T("Список программ пуст или не читается.")
-            : L.F("Установлено {0}; вместе — около {1} (размер указан не у всех).", Fmt.Plural(programs.Count, "программа", "программы", "программ"), Fmt.Size(total));
+            : L.F("Установлено {0}", Fmt.Plural(programs.Count, "программа", "программы", "программ"));
+        TotalPill.Text = L.F("вместе — около {0} · размер указан не у всех", Fmt.Size(total));
+        TotalPill.Visibility = programs.Count > 0 && total > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AdviceText.Text = stale.Count > 0 ? L.F("Больше трёх месяцев не запускались {0} — их можно удалить: сортировка «давно не запускались».", Fmt.Plural(stale.Count, "программа", "программы", "программ")) : "";
+        AdviceCard.Visibility = stale.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RenderSpace(total);
+        UsageNote.Text = usageFromPrefetch
+            ? L.T("Когда запускали — по сведениям самой Windows (Prefetch и меню «Пуск»). «нет данных» значит, что Windows об этом не помнит, а не что программой не пользовались.")
+            : L.T("Когда запускали — по сведениям меню «Пуск» и Проводника. С правами администратора программа видит и остальные запуски (Prefetch). «нет данных» значит, что Windows об этом не помнит.");
+        UsageNote.Visibility = view == View.Programs ? Visibility.Visible : Visibility.Collapsed;
         IEnumerable<InstalledProgram> list = programs.Where(p => Matches(p.Name, p.Publisher));
         list = SortSize.IsChecked == true ? list.OrderByDescending(p => p.SizeBytes).ThenBy(p => p.Name, NameOrder)
              : SortDate.IsChecked == true ? list.OrderByDescending(p => p.Installed ?? DateTime.MinValue).ThenBy(p => p.Name, NameOrder)
+             // Давно не запускали: сначала самые старые запуски, затем «нет данных»; драйверы, защита и библиотеки — в конце.
+             : SortUnused.IsChecked == true ? list.OrderBy(p => p.Kind == ProgramKind.Normal ? 0 : 1).ThenBy(p => p.LastUsed == null ? 1 : 0)
+                                                    .ThenBy(p => p.LastUsed ?? DateTime.MaxValue).ThenBy(p => p.Name, NameOrder)
              : list.OrderBy(p => p.Name, NameOrder);
         int n = 0;
-        foreach (var p in list) { Rows.Children.Add(ProgramRow(p)); n++; }
+        var shownList = list.ToList();
+        maxSize = Math.Max(1, shownList.Count == 0 ? 1 : shownList.Max(p => p.SizeBytes));
+        if (shownList.Count > 0) Rows.Children.Add(Header(L.T("ПРОГРАММА"), L.T("РАЗМЕР"), L.T("УСТАНОВЛЕНА")));
+        foreach (var p in shownList) { Rows.Children.Add(ProgramRow(p)); n++; }
         return n;
     }
 
@@ -235,6 +267,7 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
         IEnumerable<StoreApp> list = store.Where(a => Matches(a.Name, a.Publisher));
         list = SortDate.IsChecked == true ? list.OrderByDescending(a => a.Installed ?? DateTime.MinValue) : list.OrderBy(a => a.Name, NameOrder);
         int n = 0;
+        if (list.Any()) Rows.Children.Add(Header(L.T("ПРИЛОЖЕНИЕ"), null, L.T("УСТАНОВЛЕНО")));
         foreach (var a in list)
         {
             Rows.Children.Add(Row(a.Name, a.Version, null, Date(a.Installed), null, a.FullName));
@@ -246,9 +279,11 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
     private int RenderGames()
     {
         int found = games.Count(g => g.Source is "disk" or "store" or "behavior");
+        // Вердикт — сколько игр видит программа; пилюля — сколько из них найдено поиском и по поведению.
         State.Text = games.Count == 0 ? L.T("Программа пока не видит ни одной игры.")
-            : L.Pick(string.Format(L.Culture, "Программа видит {0}; из них найдено поиском и по поведению — {1}.", Fmt.Plural(games.Count, "игру", "игры", "игр"), found),
-                     string.Format(L.Culture, "The app sees {0}; found by search or by behavior: {1}.", Fmt.Plural(games.Count, "игру", "игры", "игр"), found));
+            : L.F("Программа видит {0}", Fmt.Plural(games.Count, "игру", "игры", "игр"));
+        TotalPill.Text = L.F("найдено поиском и по поведению — {0}", found);
+        TotalPill.Visibility = games.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         int n = 0;
         foreach (var g in games.Where(x => Matches(x.Title, x.Caption)).OrderBy(x => x.Title, NameOrder))
         {
@@ -298,7 +333,15 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
         }
         string caption = string.Join(" · ", new[] { p.Publisher, p.Version }.Where(x => !string.IsNullOrWhiteSpace(x)));
         if (!p.Machine) caption = caption.Length > 0 ? caption + " · " + L.T("только для вас") : L.T("только для вас");
-        return Row(p.Name, caption, p.SizeBytes > 0 ? Fmt.Size(p.SizeBytes) : "—", Date(p.Installed), action, p.UninstallString);
+        // Когда запускали (1.6). Драйверы и библиотеки сами по себе не «запускаются» — у них не пишем.
+        if (p.Kind is ProgramKind.Normal or ProgramKind.Self)
+        {
+            string used = p.LastUsed is DateTime u ? L.F("запускалась {0}", ProgramUsage.Ago(u, DateTime.Now)) : L.T("запуск: нет данных");
+            caption = caption.Length > 0 ? used + " · " + caption : used;
+        }
+        bool stale = p.Kind == ProgramKind.Normal && p.LastUsed is DateTime lu && (DateTime.Now - lu).TotalDays >= ProgramUsage.StaleDays;
+        return Row(p.Name, caption, p.SizeBytes > 0 ? Fmt.Size(p.SizeBytes) : "—", Date(p.Installed), action, p.UninstallString,
+                   stale: stale, sizeShare: p.SizeBytes > 0 ? (double)p.SizeBytes / maxSize : -1);
     }
 
     // Общий ключ «Удалить» переводится как «Delete» (сессии, файлы); программу же — «Uninstall».
@@ -306,19 +349,60 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
 
     private static string Key(InstalledProgram p) => p.Hive + "|" + p.KeyName;
 
-    /// <summary>Строка таблицы: название и подпись слева, размер и дата моноширинным справа, действие в конце.</summary>
-    private Border Row(string title, string caption, string size, string date, FrameworkElement action, string tip, FrameworkElement extra = null)
+    private long maxSize = 1;
+
+    // Колонки таблицы (макет: программа · размер с мини-шкалой · дата установки · действие).
+    private const double SizeCol = 120, DateCol = 116, ActCol = 132;
+
+    /// <summary>Строка заголовков таблицы: мелкие заглавные, линия снизу.</summary>
+    private Border Header(string name, string size, string date)
     {
-        var border = new Border { BorderThickness = new Thickness(0, 0, 0, 1) };
+        var border = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(4, 4, 4, 8) };
         border.SetResourceReference(Border.BorderBrushProperty, "Line");
-        var grid = new Grid { Margin = new Thickness(0, 9, 0, 9) };
+        var grid = Columns(size != null, date != null);
+        void Cell(string text, int col, bool right)
+        {
+            var t = new TextBlock { Text = text, FontSize = 10.5, FontWeight = FontWeights.SemiBold, TextAlignment = right ? TextAlignment.Right : TextAlignment.Left, Margin = new Thickness(col == 0 ? 0 : 14, 0, 0, 0) };
+            t.SetResourceReference(TextBlock.ForegroundProperty, "Ink3");
+            Grid.SetColumn(t, col);
+            grid.Children.Add(t);
+        }
+        Cell(name, 0, false);
+        int c = 1;
+        if (size != null) Cell(size, c++, true);
+        if (date != null) Cell(date, c, true);
+        border.Child = grid;
+        return border;
+    }
+
+    private static Grid Columns(bool size, bool date)
+    {
+        var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        if (size != null) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(78) });
-        if (date != null) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(104) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(132) });
+        if (size) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(SizeCol) });
+        if (date) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(DateCol) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ActCol) });
+        return grid;
+    }
+
+    /// <summary>
+    /// Строка таблицы: название (с пометкой «давно не запускалась») и подпись слева, размер с мини-шкалой и дата шрифтом цифр справа,
+    /// действие в конце.
+    /// </summary>
+    private Border Row(string title, string caption, string size, string date, FrameworkElement action, string tip, FrameworkElement extra = null,
+                       bool stale = false, double sizeShare = -1)
+    {
+        var border = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(4, 11, 4, 11) };
+        border.SetResourceReference(Border.BorderBrushProperty, "Line");
+        var grid = Columns(size != null, date != null);
 
         var left = new StackPanel { ToolTip = string.IsNullOrEmpty(tip) ? null : tip };
-        left.Children.Add(new TextBlock { Text = title, Style = (Style)FindResource("RowTitle"), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis });
+        var name = new TextBlock { Style = (Style)FindResource("PkCardTitle"), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis };
+        name.Inlines.Add(new System.Windows.Documents.Run(title));
+        if (stale)
+            name.Inlines.Add(new System.Windows.Documents.InlineUIContainer(new Chip { Text = L.T("давно не запускалась"), Kind = PkKind.Warn, Margin = new Thickness(10, 0, 0, 0) })
+                { BaselineAlignment = BaselineAlignment.Center });
+        left.Children.Add(name);
         if (!string.IsNullOrEmpty(caption))
             left.Children.Add(new TextBlock { Text = caption, Style = (Style)FindResource("Caption"), TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 2, 0, 0) });
         if (extra != null) left.Children.Add(extra);
@@ -326,13 +410,17 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
         int col = 1;
         if (size != null)
         {
-            var t = new TextBlock { Text = size, Style = (Style)FindResource("MonoNum"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8, 2, 0, 0) };
-            Grid.SetColumn(t, col++);
-            grid.Children.Add(t);
+            var cell = new StackPanel { Margin = new Thickness(14, 1, 0, 0) };
+            var t = new TextBlock { Text = size, FontFamily = (FontFamily)FindResource("Din"), FontWeight = FontWeights.SemiBold, FontSize = 14, TextAlignment = TextAlignment.Right };
+            t.SetResourceReference(TextBlock.ForegroundProperty, "Ink1");
+            cell.Children.Add(t);
+            if (sizeShare >= 0) cell.Children.Add(new Meter { Value = Math.Max(0.02, sizeShare), Kind = PkKind.Neutral, Height = 4, Margin = new Thickness(0, 5, 0, 0) });
+            Grid.SetColumn(cell, col++);
+            grid.Children.Add(cell);
         }
         if (date != null)
         {
-            var t = new TextBlock { Text = date, Style = (Style)FindResource("MonoNum"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(8, 2, 0, 0) };
+            var t = new TextBlock { Text = date, FontFamily = (FontFamily)FindResource("Din"), FontSize = 13.5, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(14, 2, 0, 0) };
             t.SetResourceReference(TextBlock.ForegroundProperty, "Ink2");
             Grid.SetColumn(t, col++);
             grid.Children.Add(t);
@@ -342,11 +430,48 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
             action.HorizontalAlignment = HorizontalAlignment.Right;
             action.VerticalAlignment = VerticalAlignment.Top;
             action.Margin = new Thickness(12, 0, 0, 0);
-            Grid.SetColumn(action, col);
+            Grid.SetColumn(action, grid.ColumnDefinitions.Count - 1);
             grid.Children.Add(action);
         }
         border.Child = grid;
         return border;
+    }
+
+    /// <summary>«Куда ушло место»: шесть самых больших программ участками полосы (размер известен не у всех), остальные — одним.</summary>
+    private void RenderSpace(long total)
+    {
+        var sized = programs.Where(p => p.SizeBytes > 0).OrderByDescending(p => p.SizeBytes).ToList();
+        if (total <= 0 || sized.Count == 0) { SpaceRow.Visibility = Visibility.Collapsed; return; }
+        SpaceRow.Visibility = Visibility.Visible;
+        var top = sized.Take(6).ToList();
+        long topSum = top.Sum(p => p.SizeBytes), rest = Math.Max(0, total - topSum);
+        int restCount = programs.Count - top.Count;
+        SpaceNote.Text = L.F("самые большие — {0} из {1}", Fmt.Size(topSum), Fmt.Size(total));
+        // Акцентом — только самая большая программа, остальные — нейтральными узорами (один акцент на график).
+        var parts = top.Select((p, i) => ((double)p.SizeBytes, CInk.Pattern(i, i == 0))).ToList();
+        if (rest > 0) parts.Add(((double)rest, CInk.Pattern(1, false)));
+        SpaceBar.SetParts(parts);
+        SpaceLegend.Children.Clear();
+        for (int i = 0; i < top.Count; i++) SpaceLegend.Children.Add(LegendItem(CInk.Pattern(i, i == 0), top[i].Name, Fmt.Size(top[i].SizeBytes)));
+        if (rest > 0 && restCount > 0)
+            SpaceLegend.Children.Add(LegendItem(CInk.Pattern(1, false), L.F("ещё {0}", Fmt.Plural(restCount, "программа", "программы", "программ")), Fmt.Size(rest)));
+    }
+
+    private FrameworkElement LegendItem(Brush swatch, string name, string size)
+    {
+        var row = new DockPanel();
+        var sw = new Border { Width = 14, Height = 10, Background = swatch, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        sw.SetResourceReference(Border.BorderBrushProperty, "Ink2");
+        DockPanel.SetDock(sw, Dock.Left);
+        row.Children.Add(sw);
+        var s = new TextBlock { Text = size, FontFamily = (FontFamily)FindResource("Din"), FontWeight = FontWeights.SemiBold, FontSize = 12.5, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        s.SetResourceReference(TextBlock.ForegroundProperty, "Ink1");
+        DockPanel.SetDock(s, Dock.Right);
+        row.Children.Add(s);
+        var n = new TextBlock { Text = name, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, ToolTip = name };
+        n.SetResourceReference(TextBlock.ForegroundProperty, "Ink2");
+        row.Children.Add(n);
+        return row;
     }
 
     private Button LinkButton(string text) => new() { Style = (Style)FindResource("Link"), Content = text };
@@ -359,23 +484,30 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
     {
         if (confirm != null) Rows.Children.Remove(confirm);
         var row = FindRow(anchor);
-        var box = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(14, 12, 14, 12), Margin = new Thickness(0, 6, 0, 8) };
+        var box = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(16, 14, 16, 14), Margin = new Thickness(0, 6, 0, 10) };
         box.SetResourceReference(Border.BackgroundProperty, "Raised");
         box.SetResourceReference(Border.BorderBrushProperty, "LineStrong");
+        box.SetResourceReference(Border.CornerRadiusProperty, "CardCorner");
         var panel = new StackPanel();
         var t = new TextBlock { Text = text, Style = (Style)FindResource("Body"), TextWrapping = TextWrapping.Wrap };
         t.SetResourceReference(TextBlock.ForegroundProperty, "Ink1");
         panel.Children.Add(t);
         var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
         var ok = new Button { Content = yes, Margin = new Thickness(0, 0, 10, 0) };
-        if (destructive) ok.Style = (Style)FindResource("Destructive");
+        if (destructive) ok.Style = (Style)FindResource("CDanger");
         ok.Click += (_, _) => { Rows.Children.Remove(box); confirm = null; act(); };
         var cancel = new Button { Content = L.T("Отмена") };
         cancel.Click += (_, _) => { Rows.Children.Remove(box); confirm = null; };
         buttons.Children.Add(ok);
         buttons.Children.Add(cancel);
         panel.Children.Add(buttons);
-        box.Child = panel;
+        // Слева полоска цвета действия (макет: подтверждение раскрывается прямо под строкой).
+        var holder = new Grid();
+        holder.Children.Add(panel);
+        var stripe = new System.Windows.Shapes.Rectangle { Width = 3, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(-16, -14, 0, -14) };
+        stripe.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, destructive ? "Bad" : "Accent");
+        holder.Children.Add(stripe);
+        box.Child = holder;
         int at = row == null ? Rows.Children.Count : Rows.Children.IndexOf(row) + 1;
         Rows.Children.Insert(Math.Min(at, Rows.Children.Count), box);
         confirm = box;

@@ -11,107 +11,28 @@ using PulsePC.Panels;
 
 namespace PulsePC.Services;
 
-/// <summary>Что можно показать в оверлее (порядок перечисления — порядок в табличке).</summary>
+/// <summary>Что можно показать в оверлее (порядок в табличке — порядок в настройке, см. OverlayOptions.Items).</summary>
 /// Battery — заряд беспроводных устройств (DeviceBattery); хранится отдельной настройкой overlay.battery, см. OverlayOptions.Battery.
 public enum OverlayItem { Fps, Low1, FrameGraph, Gpu, Cpu, Vram, Ping, Clock, Battery }
 
 /// <summary>Почему оверлей сейчас виден или спрятан.</summary>
 public enum OverlayState { Off, NoGame, Minimized, NotForeground, HiddenByKey, Shown }
 
-/// <summary>Настройки оверлея (ключи overlay.* в настройках программы; система не меняется, права администратора не нужны).</summary>
-public sealed class OverlayOptions
-{
-    public const string KOn = "overlay.on", KItems = "overlay.items", KCorner = "overlay.corner", KSize = "overlay.size",
-        KLayout = "overlay.layout", KOpacity = "overlay.opacity", KHotkey = "overlay.hotkey", KBattery = "overlay.battery";
-    public static readonly OverlayItem[] DefaultItems = { OverlayItem.Fps, OverlayItem.Low1, OverlayItem.Gpu, OverlayItem.Cpu };
-    /// <summary>Непрозрачность подложки, %: ниже 50 светлые цифры на светлой картинке читаются плохо.</summary>
-    public static readonly int[] OpacitySteps = { 50, 65, 80, 95 };
-    public static readonly SoundHotkey DefaultHotkey = new(true, false, true, false, "O");
-
-    /// <summary>Включён ли оверлей (по умолчанию выключен).</summary>
-    public bool Enabled { get; set; }
-    public List<OverlayItem> Items { get; set; } = DefaultItems.ToList();
-    /// <summary>Угол экрана: tl, tr, bl, br.</summary>
-    public string Corner { get; set; } = "tr";
-    /// <summary>Размер: s, m, l.</summary>
-    public string Size { get; set; } = "m";
-    /// <summary>Столбиком (true) или строкой (false).</summary>
-    public bool Column { get; set; }
-    public int Opacity { get; set; } = 80;
-    public SoundHotkey Hotkey { get; set; } = DefaultHotkey;
-    /// <summary>
-    /// Показывать заряд устройств: null — сам (включено, если хотя бы у одного устройства известен заряд), true/false — выбор человека.
-    /// Хранится отдельно от Items: «по умолчанию включено» должно работать и у тех, кто уже менял список показаний.
-    /// </summary>
-    public bool? Battery { get; set; }
-
-    public bool Has(OverlayItem item) => Items.Contains(item);
-
-    /// <summary>Показывать ли заряд, если устройства с зарядом есть (found) — с учётом «сам».</summary>
-    public bool BatteryOn(bool found) => Battery ?? found;
-
-    /// <summary>Набор показаний для таблички: заряд — только если он включён и есть что показать (haveCharges).</summary>
-    public OverlayOptions WithBattery(bool haveCharges)
-    {
-        var o = Clone();
-        o.Items = Items.Where(i => i != OverlayItem.Battery).ToList();
-        if (haveCharges && BatteryOn(true)) o.Items.Add(OverlayItem.Battery);
-        o.Items = o.Items.Distinct().OrderBy(x => x).ToList();
-        return o;
-    }
-
-    public OverlayOptions Clone() => new()
-    {
-        Enabled = Enabled, Items = Items.ToList(), Corner = Corner, Size = Size, Column = Column, Opacity = Opacity, Hotkey = Hotkey, Battery = Battery,
-    };
-
-    public static OverlayOptions Load(AppSettings s)
-    {
-        var o = new OverlayOptions();
-        if (s == null) return o;
-        o.Enabled = s.GetBool(KOn);
-        string items = s.Get(KItems, null);
-        if (items != null)
-        {
-            o.Items = items.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(x => Enum.TryParse(x, true, out OverlayItem i) && Enum.IsDefined(i) ? (OverlayItem?)i : null)
-                .Where(x => x != null && x != OverlayItem.Battery).Select(x => x.Value).Distinct().OrderBy(x => x).ToList();
-        }
-        o.Battery = s.Get(KBattery, "") switch { "1" => true, "0" => false, _ => null };
-        string corner = s.Get(KCorner, "tr");
-        o.Corner = corner is "tl" or "tr" or "bl" or "br" ? corner : "tr";
-        string size = s.Get(KSize, "m");
-        o.Size = size is "s" or "m" or "l" ? size : "m";
-        o.Column = s.Get(KLayout, "row") == "column";
-        o.Opacity = int.TryParse(s.Get(KOpacity, "80"), out int op) ? OpacitySteps.OrderBy(x => Math.Abs(x - op)).First() : 80;
-        var hk = SoundHotkey.Parse(s.Get(KHotkey, null));
-        o.Hotkey = hk.IsEmpty || hk.Problem() != null ? DefaultHotkey : hk;
-        return o;
-    }
-
-    /// <summary>Записать в настройки (файл сохраняет вызывающий — Settings.Save()).</summary>
-    public void Save(AppSettings s)
-    {
-        if (s == null) return;
-        s.SetBool(KOn, Enabled);
-        var items = Items.Where(i => i != OverlayItem.Battery).Distinct().OrderBy(x => x).ToList();
-        s.Set(KItems, items.Count == 0 ? "none" : string.Join(",", items));
-        if (Battery != null) s.SetBool(KBattery, Battery.Value);
-        s.Set(KCorner, Corner);
-        s.Set(KSize, Size);
-        s.Set(KLayout, Column ? "column" : "row");
-        s.Set(KOpacity, Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        s.Set(KHotkey, Hotkey.ToString());
-    }
-}
-
 /// <summary>Показания для таблички. NaN — показания нет (в табличке «—»).</summary>
 public sealed class OverlayReading
 {
     public double Fps = double.NaN, Low1 = double.NaN, MedianFps = double.NaN;
+    /// <summary>FPS самой игры при генерации кадров (NaN — генерации нет): тогда FPS показывается как «N FG · M без FG».</summary>
+    public double AppFps = double.NaN;
     public double GpuLoad = double.NaN, GpuTemp = double.NaN, CpuLoad = double.NaN, VramGb = double.NaN, PingMs = double.NaN;
+    /// <summary>Температура процессора из MSI Afterburner (NaN — Afterburner не запущен).</summary>
+    public double CpuTemp = double.NaN;
+    /// <summary>Температура процессора была, а теперь пропала (Afterburner закрыли): показывается «— °C» охрой.</summary>
+    public bool CpuTempLost;
     /// <summary>Пинг до сервера игры (иначе — до интернета).</summary>
     public bool PingToServer;
+    /// <summary>Частота монитора, на котором игра, Гц (NaN — неизвестна): светофор FPS считается от неё.</summary>
+    public double RefreshHz = double.NaN;
     /// <summary>Время кадра за ~10 с по отрезкам, мс (NaN — в отрезке не было кадров).</summary>
     public float[] FrameMs = Array.Empty<float>();
     /// <summary>Заряд беспроводных устройств (до трёх, самые разряженные первыми); пусто — показывать нечего.</summary>
@@ -136,7 +57,7 @@ public sealed class OverlayReading
         {
             Fps = alarm ? 52 : 144 + 3 * Math.Sin(tick * 0.9), Low1 = alarm ? 41 : 97, MedianFps = 143,
             GpuLoad = 93 + (tick % 3), GpuTemp = alarm ? 87 : 67, CpuLoad = 61 - (tick % 4), VramGb = 5.4, PingMs = 14 + (tick % 2),
-            FrameMs = frames, Now = DateTime.Now, Charges = DeviceBattery.SampleOverlay(),
+            FrameMs = frames, Now = DateTime.Now, Charges = DeviceBattery.SampleOverlay(), RefreshHz = 144,
         };
     }
 }
@@ -158,7 +79,11 @@ public static class Overlay
     private static OverlayOptions options = new();
     private static OverlayWindow window;
     private static DispatcherTimer timer;
-    private static bool hiddenByKey, hotkeyWanted, hotkeyRegistered, closed;
+    private static bool hiddenByKey, fpsOnly, hotkeyWanted, hotkeyRegistered, closed;
+    /// <summary>Когда в последний раз что-то было красным (для «показывать только при проблемах»).</summary>
+    private static DateTime lastProblem = DateTime.MinValue;
+    /// <summary>«Только при проблемах»: сколько ещё держать табличку после того, как всё снова в порядке.</summary>
+    public const double ProblemHoldSeconds = 5;
     private static int gamePid, tickNo;
     private static HwndSource msgWindow;
     private static string demo, shotsDir;
@@ -233,6 +158,8 @@ public static class Overlay
         var hk = options.Hotkey;
         options = o.Clone();
         options.Hotkey = hk;      // клавиша меняется только через TrySetHotkey: там проверяется, свободна ли она
+        if (!options.Cycle) fpsOnly = false;
+        ApplyCapture();
         Restart();
         if (State == OverlayState.Shown) Tick();
         Changed?.Invoke();
@@ -244,6 +171,8 @@ public static class Overlay
         if (options.Enabled || demo != null)
         {
             timer ??= MakeTimer();
+            var interval = TimeSpan.FromMilliseconds(1000.0 / Math.Clamp(options.Rate, 1, 4));
+            if (timer.Interval != interval) timer.Interval = interval;
             if (!timer.IsEnabled) timer.Start();
             HookForeground(true);
         }
@@ -259,7 +188,7 @@ public static class Overlay
 
     private static DispatcherTimer MakeTimer()
     {
-        // Два раза в секунду, без анимаций; приоритет ниже ввода и отрисовки окна программы.
+        // 1, 2 или 4 раза в секунду (настройка, по умолчанию 2), без анимаций; приоритет ниже ввода и отрисовки окна программы.
         var t = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
         t.Tick += (_, _) => Tick();
         return t;
@@ -283,9 +212,12 @@ public static class Overlay
     /// <summary>
     /// Решение «показывать ли»: включён И идёт запись игры И окно игры на переднем плане и не свёрнуто И не спрятан клавишей.
     /// </summary>
-    public static OverlayState Decide(bool enabled, bool recording, bool gameForeground, bool minimized, bool hiddenByHotkey)
+    public static OverlayState Decide(bool enabled, bool recording, bool gameForeground, bool minimized, bool hiddenByHotkey, bool always = false)
     {
         if (!enabled) return OverlayState.Off;
+        // «Показывать всегда»: вне игры (её нет, свёрнута или впереди другое окно) — виден; клавишей прячется только в игре.
+        bool inGame = recording && gameForeground && !minimized;
+        if (always && !inGame) return OverlayState.Shown;
         if (!recording) return OverlayState.NoGame;
         if (minimized) return OverlayState.Minimized;
         if (!gameForeground) return OverlayState.NotForeground;
@@ -296,6 +228,7 @@ public static class Overlay
     /// <summary>Одна фраза для раздела: что с оверлеем сейчас.</summary>
     public static string StateText(OverlayState state, string game, SoundHotkey hotkey, bool exclusive = false) => state switch
     {
+        OverlayState.Shown when string.IsNullOrEmpty(game) => L.T("Оверлей показывается всегда — поверх любых окон. FPS появится, когда запустится игра."),
         OverlayState.Shown when exclusive => L.F("«{0}» в исключительном полноэкранном режиме — поверх него Windows может не показывать оверлей. Если его не видно, включите в игре режим экрана «Без рамки» или «Полноэкранный в окне».", game),
         OverlayState.Off => L.T("Оверлей выключен."),
         OverlayState.NoGame => L.T("Оверлей включён: он появится поверх игры, когда она запущена и её окно на переднем плане."),
@@ -334,25 +267,35 @@ public static class Overlay
         LiveGameFeed feed = demo != null ? new LiveGameFeed { Pid = -1, Game = L.T("Проверка оверлея") } : host?.GameFeed?.Invoke();
         int pid = feed?.Pid ?? 0;
         // Новая игра — снова видно; имена процессов — заново (номер процесса мог достаться другой программе).
-        if (pid != gamePid) { gamePid = pid; hiddenByKey = false; imageByPid.Clear(); lastLogged = -1; logsThisGame = 0; exclusiveWarned = false; }
+        if (pid != gamePid) { gamePid = pid; hiddenByKey = false; fpsOnly = false; imageByPid.Clear(); lastLogged = -1; logsThisGame = 0; exclusiveWarned = false; }
 
         var game = feed == null ? default : demo != null ? DemoWindow() : FindGameWindow(feed);
-        var state = Decide(options.Enabled || demo != null, feed != null, game.Foreground, game.Minimized, hiddenByKey);
-        if (pendingExclusive != null && state is OverlayState.NoGame or OverlayState.NotForeground or OverlayState.Minimized or OverlayState.Off) NotifyExclusive();
-        // Клавиша занята, только пока игра на переднем плане: в других программах сочетание остаётся свободным.
-        SetHotkey(state is OverlayState.Shown or OverlayState.HiddenByKey);
-        SetState(state, feed?.Game);
+        bool always = options.Always && demo == null;
+        var state = Decide(options.Enabled || demo != null, feed != null, game.Foreground, game.Minimized, hiddenByKey, always);
+        bool inGame = feed != null && game.Foreground && !game.Minimized && game.Hwnd != IntPtr.Zero;
+        if (pendingExclusive != null && (!inGame || state == OverlayState.Off)) NotifyExclusive();
+        // Клавиша занята, только пока игра на переднем плане: в других программах сочетание остаётся свободным (и при «всегда»).
+        SetHotkey(inGame && state is OverlayState.Shown or OverlayState.HiddenByKey);
+        SetState(state, inGame || state != OverlayState.Shown ? feed?.Game : null);
         if (demo == null && feed != null && options.Enabled) Diagnose(state);
-        if (state != OverlayState.Shown || game.Hwnd == IntPtr.Zero) { HideWindow(); return; }
+        // Где стоять: в игре — у её окна; «всегда» вне игры — на мониторе окна переднего плана.
+        IntPtr anchor = inGame ? game.Hwnd : always ? OutsideGameWindow() : IntPtr.Zero;
+        if (state != OverlayState.Shown || anchor == IntPtr.Zero) { HideWindow(); return; }
 
-        var reading = demo != null ? OverlayReading.Sample(tickNo, demoAlarm) : Read(feed);
+        // Вид: свой у этой игры, если человек его создал, иначе общий.
+        var look = demo != null || !inGame ? options : OverlayOptions.ForGame(host?.Settings, options, feed?.Game);
+        var reading = demo != null ? OverlayReading.Sample(tickNo, demoAlarm) : Read(inGame ? feed : null, look);
+        reading.RefreshHz = RefreshOf(anchor);
         // Заряд — только если включён и хотя бы у одного устройства он известен.
-        var shown = options.WithBattery(reading.Charges.Length > 0);
+        var shown = Shown(look, reading.Charges.Length > 0, fpsOnly);
         if (shown.Items.Count == 0) { HideWindow(); return; }
+        // «Только при проблемах»: что-то красное — видно и ещё несколько секунд после.
+        if (HasProblem(reading, shown)) lastProblem = DateTime.Now;
+        else if (look.OnlyProblems && (DateTime.Now - lastProblem).TotalSeconds > ProblemHoldSeconds) { HideWindow(); return; }
         EnsureWindow();
         window.View.Show(reading, shown);
-        Place(game.Hwnd, reassert: tickNo % 2 == 0);
-        if (!window.IsVisible) { window.Show(); Place(game.Hwnd, reassert: true); }
+        Place(anchor, shown, reassert: tickNo % 2 == 0, onGame: inGame);
+        if (!window.IsVisible) { window.Show(); Place(anchor, shown, reassert: true, onGame: inGame); }
         if (shotsDir != null) ShotStep(game.Hwnd);
         else if (demo != null && tickNo % 120 == 0)
             Log.Info($"оверлей (проверка): тактов {tickCount}, в среднем {AvgTickMs:0.000} мс на такт в потоке интерфейса");
@@ -412,15 +355,23 @@ public static class Overlay
 
     [DllImport("shell32.dll")] private static extern int SHQueryUserNotificationState(out int state);
 
-    private static OverlayReading Read(LiveGameFeed feed)
+    /// <summary>Показания для таблички; feed == null — вне игры («показывать всегда»): без FPS и кадров, пинг — до интернета.</summary>
+    private static OverlayReading Read(LiveGameFeed feed, OverlayOptions options)
     {
         var live = host.Live();
         var r = new OverlayReading
         {
             GpuLoad = live.GpuLoad, GpuTemp = live.GpuTemp, CpuLoad = live.CpuLoad, VramGb = live.VramUsedGb, Now = DateTime.Now,
+            CpuTemp = options.Has(OverlayItem.Cpu) ? Afterburner.CpuTempC() : double.NaN,
+            CpuTempLost = options.Has(OverlayItem.Cpu) && Afterburner.Lost,
             // Из памяти: заряд опрашивается раз в несколько минут службой DeviceBattery, оверлей новых запросов не делает.
             Charges = DeviceBattery.ForOverlay(),
         };
+        if (feed == null)
+        {
+            if (options.Has(OverlayItem.Ping)) r.PingMs = live.PingMs;
+            return r;
+        }
         var cap = feed.Frames;
         if (cap != null)
         {
@@ -433,7 +384,7 @@ public static class Overlay
                 if (fresh)
                 {
                     var recent = cap.Recent(30, 10, 60);
-                    r.Low1 = recent.Low1Fps; r.MedianFps = recent.MedianFps; r.FrameMs = recent.FrameMs;
+                    r.Low1 = recent.Low1Fps; r.MedianFps = recent.MedianFps; r.FrameMs = recent.FrameMs; r.AppFps = recent.AppFps;
                 }
             }
         }
@@ -509,6 +460,54 @@ public static class Overlay
         if (window != null) return;
         window = new OverlayWindow();
         window.EnsureHandle();
+        ApplyCapture();
+    }
+
+    /// <summary>
+    /// «Не попадать в запись и стрим»: Windows не отдаёт окно программам записи и захвата экрана (OBS, Xbox Game Bar,
+    /// Discord), а на мониторе оно видно как обычно. Работает с Windows 10 версии 2004; на старых — без эффекта.
+    /// </summary>
+    private static void ApplyCapture()
+    {
+        if (window == null || window.Handle == IntPtr.Zero) return;
+        try { SetWindowDisplayAffinity(window.Handle, options.NoCapture ? WdaExcludeFromCapture : WdaNone); } catch { }
+    }
+
+    private const uint WdaNone = 0, WdaExcludeFromCapture = 0x11;
+    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+
+    /// <summary>Что попадёт в табличку: заряд (если есть), «только FPS» после клавиши по кругу.</summary>
+    public static OverlayOptions Shown(OverlayOptions look, bool haveCharges, bool onlyFps)
+    {
+        var shown = look.WithBattery(haveCharges);
+        if (onlyFps && shown.Items.Count > 1)
+            shown.Items = shown.Has(OverlayItem.Fps) ? new() { OverlayItem.Fps } : new() { shown.Items[0] };
+        return shown;
+    }
+
+    /// <summary>Есть ли сейчас в табличке что-то красное (тревога).</summary>
+    public static bool HasProblem(OverlayReading r, OverlayOptions shown) =>
+        shown.Items.Any(i => Segments(i, r, shown).Any(s => s.Alarm));
+
+    // Частота монитора (для светофора FPS): по описателю монитора, перечитывается раз в 10 с.
+    private static IntPtr refreshMon;
+    private static double refreshHz = double.NaN;
+    private static DateTime refreshAt;
+
+    private static double RefreshOf(IntPtr hwnd)
+    {
+        try
+        {
+            IntPtr mon = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+            if (mon == refreshMon && (DateTime.Now - refreshAt).TotalSeconds < 10) return refreshHz;
+            refreshMon = mon; refreshAt = DateTime.Now; refreshHz = double.NaN;
+            var mi = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
+            if (mon == IntPtr.Zero || !GetMonitorInfoEx(mon, ref mi)) return refreshHz;
+            var dm = new DevMode { Size = (short)Marshal.SizeOf<DevMode>() };
+            if (EnumDisplaySettings(mi.Device, -1, ref dm) && dm.DisplayFrequency > 1) refreshHz = dm.DisplayFrequency;
+        }
+        catch { refreshHz = double.NaN; }
+        return refreshHz;
     }
 
     private static void HideWindow()
@@ -517,12 +516,15 @@ public static class Overlay
     }
 
     /// <summary>
-    /// Левый верхний угол окна размером w×h в выбранном углу области area с отступом margin (всё в пикселях экрана).
+    /// Левый верхний угол окна размером w×h в выбранной точке области (tl, tc, tr, ml, mr, bl, bc, br) с отступом margin
+    /// и точным сдвигом dx, dy (всё в пикселях экрана). Табличка не уходит за край области.
     /// </summary>
-    public static (int X, int Y) PlaceIn(int left, int top, int right, int bottom, int w, int h, string corner, int margin)
+    public static (int X, int Y) PlaceIn(int left, int top, int right, int bottom, int w, int h, string corner, int margin, int dx = 0, int dy = 0)
     {
-        int x = corner is "tl" or "bl" ? left + margin : right - margin - w;
-        int y = corner is "tl" or "tr" ? top + margin : bottom - margin - h;
+        if (corner is not { Length: 2 }) corner = "tr";
+        int x = corner[1] switch { 'l' => left + margin, 'c' => (left + right - w) / 2, _ => right - margin - w };
+        int y = corner[0] switch { 't' => top + margin, 'm' => (top + bottom - h) / 2, _ => bottom - margin - h };
+        x += dx; y += dy;
         // Табличка шире области (маленькое окно игры) — прижать к левому/верхнему краю, но не за пределы.
         x = Math.Max(left, Math.Min(x, right - w));
         y = Math.Max(top, Math.Min(y, bottom - h));
@@ -533,14 +535,18 @@ public static class Overlay
     /// Поставить окно в угол монитора, на котором окно игры (с учётом масштаба этого монитора), и подтвердить «поверх всех».
     /// Игра на весь экран — угол всего монитора, игра в окне — угол рабочей области (без панели задач).
     /// </summary>
-    private static void Place(IntPtr gameHwnd, bool reassert)
+    private static void Place(IntPtr gameHwnd, OverlayOptions look, bool reassert, bool onGame = true)
     {
         IntPtr mon = MonitorFromWindow(gameHwnd, MonitorDefaultToNearest);
         var mi = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         if (mon == IntPtr.Zero || !GetMonitorInfo(mon, ref mi)) return;
         var area = mi.Work;
-        bool gotGame = GetWindowRect(gameHwnd, out var g);
-        if (gotGame && g.Left <= mi.Monitor.Left && g.Top <= mi.Monitor.Top && g.Right >= mi.Monitor.Right && g.Bottom >= mi.Monitor.Bottom) area = mi.Monitor;
+        RECT g = default;
+        bool gotGame = onGame && GetWindowRect(gameHwnd, out g);
+        bool fullscreen = gotGame && g.Left <= mi.Monitor.Left && g.Top <= mi.Monitor.Top && g.Right >= mi.Monitor.Right && g.Bottom >= mi.Monitor.Bottom;
+        if (fullscreen) area = mi.Monitor;
+        // «Угол окна игры»: у игры в окне — угол её картинки (клиентской области, без рамки и заголовка), в пределах монитора.
+        else if (gotGame && options.AnchorWindow && ClientArea(gameHwnd) is { } c) area = Clip(c, mi.Monitor);
         if (demo != null && demo != "1" && gotGame) area = g;      // проверочный режим: угол тестового окна, а не всего экрана
         uint dpi = 96;
         try { if (GetDpiForMonitor(mon, 0, out uint dx, out _) == 0 && dx > 0) dpi = dx; } catch { }
@@ -548,11 +554,39 @@ public static class Overlay
         window.View.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var size = window.View.DesiredSize;
         int w = (int)Math.Ceiling(size.Width * scale), h = (int)Math.Ceiling(size.Height * scale);
-        var (x, y) = PlaceIn(area.Left, area.Top, area.Right, area.Bottom, w, h, options.Corner, (int)Math.Round(EdgeMargin * scale));
+        var (x, y) = PlaceIn(area.Left, area.Top, area.Right, area.Bottom, w, h, look.Corner, (int)Math.Round(EdgeMargin * scale),
+            (int)Math.Round(look.OffsetX * scale), (int)Math.Round(look.OffsetY * scale));
         IntPtr me = window.Handle;
         bool moved = !GetWindowRect(me, out var cur) || cur.Left != x || cur.Top != y;
         if (moved || reassert)
             SetWindowPos(me, HwndTopmost, x, y, 0, 0, SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder);
+    }
+
+    /// <summary>Клиентская область окна в координатах экрана; null — не получилась или пустая (окно свёрнуто).</summary>
+    private static RECT? ClientArea(IntPtr hwnd)
+    {
+        if (!GetClientRect(hwnd, out var c) || c.Right <= 0 || c.Bottom <= 0) return null;
+        var p = new POINT();
+        if (!ClientToScreen(hwnd, ref p)) return null;
+        return new RECT { Left = p.X, Top = p.Y, Right = p.X + c.Right, Bottom = p.Y + c.Bottom };
+    }
+
+    /// <summary>Область, обрезанная по монитору (окно игры могло наполовину уйти за край).</summary>
+    private static RECT Clip(RECT a, RECT m) =>
+        ClipArea(a.Left, a.Top, a.Right, a.Bottom, m.Left, m.Top, m.Right, m.Bottom) is var (l, t, r, b) ? new RECT { Left = l, Top = t, Right = r, Bottom = b } : m;
+
+    /// <summary>Пересечение двух прямоугольников; пустое пересечение — второй целиком. Чистая функция (самопроверка).</summary>
+    public static (int L, int T, int R, int B) ClipArea(int l, int t, int r, int b, int ml, int mt, int mr, int mb)
+    {
+        int L = Math.Max(l, ml), T = Math.Max(t, mt), R = Math.Min(r, mr), B = Math.Min(b, mb);
+        return R - L < 40 || B - T < 40 ? (ml, mt, mr, mb) : (L, T, R, B);
+    }
+
+    /// <summary>«Показывать всегда» вне игры: окно переднего плана (по нему — монитор) или весь рабочий стол.</summary>
+    private static IntPtr OutsideGameWindow()
+    {
+        IntPtr fg = GetForegroundWindow();
+        return fg != IntPtr.Zero ? fg : GetDesktopWindow();
     }
 
     // ───────────────────────── смена окна переднего плана ─────────────────────────
@@ -671,20 +705,39 @@ public static class Overlay
         bool gameInFront;
         try { gameInFront = demo != null || (host?.GameFeed?.Invoke() is { } feed && FindGameWindow(feed).Foreground); }
         catch { gameInFront = false; }
-        if (gameInFront) hiddenByKey = !hiddenByKey;
+        if (gameInFront) (hiddenByKey, fpsOnly) = NextKeyState(hiddenByKey, fpsOnly, options.Cycle);
         Tick();
         return IntPtr.Zero;
     }
 
+    /// <summary>Клавиша: просто «показать / спрятать» или по кругу «всё → только FPS → скрыт → всё».</summary>
+    public static (bool Hidden, bool FpsOnly) NextKeyState(bool hidden, bool onlyFps, bool cycle) =>
+        !cycle ? (!hidden, false) : hidden ? (false, false) : onlyFps ? (true, false) : (false, true);
+
     // ───────────────────────── числа и подписи ─────────────────────────
 
-    /// <summary>Кусок значения: число, единица, тревога (красным).</summary>
-    public readonly record struct Seg(string Text, string Unit, bool Alarm);
+    /// <summary>Уровень значения для светофора: нет цвета, хорошо, внимание, плохо.</summary>
+    public enum Lv { None, Good, Warn, Bad }
+
+    /// <summary>Кусок значения: число, единица, уровень для светофора и тревога (красным в режиме «только тревога»).</summary>
+    public readonly record struct Seg(string Text, string Unit, Lv Level, bool Alarm)
+    {
+        public Seg(string text, string unit, bool alarm) : this(text, unit, alarm ? Lv.Bad : Lv.None, alarm) { }
+    }
+
+    /// <summary>FPS относительно частоты монитора: от 90 % — хорошо, от 60 % — внимание, ниже — плохо.</summary>
+    public static Lv FpsLevel(double fps, double refreshHz, double medianFps)
+    {
+        if (double.IsNaN(fps)) return Lv.None;
+        if (double.IsNaN(refreshHz) || refreshHz < 30) return IsFpsDrop(fps, medianFps) ? Lv.Bad : Lv.Good;
+        double share = fps / refreshHz;
+        return share >= 0.9 ? Lv.Good : share >= 0.6 ? Lv.Warn : Lv.Bad;
+    }
 
     public static bool IsFpsDrop(double fps, double medianFps) =>
         !double.IsNaN(fps) && !double.IsNaN(medianFps) && medianFps >= MinFpsForDrop && fps < FpsDropShare * medianFps;
-    public static bool IsGpuHot(double temp) => !double.IsNaN(temp) && temp >= GpuHotC;
-    public static bool IsPingBad(double ms) => !double.IsNaN(ms) && ms >= PingBadMs;
+    public static bool IsGpuHot(double temp, double hot = GpuHotC) => !double.IsNaN(temp) && temp >= hot;
+    public static bool IsPingBad(double ms, double bad = PingBadMs) => !double.IsNaN(ms) && ms >= bad;
 
     public static string Whole(double v) => double.IsNaN(v) || double.IsInfinity(v) ? Dash : Math.Round(v).ToString("0", L.Culture);
     public static string Tenth(double v) => double.IsNaN(v) || double.IsInfinity(v) ? Dash : v.ToString("0.0", L.Culture);
@@ -703,26 +756,70 @@ public static class Overlay
         _ => L.Pick("ВРЕМЯ", "TIME"),
     };
 
-    /// <summary>Значение показания кусками. Температура процессора не показывается никогда — её здесь нет и не будет.</summary>
-    public static Seg[] Segments(OverlayItem item, OverlayReading r)
+    /// <summary>Значок показания для подписи «значками» (контур 18×18, рисуется линией). У заряда свои значки устройств.</summary>
+    public static Geometry Icon(OverlayItem item)
     {
-        static Seg Part(string text, string unit, bool alarm = false) => new(text, text == Dash ? "" : unit, alarm && text != Dash);
+        string d = item switch
+        {
+            OverlayItem.Fps => "M2,13 A7,7 0 1 1 16,13 M9,13 L13,7",
+            OverlayItem.Low1 => "M9,2 V12 M5,8 L9,12 L13,8 M3,16 H15",
+            OverlayItem.FrameGraph => "M1,13 L5,9 L8,12 L12,4 L17,8",
+            OverlayItem.Gpu => "M1,5 H17 V13 H1 Z M9,9 m-2.6,0 a2.6,2.6 0 1 0 5.2,0 a2.6,2.6 0 1 0 -5.2,0 M3,13 V16",
+            OverlayItem.Cpu => "M5,5 H13 V13 H5 Z M7,2 V5 M11,2 V5 M7,13 V16 M11,13 V16 M2,7 H5 M2,11 H5 M13,7 H16 M13,11 H16",
+            OverlayItem.Vram => "M1,6 H17 V12 H1 Z M4,8 V10 M7,8 V10 M10,8 V10 M13,8 V10 M3,12 V15 M15,12 V15",
+            OverlayItem.Ping => "M3,16 V13 M7,16 V10 M11,16 V7 M15,16 V3",
+            OverlayItem.Clock => "M9,2 A7,7 0 1 1 8.99,2 Z M9,5 V9 L12,11",
+            _ => "M2,9 H16",
+        };
+        var g = Geometry.Parse(d);
+        g.Freeze();
+        return g;
+    }
+
+    /// <summary>
+    /// Значение показания кусками с уровнями для светофора (пороги — из вида o: температура видеокарты, пинг).
+    /// Тревога (Alarm) — как раньше: FPS заметно ниже обычного, видеокарта от порога, пинг от порога, заряд 15 % и ниже.
+    /// Температура процессора — только из MSI Afterburner, если он запущен (своего драйвера у программы нет).
+    /// </summary>
+    public static Seg[] Segments(OverlayItem item, OverlayReading r, OverlayOptions o = null)
+    {
+        double hot = o?.GpuHot ?? GpuHotC, pingBad = o?.PingBad ?? PingBadMs;
+        static Seg Part(string text, string unit, Lv level = Lv.None, bool alarm = false) =>
+            text == Dash ? new(text, "", Lv.None, false) : new(text, unit, level, alarm);
+        static Lv Temp(double t, double hot) => double.IsNaN(t) ? Lv.None : t >= hot ? Lv.Bad : t >= hot - 10 ? Lv.Warn : Lv.Good;
         switch (item)
         {
-            case OverlayItem.Fps: return new[] { Part(Whole(r.Fps), "", r.FpsDrop) };
-            case OverlayItem.Low1: return new[] { Part(Whole(r.Low1), "") };
+            case OverlayItem.Fps:
+                // Генерация кадров: на экране N кадров, из них игра нарисовала M — показываем оба числа.
+                if (!double.IsNaN(r.AppFps) && r.AppFps > 0)
+                    return new[] { Part(Whole(r.Fps), "FG", FpsLevel(r.Fps, r.RefreshHz, r.MedianFps), r.FpsDrop), Part(Whole(r.AppFps), L.T("без FG")) };
+                return new[] { Part(Whole(r.Fps), "", FpsLevel(r.Fps, r.RefreshHz, r.MedianFps), r.FpsDrop) };
+            case OverlayItem.Low1: return new[] { Part(Whole(r.Low1), "", FpsLevel(r.Low1, r.RefreshHz, double.NaN)) };
             case OverlayItem.Gpu:
                 if (double.IsNaN(r.GpuTemp)) return new[] { Part(Whole(r.GpuLoad), "%") };
-                if (double.IsNaN(r.GpuLoad)) return new[] { Part(Whole(r.GpuTemp), "°C", r.GpuHot) };
-                return new[] { Part(Whole(r.GpuLoad), "%"), Part(Whole(r.GpuTemp), "°C", r.GpuHot) };
-            case OverlayItem.Cpu: return new[] { Part(Whole(r.CpuLoad), "%") };
+                if (double.IsNaN(r.GpuLoad)) return new[] { Part(Whole(r.GpuTemp), "°C", Temp(r.GpuTemp, hot), IsGpuHot(r.GpuTemp, hot)) };
+                return new[] { Part(Whole(r.GpuLoad), "%"), Part(Whole(r.GpuTemp), "°C", Temp(r.GpuTemp, hot), IsGpuHot(r.GpuTemp, hot)) };
+            case OverlayItem.Cpu:
+                // Температура процессора — только если запущен MSI Afterburner (своего драйвера у программы нет).
+                // Температура была и пропала (Afterburner закрыли) — «— °C» охрой, чтобы это было видно в игре.
+                if (double.IsNaN(r.CpuTemp) && r.CpuTempLost) return new[] { Part(Whole(r.CpuLoad), "%"), new Seg(Dash, "°C", Lv.Warn, false) };
+                if (double.IsNaN(r.CpuTemp)) return new[] { Part(Whole(r.CpuLoad), "%") };
+                var cl = r.CpuTemp >= 95 ? Lv.Bad : r.CpuTemp >= 85 ? Lv.Warn : Lv.Good;
+                return new[] { Part(Whole(r.CpuLoad), "%"), Part(Whole(r.CpuTemp), "°C", cl) };
             case OverlayItem.Vram: return new[] { Part(Tenth(r.VramGb), L.T("ГБ")) };
-            case OverlayItem.Ping: return new[] { Part(Whole(r.PingMs), L.T("мс"), r.PingBad) };
+            case OverlayItem.Ping:
+                var pl = double.IsNaN(r.PingMs) ? Lv.None : r.PingMs >= pingBad ? Lv.Bad : r.PingMs >= 60 ? Lv.Warn : Lv.Good;
+                return new[] { Part(Whole(r.PingMs), L.T("мс"), pl, IsPingBad(r.PingMs, pingBad)) };
             case OverlayItem.Clock: return new[] { Part(r.Now.ToString("HH:mm", L.Culture), "") };
             case OverlayItem.Battery:
                 // Значки устройств и молнию «заряжается» рисует табличка (BatteryStrip); здесь — числа.
                 if (r.Charges.Length == 0) return new[] { Part(Dash, "") };
-                return r.Charges.Select(c => Part((c.Approx ? "≈" : "") + Whole(c.Percent ?? double.NaN), "%", DeviceBattery.IsLow(c))).ToArray();
+                return r.Charges.Select(c =>
+                {
+                    bool low = DeviceBattery.IsLow(c);
+                    var lv = low ? Lv.Bad : c.Charging != true && c.Percent is <= 30 ? Lv.Warn : Lv.Good;
+                    return Part((c.Approx ? "≈" : "") + Whole(c.Percent ?? double.NaN), "%", lv, low);
+                }).ToArray();
             default: return Array.Empty<Seg>();
         }
     }
@@ -792,7 +889,7 @@ public static class Overlay
     private static void ApplyShot()
     {
         var p = ShotPlan[shotIdx];
-        options.Size = p.Size; options.Column = p.Column; options.Corner = p.Corner;
+        options.Size = p.Size; options.Layout = p.Column ? "column" : "row"; options.Corner = p.Corner;
         options.Items = p.All ? Enum.GetValues<OverlayItem>().ToList() : OverlayOptions.DefaultItems.ToList();
     }
 
@@ -814,13 +911,23 @@ public static class Overlay
         var fresh = OverlayOptions.Load(new AppSettings());
         Check("по умолчанию выключен", !fresh.Enabled);
         Check("по умолчанию: FPS, 1 %, видеокарта, процессор", fresh.Items.SequenceEqual(new[] { OverlayItem.Fps, OverlayItem.Low1, OverlayItem.Gpu, OverlayItem.Cpu }));
+        {
+            // Температура процессора из MSI Afterburner: есть — «% · °C»; была и пропала — «— °C» охрой; не было — только «%».
+            var withT = new OverlayReading { CpuLoad = 40, CpuTemp = 67 };
+            var lost = new OverlayReading { CpuLoad = 40, CpuTempLost = true };
+            var noAb = new OverlayReading { CpuLoad = 40 };
+            var sw = Segments(OverlayItem.Cpu, withT); var sl = Segments(OverlayItem.Cpu, lost); var sn = Segments(OverlayItem.Cpu, noAb);
+            Check("процессор: температура из Afterburner рядом с загрузкой", sw.Length == 2 && sw[1].Text == "67" && sw[1].Unit == "°C");
+            Check("Afterburner закрыли — «— °C» охрой, а не молча пропадает", sl.Length == 2 && sl[1].Text == Dash && sl[1].Unit == "°C" && sl[1].Level == Lv.Warn);
+            Check("без Afterburner — только загрузка", sn.Length == 1);
+        }
         Check("клавиша по умолчанию Ctrl+Shift+O и она допустима", fresh.Hotkey.ToString() == "Ctrl+Shift+O" && fresh.Hotkey.Problem() == null && fresh.Hotkey.Vk == 'O');
         var st = new AppSettings();
-        var o = new OverlayOptions { Enabled = true, Items = new() { OverlayItem.Clock, OverlayItem.Ping, OverlayItem.Fps }, Corner = "bl", Size = "l", Column = true, Opacity = 65, Hotkey = new SoundHotkey(true, true, false, false, "F9") };
+        var o = new OverlayOptions { Enabled = true, Items = new() { OverlayItem.Clock, OverlayItem.Ping, OverlayItem.Fps }, Corner = "bl", Size = "l", Layout = "column", Opacity = 65, Hotkey = new SoundHotkey(true, true, false, false, "F9") };
         o.Save(st);
         var back = OverlayOptions.Load(st);
         Check("настройки записываются и читаются", back.Enabled && back.Corner == "bl" && back.Size == "l" && back.Column && back.Opacity == 65
-              && back.Hotkey.ToString() == "Ctrl+Alt+F9" && back.Items.SequenceEqual(new[] { OverlayItem.Fps, OverlayItem.Ping, OverlayItem.Clock }));
+              && back.Hotkey.ToString() == "Ctrl+Alt+F9" && back.Items.SequenceEqual(new[] { OverlayItem.Clock, OverlayItem.Ping, OverlayItem.Fps }));
         var none = new OverlayOptions { Items = new() };
         none.Save(st);
         Check("пустой выбор остаётся пустым", OverlayOptions.Load(st).Items.Count == 0);
@@ -830,6 +937,100 @@ public static class Overlay
         Check("непонятные значения заменяются допустимыми (температуры процессора нет)", bad.Corner == "tr" && bad.Size == "m" && bad.Opacity == 50
               && bad.Hotkey == OverlayOptions.DefaultHotkey && bad.Items.SequenceEqual(new[] { OverlayItem.Fps, OverlayItem.Gpu }));
         Check("в списке показаний нет температуры процессора", !Enum.GetNames<OverlayItem>().Any(n => n.Contains("CpuTemp", StringComparison.OrdinalIgnoreCase)));
+
+        // 1.6: настройка оверлея — порядок, наборы, свой вид у игры, точки и сдвиг, светофор, режимы.
+        var ord = new OverlayOptions { Items = new() { OverlayItem.Cpu, OverlayItem.Fps, OverlayItem.Gpu } };
+        var ost = new AppSettings(); ord.Save(ost);
+        Check("порядок показаний сохраняется как задан", OverlayOptions.Load(ost).Items.SequenceEqual(new[] { OverlayItem.Cpu, OverlayItem.Fps, OverlayItem.Gpu }));
+        var mv = OverlayOptions.Load(ost);
+        Check("сдвиг вверх у первого — ничего; вниз — меняет соседей", !mv.Move(OverlayItem.Cpu, -1) && mv.Move(OverlayItem.Fps, 1) && mv.Items.SequenceEqual(new[] { OverlayItem.Cpu, OverlayItem.Gpu, OverlayItem.Fps }));
+        Check("перетаскивание на место", mv.MoveTo(OverlayItem.Fps, 0) && mv.Items.SequenceEqual(new[] { OverlayItem.Fps, OverlayItem.Cpu, OverlayItem.Gpu }));
+        mv.SetChecked(OverlayItem.Vram, true); mv.SetChecked(OverlayItem.Cpu, false);
+        Check("галочка: новое — в конец, снятое — убирается, порядок остальных тот же", mv.Items.SequenceEqual(new[] { OverlayItem.Fps, OverlayItem.Gpu, OverlayItem.Vram }));
+        Check("заряд всегда последний", new OverlayOptions { Items = new() { OverlayItem.Clock, OverlayItem.Fps }, Battery = true }.WithBattery(true).Items.SequenceEqual(new[] { OverlayItem.Clock, OverlayItem.Fps, OverlayItem.Battery }));
+        var dflt = new OverlayOptions();
+        Check("по умолчанию — прежний вид (плашка, коротко, только тревога, строкой, 2 раза в секунду) и он не «свой»",
+              dflt.Backing == "plate" && dflt.Labels == "short" && dflt.Colors == "alarm" && dflt.Layout == "row" && dflt.Rate == 2 && dflt.Preset == "app" && !dflt.IsCustom);
+        var oldStyle = new AppSettings();
+        oldStyle.Set(OverlayOptions.KItems, "Fps,Gpu"); oldStyle.Set(OverlayOptions.KLayout, "column"); oldStyle.Set(OverlayOptions.KCorner, "bl");
+        var old = OverlayOptions.Load(oldStyle);
+        Check("старые настройки (1.5) читаются как раньше", old.Column && old.Corner == "bl" && old.Items.SequenceEqual(new[] { OverlayItem.Fps, OverlayItem.Gpu }) && old.Backing == "plate");
+        var pr = new OverlayOptions { Battery = false, OffsetX = 30 };
+        pr.ApplyPreset("pro");
+        Check("набор «Профи»: столбиком, светофор, график; заряд-выбор человека сохраняется", pr.Column && pr.Colors == "traffic" && pr.Has(OverlayItem.FrameGraph) && pr.Battery == false && !pr.IsCustom);
+        Check("другая точка у набора — сдвиг сначала", pr.OffsetX == 0 && pr.Corner == "tl");
+        pr.Ink = "pink";
+        Check("поменяли что-то — вид «свой» на основе «Профи»", pr.IsCustom && pr.Preset == "pro");
+        var mn = new OverlayOptions(); mn.ApplyPreset("minimal");
+        Check("«Минимал»: без подложки — обводка включается сама", mn.Backing == "none" && mn.OutlineOn && !new OverlayOptions().OutlineOn);
+        var pst = new AppSettings(); pr.Save(pst);
+        var prBack = OverlayOptions.Load(pst);
+        Check("вид записывается и читается целиком", prBack.Ink == "pink" && prBack.Colors == "traffic" && prBack.Font == "mono" && prBack.Graph == "bars" && prBack.Preset == "pro" && prBack.IsCustom);
+        var junk = new AppSettings();
+        foreach (var k in new[] { "backing", "labels", "colors", "outline", "graph", "font", "ink", "layout", "size" }) junk.Set("overlay." + k, "???");
+        junk.Set(OverlayOptions.KRate, "60"); junk.Set("overlay.offx", "99999");
+        var jk = OverlayOptions.Load(junk);
+        Check("испорченные значения вида — по умолчанию, частота не больше 4, сдвиг ограничен",
+              jk.Backing == "plate" && jk.Labels == "short" && jk.Colors == "alarm" && jk.Ink == "white" && jk.Layout == "row" && jk.Size == "m" && jk.Rate == 4 && jk.OffsetX == OverlayOptions.MaxOffset);
+
+        // Свой вид у игры: создаётся только явно, общие настройки — всегда общие, «сбросить к общим».
+        var gst = new AppSettings();
+        var common = new OverlayOptions { Enabled = true, Items = new() { OverlayItem.Fps }, ColorBlind = true };
+        common.Save(gst);
+        Check("без своего вида игра берёт общий", ReferenceEquals(OverlayOptions.ForGame(gst, common, "Deadlock"), common));
+        var gl = common.Clone(); gl.Items = new() { OverlayItem.Fps, OverlayItem.Ping }; gl.Corner = "bc";
+        OverlayOptions.SaveForGame(gst, "Counter-Strike 2", gl);
+        var forCs = OverlayOptions.ForGame(gst, common, "counter-strike 2");
+        Check("свой вид у игры (название без учёта регистра); общие настройки — общие",
+              forCs.Corner == "bc" && forCs.Has(OverlayItem.Ping) && forCs.ColorBlind && forCs.Enabled && OverlayOptions.GamesWithLook(gst).SequenceEqual(new[] { "Counter-Strike 2" }));
+        Check("другая игра — общий вид", OverlayOptions.ForGame(gst, common, "PUBG").Corner == common.Corner);
+        OverlayOptions.ResetGame(gst, "Counter-Strike 2");
+        Check("«Сбросить к общим» — снова как у всех", OverlayOptions.ForGame(gst, common, "Counter-Strike 2").Corner == common.Corner && OverlayOptions.GamesWithLook(gst).Count == 0);
+        gst.Set(OverlayOptions.KGamePrefix + "pubg", "{битый");
+        Check("испорченный вид игры — общий", OverlayOptions.ForGame(gst, common, "PUBG").Corner == common.Corner);
+
+        // Точки экрана и сдвиг.
+        Check("сверху по центру", PlaceIn(0, 0, 1920, 1080, 200, 50, "tc", 16) == (860, 16));
+        Check("снизу по центру", PlaceIn(0, 0, 1920, 1080, 200, 50, "bc", 16) == (860, 1014));
+        Check("слева и справа посередине", PlaceIn(0, 0, 1920, 1080, 200, 50, "ml", 16) == (16, 515) && PlaceIn(0, 0, 1920, 1080, 200, 50, "mr", 16) == (1704, 515));
+        Check("точный сдвиг и не за край", PlaceIn(0, 0, 1920, 1080, 200, 50, "tl", 16, 40, 10) == (56, 26) && PlaceIn(0, 0, 1920, 1080, 200, 50, "tr", 16, 500, -90) == (1720, 0));
+
+        // Светофор: FPS от частоты монитора, видеокарта и пинг от порогов.
+        Check("FPS 140 на 144 Гц — зелёный, 100 — жёлтый, 60 — красный", FpsLevel(140, 144, 140) == Lv.Good && FpsLevel(100, 144, 100) == Lv.Warn && FpsLevel(60, 144, 60) == Lv.Bad);
+        Check("частота неизвестна — по обычному FPS игры", FpsLevel(52, double.NaN, 143) == Lv.Bad && FpsLevel(140, double.NaN, 143) == Lv.Good);
+        var tr = new OverlayReading { GpuLoad = 90, GpuTemp = 78, PingMs = 70 };
+        var trO = new OverlayOptions { GpuHot = 85, PingBad = 150 };
+        Check("видеокарта 78 °C при пороге 85 — жёлтая, не тревога", Segments(OverlayItem.Gpu, tr, trO)[1] is { Level: Lv.Warn, Alarm: false });
+        trO.GpuHot = 80; tr.GpuTemp = 81;
+        Check("порог 80 °C: 81 — красная и тревога", Segments(OverlayItem.Gpu, tr, trO)[1] is { Level: Lv.Bad, Alarm: true });
+        Check("пинг 70 мс — жёлтый, 200 — красный", Segments(OverlayItem.Ping, tr, trO)[0].Level == Lv.Warn && Segments(OverlayItem.Ping, new OverlayReading { PingMs = 200 }, trO)[0] is { Level: Lv.Bad, Alarm: true });
+
+        // Режимы: только при проблемах, клавиша по кругу, «только FPS».
+        var calm = OverlayReading.Sample(); var hotR = OverlayReading.Sample(3, alarm: true);
+        var showAll = new OverlayOptions { Items = Enum.GetValues<OverlayItem>().Where(i => i != OverlayItem.Battery).ToList() };
+        Check("проблема видна: тревожный пример — есть, обычный — нет", HasProblem(hotR, showAll) && !HasProblem(calm, showAll));
+        Check("клавиша без круга: показать / спрятать", NextKeyState(false, false, false) == (true, false) && NextKeyState(true, false, false) == (false, false));
+        Check("клавиша по кругу: всё → только FPS → спрятан → всё",
+              NextKeyState(false, false, true) == (false, true) && NextKeyState(false, true, true) == (true, false) && NextKeyState(true, false, true) == (false, false));
+        Check("«только FPS»: в табличке один FPS (а нет FPS — первое показание)",
+              Shown(showAll, true, true).Items.SequenceEqual(new[] { OverlayItem.Fps }) && Shown(new OverlayOptions { Items = new() { OverlayItem.Gpu, OverlayItem.Cpu } }, false, true).Items.SequenceEqual(new[] { OverlayItem.Gpu }));
+        Check("у всех показаний есть значок", Enum.GetValues<OverlayItem>().All(i => Icon(i) != null && !Icon(i).Bounds.IsEmpty));
+
+        // issue #2 (1.6): «показывать всегда» и привязка к окну игры.
+        Check("по умолчанию: только в игре, угол экрана", !fresh.Always && !fresh.AnchorWindow);
+        var alw = new AppSettings();
+        new OverlayOptions { Enabled = true, Always = true, AnchorWindow = true }.Save(alw);
+        var alwBack = OverlayOptions.Load(alw);
+        Check("«всегда» и «угол окна игры» записываются и читаются", alwBack.Always && alwBack.AnchorWindow && alwBack.Clone().Always && alwBack.Clone().AnchorWindow);
+        Check("«всегда»: без игры, при свёрнутой игре и в другом окне — виден",
+              Decide(true, false, false, false, false, always: true) == OverlayState.Shown && Decide(true, true, true, true, false, always: true) == OverlayState.Shown
+              && Decide(true, true, false, false, false, always: true) == OverlayState.Shown);
+        Check("«всегда»: в игре клавиша по-прежнему прячет; выключенный оверлей не виден",
+              Decide(true, true, true, false, true, always: true) == OverlayState.HiddenByKey && Decide(false, false, false, false, false, always: true) == OverlayState.Off);
+        Check("без «всегда» — как раньше: нет игры — не виден", Decide(true, false, false, false, false) == OverlayState.NoGame);
+        Check("угол окна: окно внутри монитора — его область; ушло за край — обрезано; вне монитора — весь монитор",
+              ClipArea(100, 100, 900, 700, 0, 0, 1920, 1080) == (100, 100, 900, 700) && ClipArea(1500, 500, 2500, 1300, 0, 0, 1920, 1080) == (1500, 500, 1920, 1080)
+              && ClipArea(3000, 0, 3500, 500, 0, 0, 1920, 1080) == (0, 0, 1920, 1080));
 
         // Заряд устройств: по умолчанию «сам» — виден, если хотя бы у одного устройства известен заряд; выбор человека хранится отдельно.
         Check("заряд по умолчанию: есть устройства — виден, нет — не виден",
@@ -913,7 +1114,7 @@ public static class Overlay
                 foreach (bool column in new[] { false, true })
                 {
                     var view = new OverlayView();
-                    view.Show(OverlayReading.Sample(), new OverlayOptions { Size = size, Column = column, Items = Enum.GetValues<OverlayItem>().ToList() });
+                    view.Show(OverlayReading.Sample(), new OverlayOptions { Size = size, Layout = column ? "column" : "row", Items = Enum.GetValues<OverlayItem>().ToList() });
                     view.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
                     sizes[size + (column ? "-col" : "-row")] = view.DesiredSize;
                 }
@@ -929,6 +1130,31 @@ public static class Overlay
             var high = OverlayReading.Sample(); high.Fps = 288; high.Low1 = 199; high.GpuLoad = 100;
             v1.Show(high, opt); v1.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); double w2 = v1.DesiredSize.Width;
             Check($"ширина не прыгает при смене цифр ({w1:0.#} и {w2:0.#})", Math.Abs(w1 - w2) < 0.5);
+            Size Measure(OverlayOptions oo, OverlayReading rr = null)
+            {
+                var v = new OverlayView(); v.Show(rr ?? OverlayReading.Sample(), oo);
+                v.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); return v.DesiredSize;
+            }
+            var basic = new OverlayOptions { Items = OverlayOptions.DefaultItems.ToList() };
+            var szRow = Measure(basic);
+            var cmp = basic.Clone(); cmp.Layout = "compact";
+            Check("компактно — ниже, чем строкой", Measure(cmp).Height < szRow.Height * 0.8);
+            var xl = basic.Clone(); xl.Size = "xl"; var lg = basic.Clone(); lg.Size = "l";
+            Check("XL крупнее L", Measure(xl).Width > Measure(lg).Width && Measure(xl).Height > Measure(lg).Height);
+            var noLab = basic.Clone(); noLab.Labels = "none";
+            Check("без подписей — ниже", Measure(noLab).Height < szRow.Height);
+            foreach (var bk in OverlayOptions.Backings)
+                foreach (var lb in OverlayOptions.LabelModes)
+                    foreach (var lay in OverlayOptions.Layouts)
+                    {
+                        var all9 = new OverlayOptions { Backing = bk, Labels = lb, Layout = lay, Colors = "traffic", Graph = "fill", Items = Enum.GetValues<OverlayItem>().ToList() };
+                        var z = Measure(all9, OverlayReading.Sample(3, alarm: true));
+                        if (z.Width <= 0 || z.Height <= 0) Check($"вид {bk}/{lb}/{lay} собирается", false);
+                    }
+            Check("все сочетания подложки, подписей и раскладки собираются", true);
+            var wA = Measure(new OverlayOptions { Colors = "traffic", Items = OverlayOptions.DefaultItems.ToList() }, OverlayReading.Sample());
+            var wB = Measure(new OverlayOptions { Colors = "traffic", Items = OverlayOptions.DefaultItems.ToList() }, OverlayReading.Sample(3, alarm: true));
+            Check($"знак ▼ не раздвигает табличку ({wA.Width:0.#} и {wB.Width:0.#})", Math.Abs(wA.Width - wB.Width) < 0.5);
             sb.AppendLine("  размеры таблички (DIP, все показания): " + string.Join(", ", sizes.Select(k => $"{k.Key} {k.Value.Width:0}×{k.Value.Height:0}")));
             string dir = Environment.GetEnvironmentVariable("PULSEPC_OVERLAY_RENDER");
             if (!string.IsNullOrEmpty(dir))
@@ -980,7 +1206,7 @@ public static class Overlay
                     foreach (bool all in new[] { false, true })
                     {
                         if (all && size == "s") continue;
-                        var o = new OverlayOptions { Size = size, Column = column, Corner = "tr", Items = all ? Enum.GetValues<OverlayItem>().ToList() : OverlayOptions.DefaultItems.ToList() };
+                        var o = new OverlayOptions { Size = size, Layout = column ? "column" : "row", Corner = "tr", Items = all ? Enum.GetValues<OverlayItem>().ToList() : OverlayOptions.DefaultItems.ToList() };
                         RenderOne(Path.Combine(dir, $"{L.Code}-{bg}-{size}-{(column ? "col" : "row")}{(all ? "-all" : "")}.png"), picture, bg == "dark", o, OverlayReading.Sample(3));
                         count++;
                     }
@@ -993,10 +1219,26 @@ public static class Overlay
                 foreach (bool column in new[] { false, true })
                 {
                     RenderOne(Path.Combine(dir, $"{L.Code}-{bg}-{size}-{(column ? "col" : "row")}-battery.png"), picture, bg == "dark",
-                        new OverlayOptions { Size = size, Column = column }.WithBattery(true), OverlayReading.Sample(3));
+                        new OverlayOptions { Size = size, Layout = column ? "column" : "row" }.WithBattery(true), OverlayReading.Sample(3));
                     count++;
                 }
             count += 2;
+            // 1.6: наборы и виды (с тревогой, чтобы был виден светофор и знак ▼).
+            var looks = new List<(string Name, OverlayOptions O)>();
+            foreach (string id in OverlayOptions.Presets) { var po = new OverlayOptions(); po.ApplyPreset(id); looks.Add(("preset-" + id, po)); }
+            foreach (string bk in OverlayOptions.Backings) looks.Add(("backing-" + bk, new OverlayOptions { Backing = bk, Round = bk == "chips", Items = OverlayOptions.DefaultItems.Append(OverlayItem.Ping).ToList() }));
+            looks.Add(("labels-icons", new OverlayOptions { Labels = "icons", Items = Enum.GetValues<OverlayItem>().Where(i => i != OverlayItem.Battery).ToList() }));
+            looks.Add(("compact-traffic", new OverlayOptions { Layout = "compact", Colors = "traffic", Items = OverlayOptions.DefaultItems.Append(OverlayItem.Ping).ToList() }));
+            looks.Add(("col-traffic-cb", new OverlayOptions { Layout = "column", Colors = "traffic", ColorBlind = true, Items = OverlayOptions.DefaultItems.Append(OverlayItem.Ping).ToList() }));
+            looks.Add(("xl-capsule", new OverlayOptions { Size = "xl", Backing = "capsule", Items = new() { OverlayItem.Fps, OverlayItem.Low1 } }));
+            looks.Add(("graph-fill", new OverlayOptions { Graph = "fill", Layout = "column", Items = new() { OverlayItem.Fps, OverlayItem.FrameGraph } }));
+            looks.Add(("ink-segoe", new OverlayOptions { Ink = "cyan", Font = "segoe", Round = true }));
+            foreach (var (name, lo) in looks)
+                foreach (bool al in new[] { false, true })
+                {
+                    RenderOne(Path.Combine(dir, $"{L.Code}-{bg}-look-{name}{(al ? "-alarm" : "")}.png"), picture, bg == "dark", lo.WithBattery(true), OverlayReading.Sample(3, al));
+                    count++;
+                }
         }
         return $"{count} файлов в {dir}";
     }
@@ -1033,9 +1275,36 @@ public static class Overlay
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
+    [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MonitorInfo { public int Size; public RECT Monitor, Work; public uint Flags; }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MonitorInfoEx
+    {
+        public int Size; public RECT Monitor, Work; public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DevMode
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        public short SpecVersion, DriverVersion, Size, DriverExtra;
+        public int Fields, PositionX, PositionY, DisplayOrientation, DisplayFixedOutput;
+        public short Color, Duplex, YResolution, TTOption, Collate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FormName;
+        public short LogPixels;
+        public int BitsPerPel, PelsWidth, PelsHeight, DisplayFlags, DisplayFrequency;
+        public int IcmMethod, IcmIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfoEx(IntPtr monitor, ref MonitorInfoEx info);
+    [DllImport("user32.dll", EntryPoint = "EnumDisplaySettingsW", CharSet = CharSet.Unicode)] private static extern bool EnumDisplaySettings(string device, int mode, ref DevMode dm);
 
     private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
     private delegate bool MonitorEnumProc(IntPtr monitor, IntPtr hdc, IntPtr rect, IntPtr data);

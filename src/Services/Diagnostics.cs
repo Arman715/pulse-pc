@@ -6,7 +6,7 @@ namespace PulsePC.Services;
 
 /// <summary>
 /// Вид записей журнала Windows, которые можно «отметить как просмотренные»: одно правило отбора
-/// для «Диагностики», первичного осмотра, раздела «Драйвер» и сторожа.
+/// для «Диагностики», первичного осмотра, раздела «Сбои драйвера» и сторожа.
 /// </summary>
 public sealed class LogKind
 {
@@ -158,15 +158,15 @@ public static class Diagnostics
         // Синие экраны простыми словами: код, смысл, виновный драйвер по малому дампу (StabilityChecks, версия 1.5).
         try { found.AddRange(StabilityChecks.Bsod(settings)); } catch (Exception ex) { Log.Error("синие экраны", ex); }
 
-        // Видеодрайвер: здесь одна строка, подробный разбор — в разделе «Драйвер».
+        // Видеодрайвер: здесь одна строка, подробный разбор — в разделе «Сбои драйвера».
         int gpuErr = Count(LogMarks.Gpu, out var gpuLast, out _);
         if (gpuErr == 0) Add(Severity.Ok, L.T("Драйвер видеокарты без сбоев"), Period(LogMarks.Gpu));
         else
         {
             DateTime? installed = null;
             try { var main = GpuDriver.ReadAdapters().FirstOrDefault(); if (main != null) installed = GpuDriver.InstalledAt(main.Service, 4000); } catch { }
-            const string link = "sys:Драйвер";
-            string linkText = L.T("Что это за записи и что делать — в разделе «Драйвер»");
+            const string link = "sys:Сбои драйвера";
+            string linkText = L.T("Что это за записи и что делать — в разделе «Сбои драйвера»");
             if (installed != null && gpuLast < installed.Value)
                 Add(Severity.Info, L.T("Сбои драйвера видеокарты — только на прежней версии"),
                     L.F("Все записи — до {0:d MMMM}, когда поставили нынешний драйвер. На нём сбоев нет.", installed.Value),

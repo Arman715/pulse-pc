@@ -97,6 +97,40 @@ public static class SelfTest
             Check($"1 % low около 20 FPS (получено {r?.Low1:0.0})", r != null && Math.Abs(r.Low1 - 20) < 1);
             Check($"ряд по 5 секунд построен (точек {r?.Series.Length})", r != null && r.Series.Length >= 1 && r.Series.All(v => v > 80 && v < 100));
 
+            // --- Генерация кадров ×3 (метрики 2.x, метки Reflex): игра рисует кадр раз в 15 мс, на экран кадры выходят ровно раз в 5 мс,
+            // а вызовы Present идут пачками (13, 1, 1 мс). 1 % — по экрану (200 FPS), а не по пачкам; FPS игры — около 67. ---
+            var fg = new FpsCapture();
+            fg.Feed("Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,TimeInSeconds,MsBetweenPresents,MsInPresentAPI,MsBetweenDisplayChange,MsUntilDisplayed,MsBetweenSimulationStart");
+            double fc = 0;
+            for (int i = 0; i < 3000; i++)
+            {
+                bool real = i % 3 == 0;
+                double pm = real ? 13 : 1;
+                fc += pm / 1000;
+                fg.Feed(FormattableString.Invariant($"game.exe,1234,0x1,DXGI,0,0,1,Hardware: Independent Flip,{fc:0.0000},{pm:0.000},0.2,5.000,8.0,{(real ? "15.000" : "NA")}"));
+            }
+            var g = fg.Result();
+            Check($"генерация кадров замечена: ×{g?.GenFactor:0.0} (ожидалось ×3)", g != null && Math.Abs(g.GenFactor - 3) < 0.15);
+            Check($"FPS игры без генерации около 67 (получено {g?.AppAvg:0.0})", g != null && Math.Abs(g.AppAvg - 1000.0 / 15) < 8);
+            Check($"1 % при генерации — по кадрам на экране, около 200 FPS (получено {g?.Low1:0.0})", g != null && g.Low1 > 180);
+            var noGen = new FpsCapture();
+            noGen.Feed("Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,TimeInSeconds,MsBetweenPresents,MsInPresentAPI,MsBetweenDisplayChange,MsUntilDisplayed,MsBetweenSimulationStart");
+            double nc = 0;
+            for (int i = 0; i < 1000; i++) { nc += 0.01; noGen.Feed(FormattableString.Invariant($"game.exe,1,0x1,DXGI,0,0,1,Hardware: Independent Flip,{nc:0.0000},10.000,0.2,10.000,8.0,NA")); }
+            var ng = noGen.Result();
+            Check("без меток Reflex генерация не выдумывается", ng != null && ng.GenFactor == 1 && double.IsNaN(ng.AppAvg));
+            // Настоящий порядок столбцов PresentMon 2.6 (набор по умолчанию): время — TimeInMs, в миллисекундах. 144 FPS → живой FPS около 144, секунды целые.
+            foreach (var (head, scale, what) in new[] { ("TimeInMs", 1000.0, "миллисекунды"), ("TimeInSeconds", 1.0, "секунды"), ("CPUStartTime", 1.0, "секунды под именем миллисекунд") })
+            {
+                var pm = new FpsCapture();
+                pm.Feed($"Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,{head},MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsRenderPresentLatency,MsUntilDisplayed,MsPCLatency");
+                double pt = 5;
+                for (int i = 0; i < 1500; i++) { pt += 1 / 144.0; pm.Feed(FormattableString.Invariant($"game.exe,1,0x1,DXGI,0,0,1,Hardware: Independent Flip,{pt * scale:0.000000},NA,{1000 / 144.0:0.0000},{1000 / 144.0:0.0000},0.2,1.0,8.0,NA")); }
+                var pr = pm.Result();
+                Check($"PresentMon 2.6, время — {what}: живой FPS {pm.LiveFps:0}, средний {pr?.Avg:0}, секунд {pr?.PerSecond?.Count}, худший 1 % для оверлея {pm.Recent().Low1Fps:0}",
+                    Math.Abs(pm.LiveFps - 144) < 3 && pr != null && Math.Abs(pr.Avg - 144) < 1 && pr.PerSecond?.Count is >= 8 and <= 11 && Math.Abs(pm.Recent().Low1Fps - 144) < 3);
+            }
+
             // Правило с небезопасным путём не должно ничего считать и удалять.
             Check("правило с запрещённым путём ничего не делает", Cleaner.RunRule(new CleanRule(user), true) == 0 && Directory.Exists(user));
 
@@ -106,7 +140,7 @@ public static class SelfTest
             if (!fans.StartsWith("OK")) failed++;
 
             // --- Откат настроек Windows и сетевой карты: разбор копий, кавычки PowerShell (чистые функции, система не трогается) ---
-            foreach (var (name, run) in new (string, Func<string>)[] { ("Настройки Windows", Tweaks.SelfTest), ("Сетевая карта", NetPower.SelfTest), ("Игры, добавленные вручную", GameDetector.SelfTest), ("Пинг и сохранение сессий", SessionChecks.SelfTest), ("Оверлей", Overlay.SelfTest), ("Осторожный режим (античит)", AntiCheat.SelfTest), ("Заряд устройств", DeviceBattery.SelfTest), ("Записи журналов: что значит и что делать", LogDetails.SelfTest) })
+            foreach (var (name, run) in new (string, Func<string>)[] { ("Настройки Windows", Tweaks.SelfTest), ("Сетевая карта", NetPower.SelfTest), ("Игры, добавленные вручную", GameDetector.SelfTest), ("Пинг и сохранение сессий", SessionChecks.SelfTest), ("Оверлей", Overlay.SelfTest), ("Осторожный режим (античит)", AntiCheat.SelfTest), ("Заряд устройств", DeviceBattery.SelfTest), ("Подсветка", Lighting.SelfTest), ("Когда запускали программы", ProgramUsage.SelfTest), ("Оптимизация во весь экран", FullscreenOpt.SelfTest),("Стили оформления", PulsePC.Styles.StyleChecks.SelfTest),("Записи журналов: что значит и что делать", LogDetails.SelfTest),("Температура процессора (MSI Afterburner)", Afterburner.SelfTest), ("Драйверы", DriverCheck.SelfTest), ("Сцена подсветки", LightScene.SelfTest) })
             {
                 string res = run();
                 log.AppendLine().AppendLine(name + ": " + res.Replace("\n", "\n  "));
@@ -267,6 +301,24 @@ public static class SelfTest
             string text = File.ReadAllText(kv);
             Check($"Source 2: изменено {s.Changes.Count} (ожидалось 2), Reflex не тронут",
                 s.Changes.Count == 2 && text.Contains("\"setting.mat_vsync\"\t\t\"0\"") && text.Contains("\"setting.r_citadel_motion_blur\"\t\t\"0\"") && text.Contains("\"setting.r_low_latency\"\t\t\"1\""));
+
+            // CS2 хранит настройки в папке Steam у аккаунта (userdata\<аккаунт>\730\local\cfg\cs2_video.txt), а не в папке игры.
+            string steam = Path.Combine(dir, "Steam"), cs2 = Path.Combine(steam, "steamapps", "common", "Counter-Strike Global Offensive");
+            Directory.CreateDirectory(Path.Combine(cs2, "game", "bin"));
+            Directory.CreateDirectory(Path.Combine(cs2, "game", "csgo", "cfg"));
+            File.WriteAllText(Path.Combine(steam, "steamapps", "appmanifest_730.acf"), "\"AppState\"\n{\n\t\"appid\"\t\t\"730\"\n\t\"name\"\t\t\"Counter-Strike 2\"\n\t\"installdir\"\t\t\"Counter-Strike Global Offensive\"\n}\n");
+            Check("CS2: номер игры Steam по папке установки", GameTuning.SteamAppId(cs2) == "730" && GameTuning.SteamAppId(dir) == null);
+            Check("CS2: без файла настроек — ничего не найдено", GameTuning.Source2Config(cs2, steam) == null);
+            string oldUser = Path.Combine(steam, "userdata", "111", "730", "local", "cfg"), newUser = Path.Combine(steam, "userdata", "222", "730", "local", "cfg");
+            Directory.CreateDirectory(oldUser); Directory.CreateDirectory(newUser);
+            File.WriteAllText(Path.Combine(oldUser, "cs2_video.txt"), "\"video.cfg\"\n{\n}\n");
+            File.WriteAllText(Path.Combine(newUser, "cs2_video.txt"), "\"video.cfg\"\n{\n\t\"setting.mat_vsync\"\t\t\"1\"\n\t\"setting.r_low_latency\"\t\t\"0\"\n\t\"setting.videocfg_ao_detail\"\t\t\"2\"\n}\n");
+            File.SetLastWriteTimeUtc(Path.Combine(oldUser, "cs2_video.txt"), DateTime.UtcNow.AddDays(-3));
+            Check("CS2: берётся cs2_video.txt аккаунта, игравшего последним",
+                string.Equals(GameTuning.Source2Config(cs2, steam), Path.Combine(newUser, "cs2_video.txt"), StringComparison.OrdinalIgnoreCase));
+            var c2 = GameTuning.ForFile("selftest-tune", "kv", Path.Combine(newUser, "cs2_video.txt"), null, GameTuning.Performance);
+            Check($"CS2: советы по cs2_video.txt ({string.Join(", ", c2.Changes.Select(c => c.Key))})",
+                c2.Changes.Any(c => c.Key == "setting.mat_vsync") && c2.Changes.Any(c => c.Key == "setting.videocfg_ao_detail" && c.To == "1"));
         }
         finally
         {

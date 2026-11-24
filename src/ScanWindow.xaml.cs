@@ -23,7 +23,7 @@ public partial class ScanWindow : Window
     /// <summary>Нажата ссылка «Открыть раздел»: номер страницы главного окна. Окно после этого закрывается.</summary>
     public event Action<int> NavigateRequested;
 
-    /// <summary>Нажата ссылка на раздел вкладки «Система» («Драйвер», «Питание»…). Окно после этого закрывается.</summary>
+    /// <summary>Нажата ссылка на раздел вкладки «Система» («Драйверы», «Питание»…). Окно после этого закрывается.</summary>
     public event Action<string> SectionRequested;
 
     /// <summary>Осмотр закончен и результаты показаны (не вызывается, если окно закрыли раньше).</summary>

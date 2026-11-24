@@ -76,17 +76,30 @@ public sealed class OverlayWindow : Window
 }
 
 /// <summary>
-/// Табличка оверлея: подписи мелко, светлые цифры Bahnschrift на тёмной полупрозрачной подложке; строкой или столбиком,
-/// три размера. Не зависит от темы программы (поверх игры всегда тёмная). Красный — только тревога. Без анимаций.
-/// Тот же элемент — в предпросмотре раздела «Оверлей».
+/// Табличка оверлея — тот же элемент в окне оверлея, в предпросмотре и в плитках наборов раздела «Оверлей».
+/// Вид задают настройки: подложка (нет / плашка / капсула / чипы), подписи (коротко / значки / без), раскладка (строкой /
+/// столбиком / компактно), четыре размера, шрифт и цвет цифр, раскраска (только тревога / светофор / без цвета), обводка.
+/// Не зависит от темы программы (поверх игры всегда тёмная подложка). Без анимаций; красное всегда со знаком ▼,
+/// чтобы читалось не только цветом. Полупрозрачной бывает только подложка, текст — всегда сплошной.
 /// </summary>
 public sealed class OverlayView : Border
 {
-    private static readonly FontFamily Din = new("Bahnschrift");
-    private static readonly Brush ValueBrush = Frozen(Theme.DarkColorOf("Ink1"));
-    private static readonly Brush UnitBrush = Frozen(Theme.DarkColorOf("Ink2"));
     private static readonly Brush LabelBrush = Frozen(Theme.DarkColorOf("Ink2"));
     private static readonly Brush AlarmBrush = Frozen(Theme.DarkColorOf("Accent"));
+    // Светофор: обычный и для дальтоников (голубой / жёлтый / оранжевый — различаются и по яркости).
+    private static readonly Brush GoodBrush = Frozen(Color.FromRgb(0x5B, 0xE0, 0x8A)), WarnBrush = Frozen(Color.FromRgb(0xF5, 0xC5, 0x42)), BadBrush = Frozen(Color.FromRgb(0xFF, 0x5E, 0x57));
+    private static readonly Brush CbGoodBrush = Frozen(Color.FromRgb(0x56, 0xB4, 0xE9)), CbWarnBrush = Frozen(Color.FromRgb(0xF0, 0xE4, 0x42)), CbBadBrush = Frozen(Color.FromRgb(0xFF, 0x8A, 0x3D));
+
+    /// <summary>Цвета цифр на выбор (сплошные, хорошо читаются на тёмной подложке и с обводкой).</summary>
+    public static Color InkColor(string ink) => ink switch
+    {
+        "warm" => Color.FromRgb(0xF6, 0xE7, 0xCF),
+        "green" => Color.FromRgb(0x7C, 0xFC, 0x9A),
+        "cyan" => Color.FromRgb(0x7F, 0xE3, 0xF0),
+        "yellow" => Color.FromRgb(0xFF, 0xE2, 0x7A),
+        "pink" => Color.FromRgb(0xFF, 0x9C, 0xCF),
+        _ => Theme.DarkColorOf("Ink1"),
+    };
 
     /// <summary>Размер: число, подпись, поля, промежуток между показаниями, график.</summary>
     private readonly record struct Metrics(double Value, double Label, double PadX, double PadY, double Gap, double GraphW, double GraphH);
@@ -95,11 +108,40 @@ public sealed class OverlayView : Border
     {
         "s" => new(14, 9, 8, 5, 12, 72, 15),
         "l" => new(26, 12, 14, 10, 22, 132, 28),
+        "xl" => new(34, 14, 18, 12, 28, 170, 36),
         _ => new(18, 10, 10, 7, 16, 96, 20),
     };
 
+    /// <summary>
+    /// Табличка в стиле оформления (набор «Как в программе» при выбранном стиле, как на утверждённой странице стилей):
+    /// подложка и рамка стиля, цвет подписей, у «Аркады» — мятные цифры FPS, у «Вулкана» — тлеющая нижняя кромка,
+    /// у «Сакуры» — скругление, у «Орбиты» — угловые скобки. Цвета тревоги и светофора — общие, как у всех наборов.
+    /// </summary>
+    private sealed record Skin(Color Base, Color Line, double LineAlpha, Color Label, Color? Fps, double Round, Color? Bottom, bool Brackets);
+
+    private static Skin SkinOf(OverlayOptions o)
+    {
+        if (o.Preset != "app" || Theme.Style == null) return null;
+        static Color C(string hex) => (Color)ColorConverter.ConvertFromString(hex);
+        return Theme.Style.Id switch
+        {
+            "arcade" => new Skin(C("#140F1F"), C("#5FE3C4"), 0.45, C("#A194B7"), C("#5FE3C4"), 0, null, false),
+            "sakura" => new Skin(C("#1D1519"), C("#F07AA6"), 0.4, C("#AA919B"), null, 12, null, false),
+            "volcano" => new Skin(C("#151112"), C("#382F2E"), 1, C("#A6958A"), null, 4, C("#FF7A3A"), false),
+            "orbit" => new Skin(C("#0A0F15"), C("#3A4856"), 0, C("#7F91A0"), null, 0, null, true),
+            _ => null,
+        };
+    }
+
+    private Skin skin;
+    private Brush labelBrush = LabelBrush, fpsBrush;
+
     private string built;
     private Metrics m;
+    private OverlayOptions look = new();
+    private Brush ink, unit, good, warn, bad;
+    private FontFamily font;
+    private FontWeight weight;
     private readonly List<(OverlayItem Item, TextBlock Value)> values = new();
     private FrameGraph graph;
     private BatteryStrip battery;
@@ -111,12 +153,13 @@ public sealed class OverlayView : Border
         return b;
     }
 
-    /// <summary>Показать числа. Табличка пересобирается, только если поменялись настройки или язык.</summary>
+    /// <summary>Показать числа. Табличка пересобирается, только если поменялись настройки вида или язык.</summary>
     public void Show(OverlayReading r, OverlayOptions o)
     {
-        string key = string.Join(",", o.Items.OrderBy(x => x)) + "|" + o.Size + "|" + o.Column + "|" + o.Opacity + "|" + L.Code;
+        var map = o.LookMap();
+        string key = string.Join("|", map.Select(kv => kv.Key + "=" + kv.Value)) + "|" + string.Join(",", o.Items) + "|" + o.ColorBlind + "|" + L.Code;
         if (key != built) Build(o, key);
-        foreach (var (item, tb) in values) Fill(tb, Overlay.Segments(item, r), m.Value);
+        foreach (var (item, tb) in values) Fill(tb, Overlay.Segments(item, r, look), m.Value, fps: item == OverlayItem.Fps);
         graph?.SetData(r.FrameMs);
         battery?.SetData(r.Charges);
     }
@@ -124,96 +167,263 @@ public sealed class OverlayView : Border
     private void Build(OverlayOptions o, string key)
     {
         built = key;
+        look = o.Clone();
         m = For(o.Size);
         values.Clear();
         graph = null;
         battery = null;
+        skin = SkinOf(o);
+        labelBrush = skin != null ? Frozen(skin.Label) : LabelBrush;
+        ink = Frozen(InkColor(o.Ink));
+        unit = o.Ink == "white" ? labelBrush : Frozen(Mix(InkColor(o.Ink), Theme.DarkColorOf("Ink2"), 0.45));
+        fpsBrush = skin?.Fps is Color fc && o.Ink == "white" ? Frozen(fc) : null;
+        (good, warn, bad) = o.ColorBlind ? (CbGoodBrush, CbWarnBrush, CbBadBrush) : (GoodBrush, WarnBrush, o.Colors == "traffic" ? BadBrush : AlarmBrush);
+        (font, weight) = o.Font switch
+        {
+            "segoe" => (new FontFamily("Segoe UI Variable Display, Segoe UI"), FontWeights.SemiBold),
+            "mono" => (new FontFamily("Consolas"), FontWeights.Bold),
+            _ => (new FontFamily("Bahnschrift"), FontWeights.SemiBold),
+        };
+
         double alpha = Math.Clamp(o.Opacity, 30, 100) / 100.0;
-        Background = Frozen(Theme.DarkColorOf("Base"), alpha);
-        BorderBrush = Frozen(Theme.DarkColorOf("LineStrong"), alpha);
-        BorderThickness = new Thickness(1);
-        Padding = new Thickness(m.PadX, m.PadY, m.PadX, m.PadY);
+        bool plate = o.Backing is "plate" or "capsule";
+        Background = plate ? Frozen(skin?.Base ?? Theme.DarkColorOf("Base"), alpha) : Brushes.Transparent;
+        BorderBrush = plate && o.Border ? Frozen(skin?.Line ?? Theme.DarkColorOf("LineStrong"), alpha * (skin?.LineAlpha ?? 1)) : null;
+        BorderThickness = plate && o.Border ? new Thickness(1, 1, 1, skin?.Bottom != null ? 2 : 1) : new Thickness(0);
+        if (plate && o.Border && skin?.Bottom is Color bottom)
+        {
+            // Нижняя кромка своим цветом: рамка — градиентом с резкой границей у самого низа.
+            double h = 1.0 - 2.0 / Math.Max(24, m.Value * 2 + m.PadY * 2);
+            var edge = Frozen(skin.Line, alpha);
+            BorderBrush = new LinearGradientBrush(new GradientStopCollection
+            {
+                new(((SolidColorBrush)edge).Color, 0), new(((SolidColorBrush)edge).Color, h), new(bottom, h), new(bottom, 1),
+            }, 90);
+            BorderBrush.Freeze();
+        }
+        CornerRadius = new CornerRadius(o.Backing == "capsule" ? Math.Min(m.Value * 0.9 + m.PadY, 24) : plate && skin != null ? skin.Round : o.Round && plate ? 8 : 0);
+        Padding = o.Backing == "plate" || o.Backing == "capsule"
+            ? new Thickness(o.Backing == "capsule" ? m.PadX * 1.6 : m.PadX, m.PadY, o.Backing == "capsule" ? m.PadX * 1.6 : m.PadX, m.PadY)
+            : new Thickness(2);
         SnapsToDevicePixels = true;
 
-        var items = o.Items.Distinct().OrderBy(x => x).ToList();
+        var items = o.Items.Distinct().ToList();
+        var cells = items.Select(i => (Item: i, Label: MakeLabel(i), Value: MakeValue(i, o.Column ? HorizontalAlignment.Right : HorizontalAlignment.Left))).ToList();
+
         if (o.Column)
         {
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            for (int i = 0; i < items.Count; i++)
+            for (int i = 0; i < cells.Count; i++)
             {
                 grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                var label = MakeLabel(items[i]);
-                label.VerticalAlignment = VerticalAlignment.Center;
-                label.Margin = new Thickness(0, 0, m.Gap, 0);
-                Grid.SetRow(label, i);
-                grid.Children.Add(label);
-                var value = MakeValue(items[i], HorizontalAlignment.Right);
-                value.Margin = new Thickness(0, i == 0 ? 0 : m.Value * 0.12, 0, 0);
-                Grid.SetRow(value, i); Grid.SetColumn(value, 1);
-                grid.Children.Add(value);
+                var row = Chip(Pair(cells[i].Label, cells[i].Value, column: true), i, cells.Count, vertical: true);
+                Grid.SetRow(row, i); Grid.SetColumnSpan(row, 2);
+                grid.Children.Add(row);
             }
             Child = grid;
         }
         else
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal };
-            for (int i = 0; i < items.Count; i++)
-            {
-                var cell = new StackPanel { Margin = new Thickness(i == 0 ? 0 : m.Gap, 0, 0, 0) };
-                cell.Children.Add(MakeLabel(items[i]));
-                cell.Children.Add(MakeValue(items[i], HorizontalAlignment.Left));
-                row.Children.Add(cell);
-            }
+            for (int i = 0; i < cells.Count; i++)
+                row.Children.Add(Chip(o.Layout == "compact" ? Inline(cells[i].Label, cells[i].Value) : Stack(cells[i].Label, cells[i].Value), i, cells.Count, vertical: false));
             Child = row;
         }
+        if (o.OutlineOn && o.Backing == "none" && Child != null) Child.Effect = HaloEffect;
+        if (skin?.Brackets == true && plate && Child != null) { var inner = Child; Child = null; Child = Brackets(inner, Frozen(skin.Line)); }
     }
 
-    private TextBlock MakeLabel(OverlayItem item) => new()
+    /// <summary>Угловые скобки «Орбиты»: по уголку слева сверху и справа снизу, на краю подложки (поверх отступа).</summary>
+    private FrameworkElement Brackets(UIElement content, Brush stroke)
     {
-        Text = Overlay.Label(item),
-        FontFamily = Din, FontWeight = FontWeights.SemiBold, FontSize = m.Label,
-        Foreground = LabelBrush,
-        Margin = new Thickness(0, 0, 0, m.Label * 0.1),
-    };
+        var g = new Grid();
+        g.Children.Add(content);
+        foreach (bool first in new[] { true, false })
+        {
+            var corner = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(first ? "M0,7 L0,0 L7,0" : "M0,7 L7,7 L7,0"), Stroke = stroke, StrokeThickness = 1.2,
+                Width = 7, Height = 7, Stretch = Stretch.None, SnapsToDevicePixels = true,
+                HorizontalAlignment = first ? HorizontalAlignment.Left : HorizontalAlignment.Right,
+                VerticalAlignment = first ? VerticalAlignment.Top : VerticalAlignment.Bottom,
+                Margin = first ? new Thickness(-Padding.Left + 1, -Padding.Top + 1, 0, 0) : new Thickness(0, 0, -Padding.Right + 1, -Padding.Bottom + 1),
+                IsHitTestVisible = false,
+            };
+            g.Children.Add(corner);
+        }
+        return g;
+    }
+
+    private static Color Mix(Color a, Color b, double t) =>
+        Color.FromRgb((byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
+
+    /// <summary>Обёртка показания: у «чипов» — своя плашка, у остальных — отступ между показаниями.</summary>
+    private FrameworkElement Chip(FrameworkElement content, int index, int count, bool vertical)
+    {
+        double gap = look.Backing == "chips" ? m.Gap * 0.4 : m.Gap;
+        var margin = vertical
+            ? new Thickness(0, index == 0 ? 0 : (look.Backing == "chips" ? gap : m.Value * 0.12), 0, 0)
+            : new Thickness(index == 0 ? 0 : gap, 0, 0, 0);
+        if (look.Backing != "chips") { content.Margin = margin; if (look.OutlineOn) content.Effect = CellEffect; return content; }
+        double alpha = Math.Clamp(look.Opacity, 30, 100) / 100.0;
+        return new Border
+        {
+            Child = content, Margin = margin,
+            Background = Frozen(Theme.DarkColorOf("Base"), alpha),
+            BorderBrush = look.Border ? Frozen(Theme.DarkColorOf("LineStrong"), alpha) : null,
+            BorderThickness = new Thickness(look.Border ? 1 : 0),
+            CornerRadius = new CornerRadius(look.Round ? 6 : 2),
+            Padding = new Thickness(m.PadX * 0.8, m.PadY * 0.6, m.PadX * 0.8, m.PadY * 0.6),
+            SnapsToDevicePixels = true,
+        };
+    }
+
+    /// <summary>Строкой: подпись над числом.</summary>
+    private static FrameworkElement Stack(FrameworkElement label, FrameworkElement value)
+    {
+        var cell = new StackPanel();
+        if (label != null) cell.Children.Add(label);
+        cell.Children.Add(value);
+        return cell;
+    }
+
+    /// <summary>Компактно: подпись слева от числа, в одну строку.</summary>
+    private FrameworkElement Inline(FrameworkElement label, FrameworkElement value)
+    {
+        var cell = new StackPanel { Orientation = Orientation.Horizontal };
+        if (label != null)
+        {
+            label.VerticalAlignment = VerticalAlignment.Center;
+            label.Margin = new Thickness(0, 0, m.Label * 0.5, 0);
+            cell.Children.Add(label);
+        }
+        value.VerticalAlignment = VerticalAlignment.Center;
+        cell.Children.Add(value);
+        return cell;
+    }
+
+    /// <summary>Столбиком: подпись слева, число справа.</summary>
+    private FrameworkElement Pair(FrameworkElement label, FrameworkElement value, bool column)
+    {
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "L" });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        if (label != null)
+        {
+            label.VerticalAlignment = VerticalAlignment.Center;
+            label.Margin = new Thickness(0, 0, m.Gap, 0);
+            g.Children.Add(label);
+        }
+        Grid.SetColumn(value, 1);
+        g.Children.Add(value);
+        Grid.SetIsSharedSizeScope(g, false);
+        return g;
+    }
+
+    private FrameworkElement MakeLabel(OverlayItem item)
+    {
+        if (look.Labels == "none") return null;
+        if (look.Labels == "icons")
+        {
+            if (item == OverlayItem.Battery) return null;      // у заряда значки устройств уже есть
+            var icon = new System.Windows.Shapes.Path
+            {
+                Data = Overlay.Icon(item), Stroke = labelBrush, StrokeThickness = 1.5, Stretch = Stretch.Uniform,
+                StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                Width = m.Label * 1.45, Height = m.Label * 1.45, HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 0, 0, m.Label * 0.2),
+            };
+            Outline(icon);
+            return icon;
+        }
+        var tb = new TextBlock
+        {
+            Text = Overlay.Label(item),
+            FontFamily = new FontFamily("Bahnschrift"), FontWeight = FontWeights.SemiBold, FontSize = m.Label,
+            Foreground = labelBrush,
+            Margin = new Thickness(0, 0, 0, m.Label * 0.1),
+        };
+        Outline(tb);
+        return tb;
+    }
+
+    /// <summary>Обводка: тёмный ореол вокруг цифр и подписей — без подложки цифры не теряются на снегу и небе.</summary>
+    private void Outline(UIElement e)
+    {
+        if (!look.OutlineOn) return;
+        e.Effect = OutlineEffect;
+    }
+
+    // Обводка в три слоя (тени складываются): у надписи и у ячейки — плотный тёмный край, у всей таблички — мягкий ореол.
+    // Одна тень WPF с маленьким размытием получается слишком бледной, на снегу цифры всё равно терялись.
+    private static readonly System.Windows.Media.Effects.DropShadowEffect OutlineEffect = MakeOutline(2, 1);
+    private static readonly System.Windows.Media.Effects.DropShadowEffect CellEffect = MakeOutline(2.5, 1);
+    private static readonly System.Windows.Media.Effects.DropShadowEffect HaloEffect = MakeOutline(7, 0.7);
+    private static System.Windows.Media.Effects.DropShadowEffect MakeOutline(double blur, double opacity)
+    {
+        var fx = new System.Windows.Media.Effects.DropShadowEffect { Color = Colors.Black, ShadowDepth = 0, BlurRadius = blur, Opacity = opacity, RenderingBias = System.Windows.Media.Effects.RenderingBias.Quality };
+        fx.Freeze();
+        return fx;
+    }
 
     private FrameworkElement MakeValue(OverlayItem item, HorizontalAlignment align)
     {
         if (item == OverlayItem.FrameGraph)
         {
-            graph = new FrameGraph { Width = m.GraphW, Height = m.Value * 1.05, HorizontalAlignment = align, VerticalAlignment = VerticalAlignment.Center };
+            graph = new FrameGraph(look.Graph, InkColor(look.Ink), look.Colors == "none" ? InkColor(look.Ink) : ((SolidColorBrush)bad).Color)
+            { Width = m.GraphW, Height = m.Value * 1.05, HorizontalAlignment = align, VerticalAlignment = VerticalAlignment.Center };
+            Outline(graph);
             return graph;
         }
         if (item == OverlayItem.Battery)
         {
-            battery = new BatteryStrip(m.Value, ValueBrush, UnitBrush, AlarmBrush) { HorizontalAlignment = align };
+            battery = new BatteryStrip(m.Value, ink, unit, look.Colors == "none" ? ink : bad, font, weight) { HorizontalAlignment = align };
+            Outline(battery);
             return battery;
         }
         var tb = new TextBlock
         {
-            FontFamily = Din, FontWeight = FontWeights.SemiBold, FontSize = m.Value, Foreground = ValueBrush,
+            FontFamily = font, FontWeight = weight, FontSize = m.Value, Foreground = ink,
             HorizontalAlignment = align, TextAlignment = align == HorizontalAlignment.Right ? TextAlignment.Right : TextAlignment.Left,
         };
         Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
-        // Ширина — по самому широкому значению: цифры меняются, а табличка не «прыгает».
-        Fill(tb, Overlay.Widest(item), m.Value);
+        // Ширина — по самому широкому значению (со знаком ▼, если показание бывает красным): цифры меняются, а табличка не «прыгает».
+        Fill(tb, Overlay.Widest(item), m.Value, widest: CanBeRed(item));
         tb.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         tb.MinWidth = Math.Ceiling(tb.DesiredSize.Width);
+        Outline(tb);
         values.Add((item, tb));
         return tb;
     }
 
-    private static void Fill(TextBlock tb, Overlay.Seg[] segs, double size)
+    private bool CanBeRed(OverlayItem item) => item is OverlayItem.Fps or OverlayItem.Gpu or OverlayItem.Ping
+        || (item == OverlayItem.Low1 && look.Colors == "traffic");
+
+    private Brush ColorOf(Overlay.Seg s) => look.Colors switch
+    {
+        "traffic" => s.Level switch { Overlay.Lv.Good => good, Overlay.Lv.Warn => warn, Overlay.Lv.Bad => bad, _ => ink },
+        "none" => ink,
+        _ => s.Alarm ? bad : ink,
+    };
+
+    private bool Down(Overlay.Seg s) => look.Colors == "traffic" ? s.Level == Overlay.Lv.Bad : s.Alarm;
+
+    private void Fill(TextBlock tb, Overlay.Seg[] segs, double size, bool widest = false, bool fps = false)
     {
         tb.Inlines.Clear();
         for (int i = 0; i < segs.Length; i++)
         {
             var s = segs[i];
-            if (i > 0) tb.Inlines.Add(new Run(" "));
-            tb.Inlines.Add(new Run(s.Text) { Foreground = s.Alarm ? AlarmBrush : ValueBrush });
+            var brush = ColorOf(s);
+            if (fps && i == 0 && fpsBrush != null && brush == ink) brush = fpsBrush;     // «Аркада»: FPS как на табло
+            if (i > 0) tb.Inlines.Add(new Run(" "));
+            if (Down(s) || (widest && i == 0))
+                tb.Inlines.Add(new Run("▼ ") { FontSize = size * 0.55, Foreground = widest && !Down(s) ? Brushes.Transparent : brush, BaselineAlignment = BaselineAlignment.Center });
+            tb.Inlines.Add(new Run(s.Text) { Foreground = brush });
             if (s.Unit.Length > 0)
-                tb.Inlines.Add(new Run(" " + s.Unit) { FontSize = size * 0.62, Foreground = s.Alarm ? AlarmBrush : UnitBrush });
+                tb.Inlines.Add(new Run(" " + s.Unit) { FontSize = size * 0.62, Foreground = brush == ink ? unit : brush });
         }
     }
 }
@@ -226,11 +436,15 @@ public sealed class BatteryStrip : StackPanel
 {
     private readonly double size;
     private readonly Brush value, unit, alarm;
+    private readonly FontFamily font;
+    private readonly FontWeight weight;
     private string shown;
 
-    public BatteryStrip(double size, Brush value, Brush unit, Brush alarm)
+    public BatteryStrip(double size, Brush value, Brush unit, Brush alarm, FontFamily font = null, FontWeight? weight = null)
     {
         this.size = size; this.value = value; this.unit = unit; this.alarm = alarm;
+        this.font = font ?? new FontFamily("Bahnschrift");
+        this.weight = weight ?? FontWeights.SemiBold;
         Orientation = Orientation.Horizontal;
         VerticalAlignment = VerticalAlignment.Center;
         SnapsToDevicePixels = true;
@@ -251,7 +465,8 @@ public sealed class BatteryStrip : StackPanel
         for (int i = 0; i < charges.Length; i++)
         {
             var c = charges[i];
-            var brush = DeviceBattery.IsLow(c) ? alarm : value;
+            bool low = DeviceBattery.IsLow(c);
+            var brush = low ? alarm : value;
             Children.Add(new System.Windows.Shapes.Path
             {
                 Data = DeviceBattery.Icon(c.Kind), Stroke = brush, StrokeThickness = Math.Max(1.1, size / 13),
@@ -259,8 +474,8 @@ public sealed class BatteryStrip : StackPanel
                 Stretch = Stretch.Uniform, Width = size * 0.92, Height = size * 0.92, VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(i == 0 ? 0 : size * 0.6, 0, size * 0.22, 0),
             });
-            var tb = Text((c.Approx ? "≈" : "") + Overlay.Whole(c.Percent ?? double.NaN), brush);
-            tb.Inlines.Add(new Run(" %") { FontSize = size * 0.62, Foreground = DeviceBattery.IsLow(c) ? alarm : unit });
+            var tb = Text((low ? "▼ " : "") + (c.Approx ? "≈" : "") + Overlay.Whole(c.Percent ?? double.NaN), brush);
+            tb.Inlines.Add(new Run(" %") { FontSize = size * 0.62, Foreground = low ? alarm : unit });
             Children.Add(tb);
             if (c.Charging == true)
                 Children.Add(new System.Windows.Shapes.Path
@@ -273,11 +488,7 @@ public sealed class BatteryStrip : StackPanel
 
     private TextBlock Text(string text, Brush brush)
     {
-        var tb = new TextBlock
-        {
-            FontFamily = new FontFamily("Bahnschrift"), FontWeight = FontWeights.SemiBold, FontSize = size, Foreground = brush,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
+        var tb = new TextBlock { FontFamily = font, FontWeight = weight, FontSize = size, Foreground = brush, VerticalAlignment = VerticalAlignment.Center };
         Typography.SetNumeralAlignment(tb, FontNumeralAlignment.Tabular);
         tb.Inlines.Add(new Run(text));
         return tb;
@@ -286,14 +497,30 @@ public sealed class BatteryStrip : StackPanel
 
 /// <summary>
 /// Мини-график времени кадра за ~10 с: в каждом отрезке — самый долгий кадр. Пунктир — обычное время кадра,
-/// красные отметки — рывки (кадр вдвое дольше обычного и дольше хотя бы на 8 мс, как в отчёте о сессии).
+/// отметки цветом тревоги — рывки (кадр вдвое дольше обычного и дольше хотя бы на 8 мс, как в отчёте о сессии).
+/// Вид: линия, линия с заливкой или столбики.
 /// </summary>
 public sealed class FrameGraph : FrameworkElement
 {
-    private static readonly Pen LinePen = MakePen(Theme.DarkColorOf("Ink1"), 1.2);
-    private static readonly Pen NormalPen = MakePen(Theme.DarkColorOf("Ink4"), 1, dashed: true);
-    private static readonly Pen SpikePen = MakePen(Theme.DarkColorOf("Accent"), 1.6);
+    private readonly Pen linePen, normalPen, spikePen;
+    private readonly Brush fill, bars, spikeBars;
+    private readonly string style;
     private float[] data = Array.Empty<float>();
+
+    public FrameGraph() : this("line", Theme.DarkColorOf("Ink1"), Theme.DarkColorOf("Accent")) { }
+
+    public FrameGraph(string style, Color ink, Color spike)
+    {
+        this.style = style ?? "line";
+        linePen = MakePen(ink, 1.2);
+        normalPen = MakePen(Theme.DarkColorOf("Ink4"), 1, dashed: true);
+        spikePen = MakePen(spike, 1.6);
+        fill = Freeze(new SolidColorBrush(Color.FromArgb(0x55, ink.R, ink.G, ink.B)));
+        bars = Freeze(new SolidColorBrush(ink));
+        spikeBars = Freeze(new SolidColorBrush(spike));
+    }
+
+    private static Brush Freeze(Brush b) { b.Freeze(); return b; }
 
     private static Pen MakePen(Color c, double w, bool dashed = false)
     {
@@ -317,7 +544,7 @@ public sealed class FrameGraph : FrameworkElement
         var valid = data.Where(v => !float.IsNaN(v) && v > 0).ToArray();
         if (valid.Length < 2)
         {
-            dc.DrawLine(NormalPen, new Point(0, h / 2), new Point(w, h / 2));
+            dc.DrawLine(normalPen, new Point(0, h / 2), new Point(w, h / 2));
             return;
         }
         var sorted = valid.OrderBy(v => v).ToArray();
@@ -325,28 +552,58 @@ public sealed class FrameGraph : FrameworkElement
         double top = Math.Max(sorted[^1], normal * 2.5) * 1.05;
         double Y(double v) => h - Math.Min(v, top) / top * (h - 1) - 0.5;
         double step = data.Length > 1 ? w / (data.Length - 1) : w;
-        dc.DrawLine(NormalPen, new Point(0, Y(normal)), new Point(w, Y(normal)));
 
-        var geo = new StreamGeometry();
-        using (var g = geo.Open())
+        if (style == "bars")
         {
-            bool open = false;
+            double bw = Math.Max(1, w / data.Length - 1);
             for (int i = 0; i < data.Length; i++)
             {
                 float v = data[i];
-                if (float.IsNaN(v) || v <= 0) { open = false; continue; }
-                var p = new Point(i * step, Y(v));
-                if (!open) { g.BeginFigure(p, false, false); open = true; }
-                else g.LineTo(p, true, true);
+                if (float.IsNaN(v) || v <= 0) continue;
+                double x = i * (w / data.Length), y = Y(v);
+                dc.DrawRectangle(FpsCapture.IsStutter(v, normal) ? spikeBars : bars, null, new Rect(x, y, bw, Math.Max(1, h - y)));
             }
+            dc.DrawLine(normalPen, new Point(0, Y(normal)), new Point(w, Y(normal)));
+            return;
+        }
+
+        dc.DrawLine(normalPen, new Point(0, Y(normal)), new Point(w, Y(normal)));
+        var geo = new StreamGeometry();
+        var area = style == "fill" ? new StreamGeometry() : null;
+        using (var g = geo.Open())
+        using (var a = area?.Open())
+        {
+            bool open = false;
+            Point last = default;
+            for (int i = 0; i < data.Length; i++)
+            {
+                float v = data[i];
+                if (float.IsNaN(v) || v <= 0)
+                {
+                    if (open && a != null) { a.LineTo(new Point(last.X, h), false, false); }
+                    open = false;
+                    continue;
+                }
+                var p = new Point(i * step, Y(v));
+                if (!open)
+                {
+                    g.BeginFigure(p, false, false);
+                    if (a != null) { a.BeginFigure(new Point(p.X, h), true, true); a.LineTo(p, false, false); }
+                    open = true;
+                }
+                else { g.LineTo(p, true, true); a?.LineTo(p, false, false); }
+                last = p;
+            }
+            if (open && a != null) a.LineTo(new Point(last.X, h), false, false);
         }
         geo.Freeze();
-        dc.DrawGeometry(null, LinePen, geo);
+        if (area != null) { area.Freeze(); dc.DrawGeometry(fill, null, area); }
+        dc.DrawGeometry(null, linePen, geo);
         for (int i = 0; i < data.Length; i++)
         {
             float v = data[i];
             if (!float.IsNaN(v) && FpsCapture.IsStutter(v, normal))
-                dc.DrawLine(SpikePen, new Point(i * step, Y(normal)), new Point(i * step, Y(v)));
+                dc.DrawLine(spikePen, new Point(i * step, Y(normal)), new Point(i * step, Y(v)));
         }
     }
 }

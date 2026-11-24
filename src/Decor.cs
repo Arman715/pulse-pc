@@ -43,6 +43,139 @@ public static class Ink
     }
 }
 
+/// <summary>
+/// Подписи разделов, даты и чипы — обычными буквами (как в предложении), а не заглавными с разрядкой: заглавные с разрядкой
+/// остаются только в штампе листа («ПРОТОКОЛ · ИГРОВЫЕ СЕССИИ», «ЛИСТ 2/9»). Сокращения (ПК, ГБ, FPS, NVIDIA) не трогаются,
+/// названия латиницей (WINDOWS) пишутся с большой буквы. Текст, в котором уже есть строчные слова, остаётся как есть.
+/// </summary>
+public static class LabelCase
+{
+    private static readonly HashSet<string> KeepRu = new(StringComparer.Ordinal)
+        { "ПК", "ГБ", "МБ", "КБ", "ТБ", "ЦП", "ОЗУ", "ОС", "БП", "ИБП", "SSD", "США", "РФ", "ЖД", "НЖМД" };
+    private static readonly Dictionary<string, string> FixRu = new(StringComparer.Ordinal)
+        { ["МС"] = "мс", ["ГГЦ"] = "ГГц", ["МГЦ"] = "МГц", ["ГЦ"] = "Гц", ["ВТ"] = "Вт", ["КВТ"] = "кВт", ["ОБ/МИН"] = "об/мин" };
+    private static readonly HashSet<string> KeepEn = new(StringComparer.Ordinal)
+    {
+        "FPS", "CPU", "GPU", "RAM", "SSD", "HDD", "NVME", "USB", "HDR", "DNS", "MSI", "ASUS", "AMD", "NVIDIA", "DLSS", "FSR", "BIOS", "UEFI",
+        "VRAM", "RGB", "ARGB", "JRGB", "LED", "PC", "ID", "OK", "FG", "AFMF", "XESS", "VRR", "HAGS", "DPC", "ISR", "IP", "GB", "MB", "KB",
+        "TB", "QR", "TCP", "UDP", "ETW", "API", "DX", "DX12", "PCIE", "RTX", "GTX", "RX", "ATX", "SATA", "M.2", "PWM", "OS", "UI", "VPN",
+        "AI", "AMD64", "CSV", "PDF", "HID", "VID", "PID", "LAN", "WAN", "ISP", "TV", "AC", "DC", "RMB", "LMB", "UTC",
+    };
+    private static readonly Dictionary<string, string> FixEn = new(StringComparer.Ordinal)
+        { ["MS"] = "ms", ["HZ"] = "Hz", ["GHZ"] = "GHz", ["MHZ"] = "MHz", ["WI-FI"] = "Wi‑Fi", ["W"] = "W", ["C"] = "C", ["D"] = "D", ["KWH"] = "kWh", ["WINDOWS"] = "Windows", ["TELEGRAM"] = "Telegram", ["INTEL"] = "Intel", ["REFLEX"] = "Reflex", ["STEAM"] = "Steam", ["DISCORD"] = "Discord" };
+
+    public static string Sentence(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        var sb = new System.Text.StringBuilder(text.Length);
+        int i = 0;
+        bool first = true;
+        while (i < text.Length)
+        {
+            if (!char.IsLetter(text[i])) { if (char.IsDigit(text[i])) first = false; sb.Append(text[i]); i++; continue; }
+            int j = i;
+            while (j < text.Length && (char.IsLetterOrDigit(text[j]) || ((text[j] == '-' || text[j] == '.' || text[j] == '/') && j + 1 < text.Length && char.IsLetter(text[j + 1])))) j++;
+            string w = text.Substring(i, j - i);
+            sb.Append(Word(w, first));
+            first = false;
+            i = j;
+        }
+        return sb.ToString();
+    }
+
+    private static string Word(string w, bool first)
+    {
+        bool hasLower = false, cyr = false;
+        foreach (char c in w) { if (char.IsLower(c)) hasLower = true; if (c >= 'А' && c <= 'я' || c == 'Ё' || c == 'ё') cyr = true; }
+        if (hasLower) return w;                               // уже обычными буквами («мс», «Windows»)
+        if (cyr)
+        {
+            if (KeepRu.Contains(w)) return w;
+            if (FixRu.TryGetValue(w, out var fr)) return fr;
+            string low = w.ToLowerInvariant();
+            return first ? char.ToUpperInvariant(low[0]) + low.Substring(1) : low;
+        }
+        if (KeepEn.Contains(w)) return w;
+        if (FixEn.TryGetValue(w, out var fe)) return fe;
+        if (w.Length <= 3 && !first && !L.En) return w;     // в русской подписи короткое латинское — сокращение
+        string l = w.ToLowerInvariant();
+        // В русской подписи длинное латинское слово — название (WINDOWS → Windows); в английской — обычное слово.
+        return first || !L.En ? char.ToUpperInvariant(l[0]) + l.Substring(1) : l;
+    }
+
+
+    /// <summary>Подписи со стилем Label — обычными буквами (после перевода). Вызывается один раз при запуске.</summary>
+    public static void Register()
+    {
+        EventManager.RegisterClassHandler(typeof(TextBlock), FrameworkElement.LoadedEvent, new RoutedEventHandler((s, _) => Hook(s as TextBlock)), true);
+        // Loaded доходит до обработчиков класса не всегда; первая раскладка (SizeChanged с нуля) приходит каждому элементу.
+        EventManager.RegisterClassHandler(typeof(TextBlock), FrameworkElement.SizeChangedEvent, new SizeChangedEventHandler((s, e) =>
+        {
+            if (e.PreviousSize.Width == 0 && e.PreviousSize.Height == 0) Hook(s as TextBlock);
+        }), true);
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextBlock, object> hooked = new();
+
+    // Тема при запуске подменяет стили копиями (свои шрифты стиля), поэтому запоминаются все встреченные варианты стиля.
+    private static readonly HashSet<Style> labels = new(), verdicts = new();
+
+    private static bool Is(TextBlock tb, HashSet<Style> known, string key)
+    {
+        if (tb is TrackedText) return false;
+        if (Application.Current?.TryFindResource(key) is Style cur) known.Add(cur);
+        for (var st = tb.Style; st != null; st = st.BasedOn) if (known.Contains(st)) return true;
+        return false;
+    }
+
+    private static bool IsLabel(TextBlock tb) => Is(tb, labels, "Label");
+    private static bool IsVerdict(TextBlock tb) => Is(tb, verdicts, "Verdict");
+
+    /// <summary>Запомнить исходные стили до того, как тема подменит их копиями (вызывается при запуске).</summary>
+    public static void Remember()
+    {
+        if (Application.Current?.TryFindResource("Label") is Style l) labels.Add(l);
+        if (Application.Current?.TryFindResource("Verdict") is Style v) verdicts.Add(v);
+    }
+
+    /// <summary>Заголовок-вывод из одной фразы — без точки в конце (как у остальных заголовков); из нескольких фраз — как есть.</summary>
+    public static string Headline(string t)
+    {
+        if (string.IsNullOrEmpty(t) || !t.EndsWith('.') || t.EndsWith("..")) return t;
+        string body = t[..^1];
+        return body.Contains(". ") || body.Contains("! ") || body.Contains("? ") ? t : body;
+    }
+
+    private static void Hook(TextBlock tb)
+    {
+        if (tb == null || !(IsLabel(tb) || IsVerdict(tb))) return;
+        Fix(tb);
+        if (hooked.TryGetValue(tb, out _)) return;
+        hooked.Add(tb, null);
+        // Привязка к самой себе, а не DependencyPropertyDescriptor: тот держал бы каждую подпись в памяти до конца работы.
+        System.Windows.Data.BindingOperations.SetBinding(tb, WatchProperty, new System.Windows.Data.Binding(nameof(TextBlock.Text))
+            { RelativeSource = System.Windows.Data.RelativeSource.Self, Mode = System.Windows.Data.BindingMode.OneWay });
+    }
+
+    private static readonly DependencyProperty WatchProperty = DependencyProperty.RegisterAttached("Watch", typeof(string), typeof(LabelCase),
+        new PropertyMetadata(null, (d, _) => { if (d is TextBlock tb) Fix(tb); }));
+
+    private static void Fix(TextBlock tb)
+    {
+        try
+        {
+            var src = DependencyPropertyHelper.GetValueSource(tb, TextBlock.TextProperty);
+            if (src.IsExpression) return;
+            if (tb.Text is not { Length: > 0 } t) return;
+            L.Translate(tb);                                   // сначала перевод (ключи словаря — заглавными)
+            t = tb.Text;
+            string s = IsVerdict(tb) ? Headline(t) : Sentence(t);
+            if (s != t) tb.SetCurrentValue(TextBlock.TextProperty, s);
+        }
+        catch { }
+    }
+}
+
 /// <summary>Текст с разрядкой: задаётся через Source, показывается с узкими пробелами между буквами.</summary>
 public class TrackedText : TextBlock
 {
@@ -54,7 +187,8 @@ public class TrackedText : TextBlock
     public string Source { get => (string)GetValue(SourceProperty); set => SetValue(SourceProperty, value); }
     public int Spacing { get => (int)GetValue(SpacingProperty); set => SetValue(SpacingProperty, value); }
 
-    private void Update() => Text = Ink.Track(Source ?? "", Spacing);
+    // Разрядка заглавными — только у штампа листа (Spacing = 2); подписи разделов — обычными буквами.
+    private void Update() => Text = Spacing >= 2 ? Ink.Track(Source ?? "", Spacing) : LabelCase.Sentence(L.T(Source ?? ""));
 }
 
 /// <summary>
@@ -304,7 +438,29 @@ public class SheetHeader : Grid
         SetColumn(block, 2);
         Children.Add(block);
 
-        rule.SetResourceReference(Shape.FillProperty, "LineStrong");
+        // Стиль оформления: своя линия под шапкой (пиксельный пунктир, тлеющая трещина) и мягкая подсветка листа за заголовком.
+        if (Theme.HeaderRule != null)
+        {
+            rule.Fill = Theme.HeaderRule;
+            rule.Height = Theme.HeaderRuleHeight;
+            if (Theme.HeaderRuleGlow is Color glow) rule.Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = glow, BlurRadius = 10, ShadowDepth = 0, Opacity = 1 };
+        }
+        else rule.SetResourceReference(Shape.FillProperty, "LineStrong");
+        if (Theme.Style != null)
+        {
+            // Подсветка листа за шапкой: шире самой шапки (до краёв поля) и плавно гаснет сверху и снизу — без резких краёв.
+            var band = new Border { Margin = new Thickness(-40, -22, -40, -16), IsHitTestVisible = false };
+            band.SetResourceReference(Border.BackgroundProperty, "HeaderBand");
+            var fade = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+            fade.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 0));
+            fade.GradientStops.Add(new GradientStop(Color.FromArgb(255, 0, 0, 0), 0.3));
+            fade.GradientStops.Add(new GradientStop(Color.FromArgb(255, 0, 0, 0), 0.6));
+            fade.GradientStops.Add(new GradientStop(Color.FromArgb(0, 0, 0, 0), 1));
+            fade.Freeze();
+            band.OpacityMask = fade;
+            SetColumnSpan(band, 5);
+            Children.Insert(0, band);
+        }
         rule.RenderTransform = ruleScale;
         SetColumn(rule, 3);
         Children.Add(rule);

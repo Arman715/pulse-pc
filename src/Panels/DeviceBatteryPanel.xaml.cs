@@ -23,6 +23,18 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
         public string State { get; init; } = "";
         public double Fill { get; init; }
         public Brush Brush { get; init; }
+        /// <summary>Крупное число («≈ 40») и единица («%») — отдельно, как в карточке макета.</summary>
+        public string Number { get; init; } = "";
+        public string Unit { get; init; } = "";
+        public double Percent { get; init; }
+        public bool Charging { get; init; }
+        public int WarnPct { get; init; } = DeviceBattery.WarnPct;
+        public int CritPct { get; init; } = DeviceBattery.CriticalPct;
+        public PkKind StateKind { get; init; }
+        public Visibility StateVisibility => string.IsNullOrEmpty(State) ? Visibility.Hidden : Visibility.Visible;
+        /// <summary>VID:PID для «Предложить» (заряд не читается); null — кнопки нет.</summary>
+        public string SuggestHw { get; init; }
+        public Visibility SuggestVisibility => SuggestHw != null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public sealed class SourceVm
@@ -34,7 +46,34 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
     private PanelHost host;
     private bool loading = true, busy;
 
-    public DeviceBatteryPanel() => InitializeComponent();
+    public DeviceBatteryPanel()
+    {
+        InitializeComponent();
+        SizeChanged += (_, _) => Layout();
+    }
+
+    private int knownCount;
+
+    /// <summary>Широко — батареи рядом (до двух в ряд) и пороги справа, источники в ряд; узко — всё в одну колонку.</summary>
+    private void Layout()
+    {
+        double w = Root.ActualWidth > 0 ? Root.ActualWidth : ActualWidth;
+        if (w <= 0) return;
+        bool wide = w >= 820;
+        Grid.SetColumn(Aside, wide ? 1 : 0); Grid.SetRow(Aside, wide ? 0 : 1);
+        Grid.SetColumnSpan(BatLeft, wide ? 1 : 2); Grid.SetColumnSpan(Aside, wide ? 1 : 2);
+        BatGrid.ColumnDefinitions[1].Width = wide ? new GridLength(280) : new GridLength(0);
+        Aside.HorizontalAlignment = wide ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
+        Aside.MinWidth = wide ? 0 : 280;
+        if (GV.Find<System.Windows.Controls.Primitives.UniformGrid>(Known) is { } k) k.Columns = Math.Max(1, Math.Min(knownCount, w >= 640 ? 2 : 1));
+        // Одно устройство — карточка не растягивается во всю ширину (как в макете).
+        double left = wide ? w - 280 - 12 : w;
+        Known.Width = knownCount == 1 ? Math.Max(0, Math.Min(584, left)) + 12 : double.NaN;
+        Known.HorizontalAlignment = knownCount == 1 ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+        BatLeft.Margin = new Thickness(0, 0, wide ? 12 : 0, 0);
+        GV.Cols(NotifyGrid, w >= 760 ? 2 : 1, 10);
+        if (GV.Find<System.Windows.Controls.Primitives.UniformGrid>(Sources) is { } g) g.Columns = w >= 900 ? 3 : w >= 560 ? 2 : 1;
+    }
 
     public void Attach(PanelHost h)
     {
@@ -43,8 +82,10 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
         InGame.IsChecked = h.Settings.GetBool(DeviceBattery.KInGame, true);
         Remind.IsEnabled = InGame.IsEnabled = h.Admin;
         AdminNote.Visibility = h.Admin ? Visibility.Collapsed : Visibility.Visible;
-        RemindText.Text = L.F("При запуске игры — уведомление у часов с зарядом устройств, один раз за игру. Если у какого-то {0} % и меньше — как предупреждение: «подзарядите мышь».", DeviceBattery.WarnPct);
-        InGameText.Text = L.F("Если во время игры заряд упал до {0} % — одно уведомление «скоро выключится», не чаще раза на устройство за игру.", DeviceBattery.CriticalPct);
+        WarnKey.Text = L.F("{0}\u00A0% и меньше — напомнит перед игрой", DeviceBattery.WarnPct);
+        CritKey.Text = L.F("{0}\u00A0% — предупредит во время игры", DeviceBattery.CriticalPct);
+        RemindCard.Text = L.F("При запуске игры — уведомление у часов с зарядом устройств, один раз за игру. Если у какого-то {0} % и меньше — как предупреждение: «подзарядите мышь».", DeviceBattery.WarnPct);
+        InGameCard.Text = L.F("Если во время игры заряд упал до {0} % — одно уведомление «скоро выключится», не чаще раза на устройство за игру.", DeviceBattery.CriticalPct);
         Sources.ItemsSource = new List<SourceVm>
         {
             new() { Name = L.T("Windows"), Text = L.T("заряд Bluetooth-устройств, который показывают «Параметры» Windows (наушники, мыши, клавиатуры, геймпады)") },
@@ -52,6 +93,7 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
             new() { Name = "Logitech", Text = L.T("мыши, клавиатуры и гарнитуры на приёмниках Lightspeed, Unifying, Bolt и по Bluetooth — открытый протокол HID++, только запросы чтения, те же, что делает G HUB") },
             new() { Name = L.T("Марки"), Text = L.F("мыши, гарнитуры и геймпады со своим протоколом ({0}) — программа задаёт им тот же вопрос о заряде, что и фирменная программа (геймпады PlayStation только слушает), и настроек в них не меняет", VendorBattery.BrandsText) },
             new() { Name = "Xbox", Text = L.T("геймпады Xbox — только уровень (пусто, мало, средне, полный), поэтому проценты примерные") },
+            new() { Name = L.T("По напряжению"), Text = L.T("гарнитуры, которые сообщают только напряжение батареи (Logitech G435, HyperX Cloud Flight и Cloud Stinger Core Wireless) — проценты пересчитаны из напряжения, поэтому примерные, со знаком ≈") },
         };
         HowNote.Text = L.F("Программа спрашивает заряд раз в {0} минуты — и вне игры, и в игре: заряд меняется медленно, а частые запросы будили бы мышь и гарнитуру. Ничего не ставится и в настройках устройств ничего не меняется. Спящая мышь или выключенная гарнитура не отвечает — тогда полчаса показывается последний известный заряд. Гарнитура Logitech G435 читается реже — не чаще раза в 20 минут и только в тишине или при запуске игры: при чтении её звук прерывается на долю секунды. Между чтениями у неё показывается последний прочитанный заряд.", DeviceBattery.PollMinutes);
         loading = false;
@@ -92,27 +134,51 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
         bool scanned = DeviceBattery.LastScan != DateTime.MinValue;
         State.Text = DeviceBattery.Verdict(list, scanned);
         var known = list.Where(d => d.Known).OrderBy(d => d.Percent).ToList();
-        State.Foreground = known.Count > 0 && DeviceBattery.IsLow(known[0]) ? (Brush)FindResource("Accent") : (Brush)FindResource("Ink1");
-        var ink = (Brush)FindResource("Ink1");
-        var accent = (Brush)FindResource("Accent");
+        // Пилюля: пора ли заряжать и сколько устройств отвечает.
+        var lowest = known.FirstOrDefault(d => d.Charging != true);
+        bool crit = lowest?.Percent is int lp && lp <= DeviceBattery.CriticalPct;
+        bool warn = lowest != null && DeviceBattery.IsLow(lowest);
+        (Pill.Text, Pill.Kind) = !scanned ? ("", PkKind.Neutral)
+            : known.Count == 0 ? (L.T("нет устройств"), PkKind.Neutral)
+            : crit ? (L.T("скоро выключится"), PkKind.Bad)
+            : warn ? (L.T("пора зарядить"), PkKind.Warn)
+            : known.Count > 1 ? (Fmt.Plural(known.Count, "устройство отвечает", "устройства отвечают", "устройств отвечают"), PkKind.Good)
+            : (L.T("заряда хватит"), PkKind.Good);
+        Pill.Visibility = Pill.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DevHead.Note = known.Count > 0 ? L.F("{0} с зарядом", known.Count) : "";
+        knownCount = known.Count;
         Known.ItemsSource = known.Select(d => new RowVm
         {
             Icon = DeviceBattery.Icon(d.Kind),
             Name = d.Name,
             Detail = string.Join(" · ", new[] { d.Source, d.Note }.Where(x => !string.IsNullOrEmpty(x))),
             Value = DeviceBattery.PercentText(d),
+            Number = (d.Approx ? "≈\u00A0" : "") + (d.Percent ?? 0).ToString(L.Culture),
+            Unit = "%",
+            Percent = Math.Clamp(d.Percent ?? 0, 0, 100),
+            Charging = d.Charging == true,
             Fill = Math.Clamp((d.Percent ?? 0) / 100.0, 0, 1),
-            Brush = DeviceBattery.IsLow(d) ? accent : ink,
+            Brush = (Brush)FindResource(d.Charging == true ? "Ink1" : d.Percent <= DeviceBattery.CriticalPct ? "Bad" : d.Percent <= DeviceBattery.WarnPct ? "Warn" : "Ink1"),
             BoltVisibility = d.Charging == true ? Visibility.Visible : Visibility.Collapsed,
             State = d.Charging == true ? L.T("заряжается") : DeviceBattery.IsLow(d) ? L.T("пора зарядить") : d.Approx ? L.T("примерно") : "",
+            StateKind = d.Charging == true ? PkKind.Good : DeviceBattery.IsLow(d) ? PkKind.Warn : PkKind.Neutral,
         }).ToList();
         NoneKnown.Visibility = scanned && known.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        var unknown = list.Where(d => !d.Known).ToList();
-        Unknown.ItemsSource = unknown.Select(d => new RowVm
+        Layout();
+        var unknown = list.Where(d => !d.Known).Select(d => new RowVm
         {
             Icon = DeviceBattery.Icon(d.Kind), Name = d.Name,
             Detail = d.Note.Length > 0 ? d.Note : d.Source,
-        }).ToList();
+            SuggestHw = DeviceBattery.SuggestHwOf(d),
+        })
+        // Незнакомые устройства (1.6): марка не известна — программа видит устройство, но не знает, как спросить заряд.
+        .Concat(DeviceBattery.Unrecognized.Select(u => new RowVm
+        {
+            Icon = DeviceBattery.Icon(u.Kind), Name = u.Name, SuggestHw = u.Hw,
+            Detail = u.Note.Length > 0 ? u.Hw + " · " + u.Note
+                : L.F("{0} · программа не знает, как спросить у этого устройства заряд, и наугад команды не шлёт.", u.Hw),
+        })).ToList();
+        Unknown.ItemsSource = unknown;
         UnknownBlock.Visibility = unknown.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         Checked.Text = scanned
             ? L.F("Проверено в {0}. Сама программа спрашивает раз в {1} минуты.", DeviceBattery.LastScan.ToString("HH:mm", L.Culture), DeviceBattery.PollMinutes)
@@ -136,4 +202,28 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
     }
 
     private void Overlay_Click(object sender, RoutedEventArgs e) => host?.Open("sys:Оверлей");
+
+    /// <summary>«Предложить»: описание устройства — в буфер обмена, наш бот — в Telegram (там вставить и отправить).</summary>
+    /// <summary>Справка «Как помочь добавить устройство»: как записать обмен фирменной программы с устройством.</summary>
+    private void HowToHelp_Click(object sender, RoutedEventArgs e) => host?.Open("help:Как помочь добавить устройство");
+
+    private void Suggest_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not RowVm r || r.SuggestHw == null) return;
+        bool copied = false;
+        try { Clipboard.SetText(DeviceBattery.SuggestText(r.Name, r.SuggestHw)); copied = true; } catch { }
+        try { Feedback.OpenTelegram(); }
+        catch (Exception ex)
+        {
+            Log.Error("заряд устройств: предложить", ex);
+            SuggestResult.Text = L.T("Не удалось открыть Telegram. Найдите в нём бота @pulsepc_official_bot и отправьте описание туда.");
+            SuggestResult.Visibility = Visibility.Visible;
+            return;
+        }
+        SuggestResult.Text = copied
+            ? L.F("Открываю бота в Telegram. Описание «{0}» уже в буфере обмена — вставьте его в чат (Ctrl+V), допишите, как подключено устройство, и отправьте.", r.Name)
+            : L.T("Открываю бота в Telegram. Напишите там модель устройства и как оно подключено.");
+        SuggestResult.Visibility = Visibility.Visible;
+        Motion.Reveal(SuggestResult, 0, 4);
+    }
 }

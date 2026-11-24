@@ -1,0 +1,16 @@
+{
+  "Красным — только тревога: FPS упал заметно ниже обычного, видеокарта нагрелась до {0} °C, пинг от {1} мс, заряд устройства 15 % и ниже. Красное всегда со знаком ▼. Температуру процессора программа берёт у MSI Afterburner, если он запущен: Windows не отдаёт её без стороннего драйвера, а такие драйверы программа не ставит.": "Red means alarm only: FPS dropped well below normal, GPU reached {0} °C, ping from {1} ms, device battery at 15% or lower. Red always comes with a ▼. CPU temperature comes from MSI Afterburner when it is running: Windows won’t provide it without a third-party driver, and the app doesn’t install such drivers.",
+  "Процессор: загрузка и температура (если запущен MSI Afterburner)": "CPU: load and temperature (when MSI Afterburner is running)",
+  "процессор в среднем · до {0:0} °C": "CPU average · up to {0:0} °C",
+  "при четырёх планках; с двумя — {0}": "with four sticks; with two — {0}",
+  "Afterburner закрыт — температуры нет": "Afterburner closed — no temperature",
+  "Afterburner закрыт": "Afterburner closed",
+  "Температура": "Temperature",
+  "Температуру процессора передаёт MSI Afterburner.": "CPU temperature comes from MSI Afterburner.",
+  "Температура пропала: MSI Afterburner закрыт. Запустите его снова — и она вернётся здесь и в оверлее.": "Temperature is gone: MSI Afterburner was closed. Start it again and it will come back here and in the overlay.",
+  "Температуру процессора Windows не сообщает без стороннего драйвера. Запустите бесплатный MSI Afterburner (работает на любых ПК, не только MSI) — и она появится здесь, в оверлее и в отчёте об игре.": "Windows does not report CPU temperature without a third-party driver. Start the free MSI Afterburner (works on any PC, not only MSI) and it will appear here, in the overlay and in the game report.",
+  "через VPN «{0}»": "via VPN “{0}”",
+  "интернет · 1.1.1.1 · DNS": "internet · 1.1.1.1 · DNS",
+  "Подключение идёт через VPN «{0}»: задержка до интернета — это путь через сервер VPN, а роутер показан по обычному подключению.": "The connection goes through VPN “{0}”: internet latency is the path through the VPN server, and the router is shown for the regular connection.",
+  "Пинг до интернета эта сеть не пропускает, поэтому задержка меряется DNS-запросом к тому же 1.1.1.1.": "This network blocks ping to the internet, so latency is measured with a DNS query to the same 1.1.1.1."
+}

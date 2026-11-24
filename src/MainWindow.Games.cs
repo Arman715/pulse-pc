@@ -26,7 +26,7 @@ public partial class MainWindow
         {
             Title = L.T("Файл игры (.exe)"),
             Filter = L.T("Программы (*.exe)|*.exe"),
-            CheckFileExists = true,
+            CheckFileExists = true, RestoreDirectory = true,
         };
         if (dialog.ShowDialog(this) != true) return;
         string exe = dialog.FileName;

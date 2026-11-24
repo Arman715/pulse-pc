@@ -23,6 +23,7 @@ internal static partial class Scenes
             Scene.Router => Router(),
             Scene.Gamepad => Gamepad(),
             Scene.Laptop => Laptop(),
+        Scene.Board => Board(),
             _ => new Model(),
         };
         cache[s] = m;

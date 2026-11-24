@@ -45,7 +45,11 @@
   <img src="docs/v15/en/light/new.png" alt="New in 1.5: in-game overlay, device battery, a report after every game" width="100%">
 </picture>
 
-**Also in 1.5:** cautious mode for games with a strict anti-cheat (VALORANT, Call of Duty, Genshin Impact and others) — frame and game-server recording is off there;
+**New in 1.6:** four looks — Arcade, Sakura, Volcano and Orbit; **Lighting** with a 3D preview and scenarios (at startup, by temperature, at night, in games);
+**Drivers** — what is newer in the official Microsoft, NVIDIA, Intel and AMD catalogs, links only, nothing is installed; a customizable overlay; CPU temperature from MSI Afterburner;
+an honest 1% low with frame generation; a "more FPS or better picture" choice for each game; about a third less memory used.
+
+**Added in 1.5:** cautious mode for games with a strict anti-cheat (VALORANT, Call of Duty, Genshin Impact and others) — frame and game-server recording is off there;
 all your games found by themselves — from stores, from folders and by behavior; memory and XMP/EXPO checks with a risk warning, blue screens in plain words,
 WHEA errors and game crashes; Wi‑Fi and ping under load; a **Laptop** section; **Why is it slow right now**; **PC health**; **Installed programs**;
 optional automatic updates and a portable version; every problem from the Windows logs comes with **Details and what to do** — the entries in plain words, a step-by-step plan and a button that opens exactly these entries in Event Viewer.
@@ -161,7 +165,7 @@ Like the app? Give it a ⭐ on GitHub — it helps other players find it.
 
 1. Download `PulsePC-Setup-<version>.exe` from the [latest release](https://github.com/Arman715/pulse-pc/releases/latest).
 2. Run it and click **Install**. The app needs administrator rights: without them Windows doesn't let it read the sensors or change settings.
-3. After that, Pulse PC updates itself: **System** → **Updates (app)** → **Update** — or automatically, outside games, if you turn that on there.
+3. After that, Pulse PC updates itself: **System** → **Program update** → **Update** (**Updates (app)** in 1.5) — or automatically, outside games, if you turn that on there.
 
 What to do next is in the **[user guide](docs/guide.en.md)**: the first launch, how to read a report, getting ready for a game, cleanup and every section of **System**.
 
@@ -187,7 +191,7 @@ What else speaks for the app:
 - **All the code is open** — the [`src`](src) folder. Anyone can read what the app does to the system and build it themselves.
 - **Updates are signed with the author's key.** The app installs a new version only if the signature is valid, so an update can't be swapped.
 - **The app doesn't touch Windows Security:** Defender, the firewall, SmartScreen and User Account Control stay as they were.
-- **Nothing about you is sent anywhere.** The app only goes online to ask for the latest NVIDIA driver version and to check this repository for new versions.
+- **Nothing about you is sent anywhere.** The app goes online for the latest driver versions, for new versions in this repository and to check the connection — see Privacy.
 
 ## FAQ
 
@@ -265,8 +269,10 @@ Every release is built from this repository by GitHub Actions and is signed only
 ## Privacy
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
-The only automatic requests are the update checks, once a day (turn them off in **System** → **Updates (app)** → **Check automatically once a day**):
+The only automatic requests are the update checks, once a day (turn them off in **System** → **Program update** and **Drivers**):
 GitHub, to look for a new version of Pulse PC, and NVIDIA's driver service, which receives only the graphics card model code and the Windows version.
+The Drivers section, when you open it (at most once a day), asks Windows to look for drivers in Windows Update and downloads Intel's common catalog and AMD's page for your graphics card model.
+The ping line at the bottom of the window contacts 1.1.1.1 and, if it doesn't answer, 8.8.8.8 and 77.88.8.8.
 Network tests contact only the servers the user chooses to test. The iPhone panel works only inside your home network and only when you turn it on.
 Problem reports are saved as a file on your PC and are sent only by you.
 

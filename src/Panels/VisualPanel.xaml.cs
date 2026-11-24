@@ -25,6 +25,9 @@ public partial class VisualPanel : UserControl, ISystemPanel
     private readonly ObservableCollection<FxRow> rows = new();
     private bool loaded, busy, filling;
     private string changedNote;     // подпись «Изменено: …», которую Refresh снимает сам
+    private readonly StickyBar sticky;
+    // Группы эффектов на экране (номера — по порядку VisualFx.Effects).
+    private static readonly int[] Anim = { 0, 1, 2, 10, 9 }, Glass = { 3, 4, 5 }, Read = { 6, 7, 8, 11 };
 
     public VisualPanel()
     {
@@ -35,9 +38,31 @@ public partial class VisualPanel : UserControl, ISystemPanel
             row.PropertyChanged += (_, _) => { if (!filling) Refresh(); };
             rows.Add(row);
         }
-        Rows.ItemsSource = rows;
+        RowsAnim.ItemsSource = Anim.Where(i => i < rows.Count).Select(i => rows[i]).ToList();
+        RowsGlass.ItemsSource = Glass.Where(i => i < rows.Count).Select(i => rows[i]).ToList();
+        RowsRead.ItemsSource = Read.Where(i => i < rows.Count).Select(i => rows[i]).ToList();
         Rows.IsEnabled = false;
         Profiles.IsEnabled = false;
+        foreach (var (p, count, meter) in new[] { (FxProfile.Pretty, CountPretty, MeterPretty), (FxProfile.Balance, CountBalance, MeterBalance), (FxProfile.Speed, CountSpeed, MeterSpeed) })
+        {
+            int n = VisualFx.ProfileStates(p).Count(x => x);
+            count.Text = L.F("{0} из {1}", n, VisualFx.Effects.Count);
+            meter.Count = n;
+            meter.Total = VisualFx.Effects.Count;
+        }
+        SysLook.FitWidth(this, Root);
+        sticky = new StickyBar(this, Bar);
+        SizeChanged += (_, _) => Layout();
+    }
+
+    /// <summary>Широко — три плитки и три группы рядом; узко — плитки в ряд, группы одна под другой.</summary>
+    private void Layout()
+    {
+        double w = ActualWidth;
+        SysLook.Flow(Profiles, w >= 600 ? 3 : 1, 10);
+        SysLook.Flow(Rows, w >= 980 ? 3 : 1, 12);
+        SysLook.DockNotes(BarNotes, w >= 760);
+        sticky.Later();
     }
 
     public void Attach(PanelHost panelHost)
@@ -82,7 +107,6 @@ public partial class VisualPanel : UserControl, ISystemPanel
         bool can = loaded && !busy && host?.Admin == true;
         Rows.IsEnabled = can;
         Profiles.IsEnabled = can;
-        Profiles.Opacity = can ? 1 : 0.55;
 
         var desired = rows.Select(r => r.Desired).ToArray();
         var profile = VisualFx.Match(desired);
@@ -96,6 +120,19 @@ public partial class VisualPanel : UserControl, ISystemPanel
             FxProfile.Speed => L.T("«Скорость»: выключено всё, кроме сглаживания шрифтов, — без него текст трудно читать."),
             _ => L.T("Свой набор: переключатели не совпадают ни с одним профилем."),
         };
+
+        // Сколько включено: в шапке групп и раздела, в пилюле — какой набор.
+        int on = desired.Count(x => x);
+        string Of(int[] g) => L.F("{0} из {1}", g.Count(i => i < desired.Length && desired[i]), g.Length);
+        NoteAnim.Text = Of(Anim); NoteGlass.Text = Of(Glass); NoteRead.Text = Of(Read);
+        FxHead.Note = L.F("{0} из {1} включено", on, rows.Count);
+        ProfileHead.Note = profile == FxProfile.Custom ? L.T("ни один не совпадает") : L.F("совпадает: {0}", VisualFx.ProfileName(profile));
+        if (loaded)
+        {
+            Pill.Text = profile == FxProfile.Custom ? L.T("свой набор") : VisualFx.ProfileName(profile);
+            Pill.Kind = profile == FxProfile.Custom ? PkKind.Accent : PkKind.Good;
+            Pill.Visibility = Visibility.Visible;
+        }
 
         int changed = rows.Count(r => r.Desired != r.Current);
         BtnApply.IsEnabled = can && changed > 0;

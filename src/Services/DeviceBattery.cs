@@ -30,6 +30,9 @@ public sealed class DeviceCharge
     /// <summary>VID:PID («046D:C547») и адрес Bluetooth — чтобы одно устройство из двух источников не показывалось дважды.</summary>
     internal string Hw { get; set; } = "";
     internal string Mac { get; set; } = "";
+    /// <summary>Только для записей из свойства Windows: это Bluetooth и что Windows говорит о подключении самого узла.</summary>
+    internal bool Bt { get; set; }
+    internal bool? OwnConnected { get; set; }
 }
 
 /// <summary>
@@ -191,6 +194,9 @@ public static class DeviceBattery
         _ => L.T("устройство"),
     };
 
+    /// <summary>Пояснение к заряду «≈»: устройство сообщает напряжение, а не процент.</summary>
+    internal static string VoltageNote => L.T("Эта модель сообщает не процент, а напряжение батареи — программа пересчитывает его в проценты, поэтому они примерные. Под громким звуком напряжение ненадолго проседает, поэтому резкие скачки вниз программа сглаживает.");
+
     /// <summary>«35 %», «≈ 60 %».</summary>
     public static string PercentText(DeviceCharge d) =>
         d?.Percent is int p ? (d.Approx ? "≈\u00A0" : "") + p.ToString(L.Culture) + L.Pick("\u00A0%", "%") : "—";
@@ -304,7 +310,127 @@ public static class DeviceBattery
         Safe("XInput", () => result.AddRange(ReadXInput(log)));
         Safe("марки", () => result.AddRange(BrandNotes(hid, result, InstalledApps(), log)));
         // Одно устройство могло прийти из двух источников (Windows и HID) — оставляем запись с зарядом.
-        return MergeDuplicates(result.GroupBy(d => d.Key).Select(g => g.OrderByDescending(d => d.Known).First()).ToList());
+        var merged = MergeDuplicates(result.GroupBy(d => d.Key).Select(g => g.OrderByDescending(d => d.Known).First()).ToList());
+        Safe("незнакомые устройства", () =>
+        {
+            unknown = PickUnknown(hid, merged).ToArray();
+            collectionsByHw = hid.Where(d => d.Vid > 0).GroupBy(d => $"{d.Vid:X4}:{d.Pid:X4}")
+                .ToDictionary(g => g.Key, g => string.Join("; ", g.Select(d => $"{d.UsagePage:X4}/{d.Usage:X4} {d.InLen}/{d.OutLen}/{d.FeatLen}").Distinct()));
+            log?.Add($"незнакомые устройства: {string.Join(", ", unknown.Select(u => $"{u.Hw} «{u.Name}»"))}");
+        });
+        return merged;
+    }
+
+    // ───────────────────────── «Предложить устройство» (1.6) ─────────────────────────
+
+    /// <summary>Мышь, гарнитура, геймпад или клавиатура, у которых программа не знает, как спросить заряд.</summary>
+    public sealed class UnknownDevice
+    {
+        public string Name { get; init; } = "";
+        public string Hw { get; init; } = "";
+        public DeviceKind Kind { get; init; }
+        /// <summary>Пояснение для известной модели без протокола заряда (KnownModels); пусто — общее «не знает, как спросить».</summary>
+        public string Note { get; init; } = "";
+    }
+
+    /// <summary>Модель, известная по VID:PID, но без описанного протокола заряда.</summary>
+    internal sealed record KnownModel(string Brand, DeviceKind Kind);
+
+    /// <summary>
+    /// Беспроводные модели, о которых прислали коды, но протокол заряда через приёмник не известен: программа называет их
+    /// своими именами и объясняет, что по Bluetooth заряд виден. Команды им не шлются.
+    /// </summary>
+    internal static readonly Dictionary<(int Vid, int Pid), KnownModel> KnownModels = new()
+    {
+        // Отчёт из бота 23.11.2026: Lunacy, по Bluetooth заряд виден, через приёмник — нет.
+        [(0x3554, 0xF53C)] = new("Lunacy", DeviceKind.Mouse),
+        [(0x3206, 0x0881)] = new("Lunacy", DeviceKind.Headset),
+    };
+
+    internal static string KnownModelNote(KnownModel m) =>
+        L.F("Через радиоприёмник {0} заряд пока не сообщает: протокол изучаем. По Bluetooth заряд виден.", m.Brand);
+
+    private static volatile UnknownDevice[] unknown = Array.Empty<UnknownDevice>();
+    private static volatile Dictionary<string, string> collectionsByHw = new();
+
+    /// <summary>Незнакомые устройства из последнего опроса (их заряд не читается, марка тоже не известна).</summary>
+    public static IReadOnlyList<UnknownDevice> Unrecognized => unknown;
+
+    /// <summary>
+    /// Незнакомые устройства: марка не из известных, стандартного заряда нет, и это беспроводное устройство по названию или по
+    /// Bluetooth — либо мышь, геймпад или гарнитура со своим служебным каналом (так выглядят беспроводные приёмники). Наугад
+    /// им ничего не шлётся: человек может только предложить устройство разработчику. Чистая функция (самопроверка).
+    /// </summary>
+    internal static List<UnknownDevice> PickUnknown(IEnumerable<HidIface> hid, IEnumerable<DeviceCharge> have)
+    {
+        var shown = have.ToList();
+        var res = new List<UnknownDevice>();
+        foreach (var g in hid.Where(d => d.Vid > 0).GroupBy(d => (d.Vid, d.Pid)))
+        {
+            string hw = $"{g.Key.Vid:X4}:{g.Key.Pid:X4}";
+            if (shown.Any(d => d.Hw == hw || d.Key.EndsWith(":" + hw, StringComparison.OrdinalIgnoreCase))) continue;
+            if (g.Any(d => d.Battery.Count > 0)) continue;
+            string product = g.Select(d => d.Product).FirstOrDefault(p => p.Length > 0) ?? "";
+            // Известная модель (Lunacy): строка с пояснением, если протокол к ней не подошёл (нет нужной коллекции) — иначе строка уже есть выше.
+            if (KnownModels.TryGetValue(g.Key, out var known))
+            {
+                // Своё название у приёмника обычно общее («2.4G Receiver») — показываем марку и тип.
+                string model = Regex.IsMatch(product, @"receiver|dongle|2\.4|usb|wireless|^$", RegexOptions.IgnoreCase) ? "" : CleanModel(product);
+                res.Add(new UnknownDevice { Hw = hw, Kind = known.Kind, Name = FriendlyName(known.Kind, model, known.Brand), Note = KnownModelNote(known) });
+                continue;
+            }
+            if (g.Key.Vid == LogitechVid || VendorApps.ContainsKey(g.Key.Vid) || VendorBattery.Knows(g.Key.Vid, g.Key.Pid)) continue;
+            var cols = g.Select(d => (d.UsagePage, d.Usage)).ToList();
+            bool mouse = cols.Any(c => c.UsagePage == 1 && c.Usage == 2), keyboard = cols.Any(c => c.UsagePage == 1 && c.Usage == 6);
+            bool pad = cols.Any(c => c.UsagePage == 1 && c.Usage is 4 or 5), phone = cols.Any(c => c.UsagePage == 0x0B);
+            bool vendorChannel = cols.Any(c => c.UsagePage >= 0xFF00 || c.UsagePage == 0x00FF);
+            bool wireless = LooksWireless(product) || g.Any(d => d.Bluetooth);
+            var kind = KindFromName(product);
+            if (kind == DeviceKind.Other) kind = mouse && keyboard ? DeviceKind.Other : KindFromCollections(cols, product);
+            bool candidate = wireless ? kind != DeviceKind.Other || mouse || keyboard || pad || phone
+                                      : vendorChannel && (mouse || pad || phone);
+            if (!candidate) continue;
+            res.Add(new UnknownDevice { Hw = hw, Kind = kind, Name = FriendlyName(kind, CleanModel(product.Length > 0 ? product : hw), "") });
+        }
+        return res.OrderBy(u => u.Kind == DeviceKind.Other ? 1 : 0).ThenBy(u => u.Name, StringComparer.CurrentCulture).Take(8).ToList();
+    }
+
+    /// <summary>VID:PID записи о марке («hid:03F0:028E», «hid-bt:…») или из Hw; null — не известен.</summary>
+    public static string HwOf(DeviceCharge d)
+    {
+        if (d == null) return null;
+        if (!string.IsNullOrEmpty(d.Hw)) return d.Hw;
+        var m = Regex.Match(d.Key ?? "", @"^hid(?:-bt)?:([0-9A-F]{4}:[0-9A-F]{4})$", RegexOptions.IgnoreCase);
+        return m.Success ? m.Groups[1].Value.ToUpperInvariant() : null;
+    }
+
+    /// <summary>
+    /// VID:PID для «Предложить», только если протокол заряда устройства программа не знает (марка известна лишь по VID/PID).
+    /// Устройство с известным протоколом, которое просто спит или занято, предлагать незачем.
+    /// </summary>
+    public static string SuggestHwOf(DeviceCharge d)
+    {
+        string hw = HwOf(d);
+        if (hw == null || !int.TryParse(hw[..4], System.Globalization.NumberStyles.HexNumber, null, out int vid)
+            || !int.TryParse(hw[5..], System.Globalization.NumberStyles.HexNumber, null, out int pid)) return null;
+        if (KnownModels.ContainsKey((vid, pid))) return hw;        // протокол на этой модели не проверен (Lunacy) — данные всё ещё нужны
+        return vid == LogitechVid || VendorBattery.Knows(vid, pid) ? null : hw;
+    }
+
+    /// <summary>Текст для бота: что за устройство, его VID:PID и коллекции HID — по ним разработчик ищет протокол заряда.</summary>
+    public static string SuggestText(string name, string hw)
+    {
+        collectionsByHw.TryGetValue(hw ?? "", out var cols);
+        return string.Join("\n", new[]
+        {
+            L.T("Прошу добавить заряд устройства:"),
+            name,
+            "VID:PID " + hw,
+            string.IsNullOrEmpty(cols) ? null : "HID: " + cols,
+            L.T("Подключено: приёмник 2.4 ГГц / Bluetooth / провод — оставьте нужное"),
+            L.T("Видно ли заряд в фирменной программе: да / нет"),
+            $"Pulse PC {Installer.Version}",
+        }.Where(x => x != null));
     }
 
     /// <summary>
@@ -336,6 +462,12 @@ public static class DeviceBattery
     // ───────────────────────── 1. Windows: свойство «уровень заряда» ─────────────────────────
 
     private static readonly DEVPROPKEY BatteryKey = new(new Guid("104EA319-6EE2-4701-BD47-8DDBF425BBE5"), 2);
+    /// <summary>
+    /// «Подключено сейчас» у устройств Bluetooth. Спаренное, но выключенное устройство Windows держит «присутствующим» вместе
+    /// с последним зарядом — без этой проверки оверлей показывал давно отключённые наушники (issue #2, 1.6).
+    /// </summary>
+    private static readonly DEVPROPKEY ConnectedKey = new(new Guid("83DA6326-97A6-4088-9453-A1923F573B29"), 15);
+    private const uint DevpropTypeBoolean = 0x11;
     private static readonly DEVPROPKEY FriendlyNameKey = new(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 14);
     private static readonly DEVPROPKEY DeviceDescKey = new(new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 2);
     private static readonly DEVPROPKEY ClassOfDeviceKey = new(new Guid("2BD67D8B-8BEB-48D5-87E0-6CDA3428040A"), 10);
@@ -377,6 +509,9 @@ public static class DeviceBattery
         IntPtr set = SetupDiGetClassDevs(IntPtr.Zero, null, IntPtr.Zero, DigcfPresent | DigcfAllClasses);
         if (set == new IntPtr(-1)) { log?.Add("Windows: список устройств не получен"); return res; }
         int seen = 0;
+        // «Подключено» по адресу Bluetooth: свойство есть у узла самого устройства (BTHENUM\DEV_… / BTHLE\DEV_…), а заряд —
+        // часто у служебного узла (Hands-Free, сервис Battery). Сопоставляются по адресу.
+        var connectedByMac = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         try
         {
             var buf = new byte[1024];
@@ -385,6 +520,11 @@ public static class DeviceBattery
                 var info = new SP_DEVINFO_DATA { cbSize = Marshal.SizeOf<SP_DEVINFO_DATA>() };
                 if (!SetupDiEnumDeviceInfo(set, i, ref info)) break;
                 seen++;
+                if (Connected(info.DevInst) is bool on)
+                {
+                    var devMac = Regex.Match(InstanceId(set, ref info), @"DEV_([0-9A-F]{12})\b", RegexOptions.IgnoreCase);
+                    if (devMac.Success) connectedByMac[devMac.Groups[1].Value] = on || (connectedByMac.TryGetValue(devMac.Groups[1].Value, out bool was) && was);
+                }
                 var key = BatteryKey;
                 if (!SetupDiGetDeviceProperty(set, ref info, ref key, out uint type, buf, (uint)buf.Length, out uint size, 0)) continue;
                 int? pct = ParseWindowsBattery(type, buf, (int)size);
@@ -399,21 +539,70 @@ public static class DeviceBattery
                 var kind = KindFromClassOfDevice(cod) ?? KindFromName(name);
                 bool bt = instance.StartsWith("BTH", StringComparison.OrdinalIgnoreCase) || instance.Contains("BTHENUM", StringComparison.OrdinalIgnoreCase);
                 // Bluetooth-устройство даёт несколько узлов (само устройство, «Hands-Free», A2DP) — один ключ на адрес.
-                var mac = Regex.Match(instance, @"(?:DEV_|_)([0-9A-F]{12})\b", RegexOptions.IgnoreCase);
+                var mac = MacOf(instance);
                 string id = mac.Success ? "win:" + mac.Groups[1].Value.ToUpperInvariant() : "win:" + (name ?? instance).ToLowerInvariant();
                 res.Add(new DeviceCharge
                 {
                     Key = id, Kind = kind, Percent = pct, Name = FriendlyName(kind, CleanModel(name), ""),
                     Source = bt ? L.T("Windows (Bluetooth)") : L.T("Windows"),
                     Mac = mac.Success ? mac.Groups[1].Value.ToUpperInvariant() : "",
+                    Bt = bt, OwnConnected = bt ? Connected(info.DevInst, parents: false) : null,
                 });
                 log?.Add($"Windows: «{name}» ({instance}) — {pct} %, класс {cod:X6}");
             }
         }
         finally { SetupDiDestroyDeviceInfoList(set); }
+        // Bluetooth-устройство, про которое Windows прямо говорит «не подключено», — его заряд устарел: не показываем.
+        int before = res.Count;
+        res = res.Where(d => StillConnected(d.Bt, d.OwnConnected, d.Mac, connectedByMac)).ToList();
+        if (res.Count < before) log?.Add($"Windows: пропущено отключённых Bluetooth-устройств — {before - res.Count} (заряд у них последний известный)");
         log?.Add($"Windows: устройств просмотрено {seen}, со свойством «уровень заряда» — {res.Count}");
         return res.GroupBy(d => d.Key).Select(g => g.OrderBy(d => d.Name.Length).First()).ToList();
     }
+
+    /// <summary>
+    /// Показывать ли заряд Bluetooth-устройства. Главное — узел самого устройства (BTHENUM\DEV_&lt;адрес&gt;): у служебных узлов
+    /// (Hands-Free AG и т. п.) Windows пишет «не подключено», даже когда гарнитура подключена, — так было у Logitech G435 по
+    /// Bluetooth: заряд 90 % лежит у узла Hands-Free AG, а «подключено» — только у DEV_. Своё «подключено» у узла — да;
+    /// узел устройства говорит «не подключено» — нет; узла устройства нет — по своему узлу; Windows молчит — да.
+    /// Чистая функция (самопроверка).
+    /// </summary>
+    internal static bool StillConnected(bool bt, bool? own, string mac, IReadOnlyDictionary<string, bool> byMac)
+    {
+        if (!bt || own == true) return true;
+        if (!string.IsNullOrEmpty(mac) && byMac.TryGetValue(mac, out bool on)) return on;
+        return own != false;
+    }
+
+    /// <summary>
+    /// Подключено ли устройство Bluetooth сейчас: свойство у самого узла или у его родителя (у служебных узлов устройства своего
+    /// свойства нет). null — Windows не говорит; тогда устройство показывается, как раньше. Только чтение.
+    /// </summary>
+    private static bool? Connected(uint devInst, bool parents = false)
+    {
+        uint node = devInst;
+        var buf = new byte[8];
+        for (int level = 0; level < (parents ? 2 : 1); level++)
+        {
+            var key = ConnectedKey;
+            uint size = (uint)buf.Length;
+            if (CM_Get_DevNode_PropertyW(node, ref key, out uint type, buf, ref size, 0) == 0 && type == DevpropTypeBoolean && size >= 1)
+                return ParseBool(buf[0]);
+            if (CM_Get_Parent(out uint parent, node, 0) != 0) break;
+            node = parent;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Адрес Bluetooth из пути узла: «…\DEV_4058993BB84F», «…_4058993BB84F» и у служебных узлов «…&amp;0&amp;4058993BB84F_C00000000»
+    /// (Hands-Free AG и т. п. — раньше адрес у них не находился, и заряд G435 по Bluetooth отбрасывался как «отключённый»).
+    /// </summary>
+    internal static Match MacOf(string instance) =>
+        Regex.Match(instance ?? "", @"(?:DEV_|_|&)([0-9A-F]{12})(?=_|\\|$)", RegexOptions.IgnoreCase);
+
+    /// <summary>DEVPROP_BOOLEAN: 0 — нет, 0xFF (любое ненулевое) — да.</summary>
+    internal static bool ParseBool(byte b) => b != 0;
 
     private static string InstanceId(IntPtr set, ref SP_DEVINFO_DATA info)
     {
@@ -490,6 +679,28 @@ public static class DeviceBattery
         if (raw < min || raw > max) return null;
         return (int)Math.Round((raw - min) * 100.0 / (max - min));
     }
+
+    /// <summary>
+    /// Для отчёта «Сообщить о проблеме» (1.6): HID-устройства — VID:PID, название модели, страница и размеры отчётов. По такому
+    /// отчёту можно добавить заряд новой мыши или гарнитуры (Attack Shark, GravaStar). Без адресов Bluetooth и серийных номеров.
+    /// Только чтение: устройства открываются без прав на чтение и запись.
+    /// </summary>
+    internal static string HidSummary()
+    {
+        var sb = new StringBuilder("HID devices (VID:PID «product»: usage page/usage in/out/feature):" + Environment.NewLine);
+        var groups = EnumerateHid(null).Where(d => d.Vid > 0).GroupBy(d => (d.Vid, d.Pid)).OrderBy(g => g.Key.Vid).ThenBy(g => g.Key.Pid).Take(40);
+        foreach (var g in groups)
+        {
+            var first = g.First();
+            string product = Regex.Replace(g.Select(d => d.Product).FirstOrDefault(p => p.Length > 0) ?? "", @"[^\w\s\-\.\(\)]", "").Trim();
+            sb.Append($"  {g.Key.Vid:X4}:{g.Key.Pid:X4}{(first.Bluetooth ? " BT" : "")}{(product.Length > 0 ? " «" + product + "»" : "")}: ");
+            sb.AppendLine(string.Join("; ", g.Select(d => $"{d.UsagePage:X4}/{d.Usage:X4} {d.InLen}/{d.OutLen}/{d.FeatLen}{(d.Battery.Count > 0 ? " battery" : "")}").Distinct()));
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>Все коллекции HID с описанием отчётов (для подсветки других марок — Lighting.Vendors).</summary>
+    internal static List<HidIface> Interfaces() => EnumerateHid(null);
 
     private static List<HidIface> EnumerateHid(List<string> log)
     {
@@ -826,7 +1037,7 @@ public static class DeviceBattery
             Key = $"logi:{group}:{dev}", Kind = info.Kind, Name = FriendlyName(info.Kind, CleanModel(info.Name), "Logitech"),
             Percent = pct, Charging = charging, Approx = approx,
             Source = "Logitech HID++" + (info.BatteryFeature is FeatVoltage or FeatAdc ? L.T(" (по напряжению)") : ""),
-            Note = pct == null ? L.T("Устройство ответило, но заряд не сообщило.") : "",
+            Note = pct == null ? L.T("Устройство ответило, но заряд не сообщило.") : approx && info.BatteryFeature is FeatVoltage or FeatAdc ? VoltageNote : "",
         };
     }
 
@@ -1149,9 +1360,10 @@ public static class DeviceBattery
     {
         string s = Regex.Replace((name ?? "").Trim(), @"\s+", " ");
         s = Regex.Replace(s, @"^(HP,? Inc\.?|Logitech,? Inc\.?)\s+", "", RegexOptions.IgnoreCase);
-        for (int guard = 0; guard < 4; guard++)
+        // Служебные узлы Bluetooth: «G435 Bluetooth Gaming Headset Hands-Free AG» → «G435».
+        for (int guard = 0; guard < 8; guard++)
         {
-            string t = Regex.Replace(s, @"\s+(gaming|headset|headphones|mouse|keyboard|gamepad|controller)$", "", RegexOptions.IgnoreCase);
+            string t = Regex.Replace(s, @"\s+(gaming|headset|headphones|mouse|keyboard|gamepad|controller|hands-?free( AG)?|bluetooth|stereo)$", "", RegexOptions.IgnoreCase);
             if (t == s || t.Length < 2) break;
             s = t;
         }
@@ -1293,6 +1505,56 @@ public static class DeviceBattery
         Check("оверлей: не больше трёх, самые низкие первыми, без неизвестных", ov.Length == 3 && ov[0].Percent == 12 && ov.All(d => d.Known) && ov.All(d => d.Percent != 90));
         Check("красным — 15 % и ниже, но не на зарядке", IsLow(new DeviceCharge { Percent = 15 }) && !IsLow(new DeviceCharge { Percent = 16 }) && !IsLow(new DeviceCharge { Percent = 5, Charging = true }));
         Check("значки есть у всех типов", Enum.GetValues<DeviceKind>().All(k => Icon(k) != null));
+        // 1.6 «Предложить устройство»: какие устройства считаются незнакомыми.
+        HidIface H(int vid, int pid, ushort page, ushort usage, string product = "", bool bt = false, bool battery = false)
+        {
+            var x = new HidIface { Vid = vid, Pid = pid, UsagePage = page, Usage = usage, Product = product, Bluetooth = bt, Group = $"{vid:X4}{pid:X4}" };
+            if (battery) x.Battery.Add(new ValueCap(0, 1, 0x06, 0x20, 0, 0, 100));
+            return x;
+        }
+        var fakeUnknown = new List<HidIface>
+        {
+            H(0x1D57, 0xFA60, 1, 2, "2.4G Wireless Receiver"), H(0x1D57, 0xFA60, 0xFF02, 1, "2.4G Wireless Receiver"),   // приёмник неизвестной мыши
+            H(0x258A, 0x0049, 1, 6, "Gaming Keyboard"), H(0x258A, 0x0049, 0x0C, 1, "Gaming Keyboard"),                     // проводная клавиатура без служебного канала
+            H(0x03F0, 0x028E, 1, 2, "HyperX Pulsefire Haste Wireless"), H(0x03F0, 0x028E, 0xFF00, 1),                       // марка известна — своя запись
+            H(0x2F96, 0x0100, 1, 2, "BT Mouse", battery: true),                                                              // стандартный заряд — читается и так
+            H(0x1462, 0x7D98, 1, 0, "MYSTIC LIGHT"),                                                                          // подсветка платы — не устройство с батареей
+            H(0x0C45, 0x8009, 1, 6, "KD87A-000100-GMS"), H(0x0C45, 0x8009, 1, 2), H(0x0C45, 0x8009, 0xFF13, 1),              // клавиатура с «мышью» и каналом — «устройство»
+            H(0x3434, 0x0D10, 1, 2, "Mouse", bt: true),                                                                       // Bluetooth-мышь без стандартного заряда
+        };
+        var unk = PickUnknown(fakeUnknown, new List<DeviceCharge> { new() { Key = "hid:03F0:028E", Name = "HyperX" } });
+        Check($"незнакомые: {string.Join(", ", unk.Select(u => u.Hw + " " + u.Kind))}",
+              unk.Any(u => u.Hw == "1D57:FA60" && u.Kind == DeviceKind.Mouse) && unk.Any(u => u.Hw == "3434:0D10" && u.Kind == DeviceKind.Mouse)
+              && unk.Any(u => u.Hw == "0C45:8009" && u.Kind == DeviceKind.Other)
+              && !unk.Any(u => u.Hw is "258A:0049" or "03F0:028E" or "2F96:0100" or "1462:7D98"));
+        // Lunacy (отчёт из бота): приёмник мыши с кодом 3554:F53C — «Мышь Lunacy» с пояснением, даже без признаков беспроводного.
+        var lunacy = PickUnknown(new List<HidIface> { H(0x3554, 0xF53C, 1, 2, "2.4G Receiver"), H(0x3554, 0xF53C, 0x0C, 1, "2.4G Receiver") }, new List<DeviceCharge>());
+        Check($"Lunacy: {string.Join(", ", lunacy.Select(u => u.Name + " / " + u.Note))}",
+              lunacy.Count == 1 && lunacy[0].Kind == DeviceKind.Mouse && lunacy[0].Name.Contains("Lunacy") && !lunacy[0].Name.Contains("Receiver")
+              && lunacy[0].Note.Contains("Bluetooth"));
+        Check("VID:PID записи о марке: hid:03F0:028E → 03F0:028E; не HID — нет",
+              HwOf(new DeviceCharge { Key = "hid:03F0:028E" }) == "03F0:028E" && HwOf(new DeviceCharge { Key = "hid-bt:054c:0ce6" }) == "054C:0CE6"
+              && HwOf(new DeviceCharge { Key = "logi:c547" }) == null);
+        Check("«Предложить» — только если протокол не известен: HyperX Haste Wireless (протокол есть) — нет, неизвестный VID — да",
+              SuggestHwOf(new DeviceCharge { Key = "hid:03F0:028E" }) == null && SuggestHwOf(new DeviceCharge { Key = "hid:1D57:FA60" }) == "1D57:FA60"
+              && SuggestHwOf(new DeviceCharge { Key = "hid:046D:C547" }) == null);
+        Check("текст для бота: название, VID:PID, версия", SuggestText("Мышь R5 Ultra", "1D57:FA60") is var st && st.Contains("Мышь R5 Ultra") && st.Contains("VID:PID 1D57:FA60") && st.Contains("Pulse PC "));
+
+        // issue #2: отключённые Bluetooth-устройства с последним известным зарядом в оверлей не попадают.
+        var byMac = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase) { ["A0B1C2D3E4F5"] = false, ["001122334455"] = true };
+        Check("Bluetooth: «не подключено» у узла или по адресу — не показываем; Windows молчит или не Bluetooth — показываем",
+              !StillConnected(true, false, "", byMac) && !StillConnected(true, null, "a0b1c2d3e4f5", byMac) && StillConnected(true, null, "001122334455", byMac)
+              && StillConnected(true, null, "FFFFFFFFFFFF", byMac) && StillConnected(true, null, "", byMac) && StillConnected(false, false, "A0B1C2D3E4F5", byMac)
+              && StillConnected(true, true, "A0B1C2D3E4F5", byMac) && ParseBool(0xFF) && !ParseBool(0));
+        Check("адрес Bluetooth: DEV_, служебный узел Hands-Free AG (…&0&<адрес>_C00000000); без адреса — нет",
+              MacOf(@"BTHENUM\DEV_4058993BB84F\7&3B0CC7A8&0&BLUETOOTHDEVICE_4058993BB84F").Groups[1].Value == "4058993BB84F"
+              && MacOf(@"BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}_VID&000107E3_PID&2002\7&3B0CC7A8&0&4058993BB84F_C00000000").Groups[1].Value == "4058993BB84F"
+              && MacOf(@"BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_LOCALMFG&0002\7&1&001122334455_C00000000").Groups[1].Value == "001122334455"
+              && !MacOf(@"BTH\MS_BTHBRB\6&27817913&0&1").Success && !MacOf(@"USB\VID_03F0&PID_028E\5&232B4DD6&0&8").Success);
+        Check($"имя служебного узла Bluetooth: «{CleanModel("G435 Bluetooth Gaming Headset Hands-Free AG")}»",
+              CleanModel("G435 Bluetooth Gaming Headset Hands-Free AG") == "G435" && CleanModel("WH-1000XM4 Hands-Free") == "WH-1000XM4");
+        Check("Bluetooth (G435, 24.11): служебный узел «не подключено», а узел устройства — «подключено» → показываем",
+              StillConnected(true, false, "001122334455", byMac) && !StillConnected(true, false, "A0B1C2D3E4F5", byMac) && !StillConnected(true, false, "FFFFFFFFFFFF", byMac));
         Check("адрес Bluetooth LE из пути HID; у USB — нет",
               MacFromHidPath(@"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&02046d_pid&b023_rev&0007_d4e5f6a1b2c3&col02#a&2b3c&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}") == "D4E5F6A1B2C3"
               && MacFromHidPath(@"\\?\hid#vid_046d&pid_c547&mi_02&col01#7&64d5b1&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}") == "");
@@ -1326,6 +1588,7 @@ public static class DeviceBattery
             sb.AppendLine($"  → {d.Name}: {(d.Known ? PercentText(d) + (d.Charging == true ? ", заряжается" : "") : "заряд не прочитан")} · {d.Source}{(d.Note.Length > 0 ? " · " + d.Note : "")}");
         var lgHub = System.Diagnostics.Process.GetProcessesByName("lghub").Length + System.Diagnostics.Process.GetProcessesByName("lghub_agent").Length;
         sb.AppendLine($"  Logitech G HUB запущен: {(lgHub > 0 ? "да" : "нет")}");
+        try { sb.Append("  Для отчёта: " + HidSummary()); } catch (Exception ex) { sb.AppendLine("  список HID для отчёта: " + ex.Message); }
 
         return (fails.Count == 0 ? "OK" : "FAIL: " + string.Join("; ", fails)) + Environment.NewLine + sb;
     }
@@ -1378,6 +1641,9 @@ public static class DeviceBattery
     private static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr data, ref Guid guid, uint index, ref SP_DEVICE_INTERFACE_DATA iface);
     [DllImport("setupapi.dll", EntryPoint = "SetupDiGetDeviceInterfaceDetailW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref SP_DEVICE_INTERFACE_DATA iface, IntPtr detail, uint size, out uint required, IntPtr info);
+
+    [DllImport("cfgmgr32.dll")] private static extern int CM_Get_DevNode_PropertyW(uint devInst, ref DEVPROPKEY key, out uint type, byte[] buffer, ref uint size, uint flags);
+    [DllImport("cfgmgr32.dll")] private static extern int CM_Get_Parent(out uint parent, uint devInst, uint flags);
 
     [DllImport("hid.dll")] private static extern void HidD_GetHidGuid(out Guid guid);
     [DllImport("hid.dll")] private static extern bool HidD_GetAttributes(SafeFileHandle h, ref HIDD_ATTRIBUTES a);

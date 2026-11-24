@@ -163,8 +163,8 @@ public static class HealthScore
         {
             try
             {
-                if (!File.Exists(FilePath)) return new HealthFile();
-                var f = JsonSerializer.Deserialize<HealthFile>(File.ReadAllText(FilePath));
+                // Испорченный или занятый файл — из копии «.bak»: иначе одна неудача чтения стёрла бы историю за 120 дней.
+                var f = AtomicFile.Read(FilePath, t => JsonSerializer.Deserialize<HealthFile>(t));
                 if (f == null) return new HealthFile();
                 f.Days ??= new();
                 f.Days = f.Days.Where(d => d != null && DateTime.TryParseExact(d.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)).ToList();

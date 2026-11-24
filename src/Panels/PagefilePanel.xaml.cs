@@ -13,13 +13,28 @@ public partial class PagefilePanel : UserControl, ISystemPanel
         public string Title { get; set; } = "";
         public string Hint { get; set; } = "";
         public string Value { get; set; } = "";
+        /// <summary>Хороший итог («0 просадок») — число цветом «в порядке».</summary>
+        public bool Good { get; set; }
     }
 
     private PanelHost host;
     private PagefileState state;
     private bool busy;
 
-    public PagefilePanel() => InitializeComponent();
+    private readonly StickyBar sticky;
+
+    public PagefilePanel()
+    {
+        InitializeComponent();
+        SysLook.FitWidth(this, Root);
+        sticky = new StickyBar(this, Bar);
+        SizeChanged += (_, _) =>
+        {
+            SysLook.Flow(FactsGrid, ActualWidth >= 820 ? 2 : 1, 12);
+            SysLook.DockNotes(BarNotes, ActualWidth >= 760);
+        };
+        HatchKey.Fill = SysLook.Hatch(SysLook.Res(this, "LineStrong"), 1, 3);
+    }
 
     public void Attach(PanelHost h)
     {
@@ -57,11 +72,17 @@ public partial class PagefilePanel : UserControl, ISystemPanel
             AdviceTitle.Text = L.T("Рекомендации нет");
             AdviceWhy.Text = st.Error + " " + L.T("Откройте раздел ещё раз чуть позже.");
             MemoryBlock.Visibility = Visibility.Collapsed;
+            MapCard.Visibility = Visibility.Collapsed;
+            Pill.Visibility = Visibility.Collapsed;
             BtnApply.IsEnabled = false; BtnRestore.IsEnabled = false;
             return;
         }
 
         State.Text = st.Advice.Verdict;
+        Pill.Text = st.Advice.Plan == null ? L.T("менять ничего не нужно") : L.T("есть рекомендация");
+        Pill.Kind = st.Advice.Level switch { Severity.Warn => PkKind.Warn, Severity.Bad => PkKind.Bad, _ => st.Advice.Plan == null ? PkKind.Good : PkKind.Accent };
+        Pill.Visibility = Visibility.Visible;
+        ShowMap(st);
 
         var now = new List<Fact>
         {
@@ -114,16 +135,19 @@ public partial class PagefilePanel : UserControl, ISystemPanel
                     Title = L.T("Игры, где шла подкачка"),
                     Hint = L.T("Во время игры Windows много читала с диска то, что не поместилось в память. В игре это рывки и подгрузки."),
                     Value = g.Paged + L.Pick(" из ", " of ") + g.Analysed,
+                    Good = g.Paged == 0,
                 });
                 games.Add(new Fact
                 {
                     Title = L.T("Просадки FPS из-за памяти"),
                     Hint = L.T("Резкие падения FPS в моменты, когда память была на исходе."),
                     Value = g.RamDips.ToString(),
+                    Good = g.RamDips == 0,
                 });
             }
             GamesList.ItemsSource = games;
             GamesEmpty.Visibility = Visibility.Collapsed;
+            GamesHead.Note = Fmt.Plural(g.Sessions, "записанная сессия", "записанные сессии", "записанных сессий");
         }
 
         AdviceMark.Level = st.Advice.Level;
@@ -134,11 +158,35 @@ public partial class PagefilePanel : UserControl, ISystemPanel
         Buttons();
     }
 
+    /// <summary>
+    /// Шкала «память + файл подкачки»: слева память компьютера, справа файл подкачки — занятая часть акцентом, свободная штриховкой.
+    /// Вместе это и есть «доступно программам» (предел выделения памяти Windows).
+    /// </summary>
+    private void ShowMap(PagefileState st)
+    {
+        long alloc = st.TotalAllocatedMb, used = Math.Min(st.TotalUsedMb, alloc);
+        long ramMb = st.CommitLimitMb > alloc ? st.CommitLimitMb - alloc : (long)(st.RamGb * 1024);
+        MapCard.Visibility = st.CommitLimitMb > 0 || ramMb > 0 ? Visibility.Visible : Visibility.Collapsed;
+        (LimitNum.Text, LimitUnit.Text) = SysLook.SplitNum(Pagefile.Mb(st.CommitLimitMb > 0 ? st.CommitLimitMb : ramMb + alloc));
+        MemBar.SetParts(new[]
+        {
+            new StackPart(ramMb, "Ink2"),
+            new StackPart(used, "Accent"),
+            new StackPart(alloc - used, "LineStrong", 1, Hatched: true),
+        });
+        RamLabel.Text = L.F("память компьютера · {0}", Pagefile.Ram(st.RamGb))
+                        + (st.CommitFreeMb > 0 ? ", " + L.F("сейчас свободно {0}", Pagefile.Mb(st.CommitFreeMb)) : "");
+        var files = st.Files.Where(f => f.InUse).ToList();
+        FileLabel.Text = files.Count == 0 ? L.T("файл подкачки не используется")
+            : L.F("файл подкачки {0} · {1}, занято {2} (с включения — до {3})", string.Join(", ", files.Select(f => f.Path)), Pagefile.Mb(alloc), Pagefile.Mb(used), Pagefile.Mb(st.TotalPeakMb));
+    }
+
     private void Buttons()
     {
         bool can = host != null && host.Admin && !busy && state != null && state.Loaded;
         BtnApply.IsEnabled = can && state.Advice.Plan != null;
         BtnRestore.IsEnabled = can && state.Backup != null;
+        sticky.Later();
     }
 
     private void BtnApply_Click(object sender, RoutedEventArgs e)

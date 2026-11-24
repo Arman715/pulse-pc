@@ -62,17 +62,30 @@ public static class Shell
         try
         {
             if (string.IsNullOrEmpty(exe) || exe.IndexOfAny(new[] { '\\', '/', ':' }) >= 0) return exe;
+            if (!Path.HasExtension(exe)) exe += ".exe";
             string sys = Environment.GetFolderPath(Environment.SpecialFolder.System);
             if (exe.Equals("powershell.exe", StringComparison.OrdinalIgnoreCase))
             {
                 string ps = Path.Combine(sys, @"WindowsPowerShell\v1.0\powershell.exe");
                 return File.Exists(ps) ? ps : exe;
             }
-            string full = Path.Combine(sys, exe);
-            return File.Exists(full) ? full : exe;
+            foreach (string dir in new[] { sys, Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                                           Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"NVIDIA Corporation\NVSMI") })
+            {
+                string full = Path.Combine(dir, exe);
+                if (File.Exists(full)) return full;
+            }
         }
-        catch { return exe; }
+        catch { }
+        // Короткое имя Windows искала бы в текущей папке и PATH — лучше ничего не запустить.
+        throw new FileNotFoundException(exe);
     }
+
+    /// <summary>Начало любого сценария PowerShell: модули берутся только из папки самой Windows.</summary>
+    internal const string SafeModules = "$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules'); ";
+
+    /// <summary>Проводник — полным путём.</summary>
+    internal static string Explorer => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
 
     /// <summary>
     /// Выполнить фрагмент PowerShell. Команда передаётся в кодировке Base64, вывод читается как UTF-8.
@@ -80,7 +93,9 @@ public static class Shell
     /// </summary>
     public static (int Code, string Output) PowerShell(string script, int timeoutMs = 120000, IReadOnlyDictionary<string, string> env = null)
     {
-        string full = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; " + script;
+        // Модули — только системные: папка модулей в «Документах» пользователя стоит в поиске первой, и чужой модуль из неё
+        // выполнился бы с правами администратора.
+        string full = SafeModules + "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; " + script;
         string b64 = Convert.ToBase64String(Encoding.Unicode.GetBytes(full));
         return Run("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + b64, timeoutMs, Encoding.UTF8, env);
     }

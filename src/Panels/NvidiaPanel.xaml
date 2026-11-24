@@ -3,45 +3,121 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:PulsePC">
     <UserControl.Resources>
-        <!-- Строка списка: игра и состояние её профиля -->
+        <!-- Профиль в списке слева: выбранный — подкрашен и обведён акцентом. -->
+        <Style x:Key="ProfileItem" TargetType="ListBoxItem">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="0,0,0,2"/>
+            <Setter Property="Foreground" Value="{DynamicResource Ink1}"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusDash}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="{DynamicResource CardCorner}" Padding="12,8">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource Track}"/></Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="b" Property="Background" Value="{DynamicResource RedTint}"/>
+                                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Строка списка: игра, состояние её профиля и число рекомендаций -->
         <DataTemplate x:Key="TargetRow">
-            <StackPanel>
-                <TextBlock Text="{Binding TitleText}" Style="{StaticResource RowTitle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
-                           Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ListBoxItem}}"/>
-                <TextBlock Text="{Binding Caption}" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
-            </StackPanel>
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="{Binding TitleText}" Style="{StaticResource RowTitle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=ListBoxItem}}"/>
+                    <TextBlock Text="{Binding Caption}" Style="{StaticResource Caption}" FontSize="12" Margin="0,1,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+                <local:Chip x:Name="count" Grid.Column="1" Text="{Binding Changes}" Kind="Accent" Margin="10,0,0,0" VerticalAlignment="Center"/>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding Changes}" Value="0">
+                    <Setter TargetName="count" Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
 
-        <!-- Настройка: флажок, название, «сейчас → станет», пояснение -->
+        <!-- Флажок «изменить»: квадрат, отмеченный — акцентом с галочкой. -->
+        <Style x:Key="Tick" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusDash}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="box" Width="18" Height="18" Background="{DynamicResource Base}" BorderBrush="{DynamicResource LineStrong}" BorderThickness="1" CornerRadius="3">
+                            <Path x:Name="mark" Data="M3.5,8.5 L7,12 L13.5,5" Stroke="{DynamicResource OnRed}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  Visibility="Collapsed"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Ink2}"/></Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="box" Property="Background" Value="{DynamicResource Accent}"/>
+                                <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                <Setter TargetName="mark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="box" Property="Opacity" Value="0.5"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Настройка: флажок, название, «было → станет», пояснение -->
         <DataTemplate x:Key="SettingRow">
-            <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="0,11">
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="0,13">
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="30"/>
+                        <ColumnDefinition Width="32"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <CheckBox IsChecked="{Binding Selected}" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,2,0,0"
-                              Visibility="{Binding CanChange, Converter={StaticResource BoolToVis}}"/>
+                    <CheckBox x:Name="tick" Style="{StaticResource Tick}" IsChecked="{Binding Selected}" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="0,1,0,0"
+                              AutomationProperties.Name="{Binding Title}"/>
+                    <TextBlock x:Name="dash" Text="–" FontFamily="{StaticResource Din}" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Ink3}"
+                               Margin="5,0,0,0" Visibility="Collapsed"/>
                     <StackPanel Grid.Column="1">
-                        <TextBlock Text="{Binding Title}" Style="{StaticResource RowTitle}"/>
-                        <TextBlock x:Name="line" Text="{Binding Line}" FontFamily="{StaticResource Mono}" FontSize="12.5" TextWrapping="Wrap"
-                                   Foreground="{StaticResource Ink1}" Margin="0,4,0,0"/>
-                        <TextBlock Text="{Binding Why}" Style="{StaticResource Caption}" Margin="0,5,0,0"/>
+                        <TextBlock Text="{Binding Title}" Style="{StaticResource RowTitle}" TextWrapping="Wrap"/>
+                        <WrapPanel Margin="0,4,0,0">
+                            <TextBlock Text="{Binding NowText}" FontFamily="{StaticResource Din}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Ink2}"
+                                       VerticalAlignment="Center" Margin="0,0,8,2"/>
+                            <TextBlock x:Name="arrow" Text="→" FontFamily="{StaticResource Din}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Ink3}"
+                                       VerticalAlignment="Center" Margin="0,0,8,2"/>
+                            <TextBlock x:Name="to" Text="{Binding ToText}" FontFamily="{StaticResource Din}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"
+                                       VerticalAlignment="Center" Margin="0,0,8,2"/>
+                            <local:Chip x:Name="remark" Text="{Binding Remark}" Margin="0,0,0,2" Visibility="Collapsed"/>
+                        </WrapPanel>
+                        <TextBlock Text="{Binding Why}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
             <DataTemplate.Triggers>
                 <DataTrigger Binding="{Binding CanChange}" Value="False">
-                    <Setter TargetName="line" Property="Foreground" Value="{StaticResource Ink3}"/>
+                    <Setter TargetName="tick" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="dash" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="arrow" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="to" Property="Visibility" Value="Collapsed"/>
+                    <Setter TargetName="remark" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Remark}" Value="">
+                    <Setter TargetName="remark" Property="Visibility" Value="Collapsed"/>
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
 
         <DataTemplate x:Key="AdviceRow">
-            <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
-                <StackPanel Margin="0,11">
-                    <TextBlock Text="{Binding TitleText}" Style="{StaticResource RowTitle}"/>
-                    <TextBlock Text="{Binding Text}" Style="{StaticResource Body}" Margin="0,2,0,0"/>
+            <Border Style="{StaticResource PkCard}" Margin="0,0,0,10">
+                <StackPanel>
+                    <TextBlock Text="{Binding TitleText}" Style="{StaticResource PkCardTitle}"/>
+                    <TextBlock Text="{Binding Text}" Style="{StaticResource Body}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                     <!-- Приложение производителя установлено: открыть его, чтобы поменять значения там. -->
                     <Button Content="{Binding LaunchText}" Tag="{Binding Launch}" HorizontalAlignment="Left" Margin="0,10,0,0"
                             Visibility="{Binding HasLaunch, Converter={StaticResource BoolToVis}}" Click="BtnLaunch_Click"/>
@@ -50,50 +126,57 @@
         </DataTemplate>
     </UserControl.Resources>
 
-    <StackPanel MaxWidth="780" HorizontalAlignment="Left">
-        <TextBlock x:Name="State" Style="{StaticResource Verdict}" Text="Читаю профили драйвера…"/>
-        <TextBlock x:Name="Intro" Style="{StaticResource Body}" Margin="0,8,0,0"
+    <StackPanel x:Name="Root" HorizontalAlignment="Left">
+        <WrapPanel>
+            <TextBlock x:Name="State" Style="{StaticResource Verdict}" Text="Читаю профили драйвера…" Margin="0,0,16,6" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            <local:StatusPill x:Name="Pill" Margin="0,0,0,6" Visibility="Collapsed"/>
+        </WrapPanel>
+        <TextBlock x:Name="Intro" Style="{StaticResource PkSub}" TextWrapping="Wrap"
                    Text="Это те же «Параметры 3D», что в панели управления NVIDIA: общие настройки драйвера и отдельные — для каждой игры. Они хранятся в самом драйвере: файлы игр и сами игры программа здесь не трогает."/>
 
         <!-- Видеокарты NVIDIA нет: одна фраза выше и советы общего вида -->
         <StackPanel x:Name="Fallback" Visibility="Collapsed">
-            <local:TrackedText Source="ЧТО МОЖНО СДЕЛАТЬ НА ЭТОЙ ВИДЕОКАРТЕ" Style="{StaticResource Label}" Margin="0,24,0,6"/>
-            <Rectangle Style="{StaticResource Hairline}"/>
-            <ItemsControl x:Name="AdviceRows" ItemTemplate="{StaticResource AdviceRow}"/>
+            <local:SectionHead Title="Что можно сделать на этой видеокарте"/>
+            <ItemsControl x:Name="AdviceRows" ItemTemplate="{StaticResource AdviceRow}" Focusable="False"/>
         </StackPanel>
 
-        <Grid x:Name="Work" Margin="0,24,0,0" Visibility="Collapsed">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="250"/>
-                <ColumnDefinition Width="28"/>
-                <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
+        <StackPanel x:Name="WorkBox" Visibility="Collapsed">
+            <Grid x:Name="Work">
+                <StackPanel x:Name="ListCol">
+                    <local:SectionHead x:Name="ListHead" Title="Профили"/>
+                    <ListBox x:Name="TargetList" Background="Transparent" BorderThickness="0" Padding="0"
+                             ItemContainerStyle="{StaticResource ProfileItem}" ItemTemplate="{StaticResource TargetRow}"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                             SelectionChanged="TargetList_SelectionChanged" PreviewMouseWheel="TargetList_PreviewMouseWheel"/>
+                </StackPanel>
 
-            <StackPanel>
-                <local:TrackedText Source="ПРОФИЛИ" Style="{StaticResource Label}" Margin="0,0,0,6"/>
-                <Rectangle Style="{StaticResource Hairline}"/>
-                <ListBox x:Name="TargetList" Background="Transparent" BorderThickness="0" Padding="0"
-                         ItemContainerStyle="{StaticResource CompItem}" ItemTemplate="{StaticResource TargetRow}"
-                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
-                         SelectionChanged="TargetList_SelectionChanged" PreviewMouseWheel="TargetList_PreviewMouseWheel"/>
-            </StackPanel>
+                <StackPanel x:Name="SetCol">
+                    <local:SectionHead x:Name="SetHead" Title="Настройки профиля"/>
+                    <Border Style="{StaticResource PkCard}" Padding="16,14,16,2">
+                        <StackPanel>
+                            <TextBlock x:Name="TargetTitle" Style="{StaticResource PkCardTitle}" FontSize="20"/>
+                            <TextBlock x:Name="TargetCaption" Style="{StaticResource Caption}" Margin="0,3,0,12" TextWrapping="Wrap"/>
+                            <ItemsControl x:Name="Rows" ItemTemplate="{StaticResource SettingRow}" Focusable="False"/>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock x:Name="TargetNote" Style="{StaticResource Body}" Margin="0,12,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+                </StackPanel>
+            </Grid>
 
-            <StackPanel Grid.Column="2">
-                <local:TrackedText Source="НАСТРОЙКИ ПРОФИЛЯ" Style="{StaticResource Label}" Margin="0,0,0,6"/>
-                <Rectangle Style="{StaticResource Hairline}"/>
-                <TextBlock x:Name="TargetTitle" Style="{StaticResource PanelSection}" Margin="0,12,0,0" TextWrapping="Wrap"/>
-                <TextBlock x:Name="TargetCaption" Style="{StaticResource Caption}" Margin="0,4,0,6"/>
-                <Rectangle Style="{StaticResource Hairline}"/>
-                <ItemsControl x:Name="Rows" ItemTemplate="{StaticResource SettingRow}"/>
-                <TextBlock x:Name="TargetNote" Style="{StaticResource Body}" Margin="0,12,0,0" Visibility="Collapsed"/>
-                <WrapPanel Margin="0,16,0,0">
-                    <Button x:Name="BtnApply" Style="{StaticResource Primary}" Content="Применить отмеченные" Margin="0,0,10,8" IsEnabled="False" Click="BtnApply_Click"/>
-                    <Button x:Name="BtnRestore" Content="Вернуть как было" Margin="0,0,10,8" IsEnabled="False" Click="BtnRestore_Click"/>
-                </WrapPanel>
-                <TextBlock x:Name="AdminNote" Style="{StaticResource Caption}" Margin="0,0,0,4" Visibility="Collapsed"
-                           Text="Менять можно только с правами администратора."/>
-                <TextBlock x:Name="Result" Style="{StaticResource Caption}" Margin="0,2,0,0"/>
-            </StackPanel>
-        </Grid>
+            <!-- действия: прилипают к низу видимой области -->
+            <Border x:Name="Bar" Background="{DynamicResource Base}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Margin="0,18,0,0" Padding="0,14">
+                <DockPanel>
+                    <StackPanel x:Name="BarNotes" DockPanel.Dock="Right" VerticalAlignment="Center" MaxWidth="460" Margin="16,0,0,0">
+                        <TextBlock x:Name="AdminNote" Style="{StaticResource Caption}" TextAlignment="Right" TextWrapping="Wrap" Visibility="Collapsed"
+                                   Text="Менять можно только с правами администратора."/>
+                        <TextBlock x:Name="Result" Style="{StaticResource Caption}" TextAlignment="Right" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <WrapPanel VerticalAlignment="Center">
+                        <Button x:Name="BtnApply" Style="{StaticResource Primary}" Content="Применить отмеченные" Margin="0,0,10,0" IsEnabled="False" Click="BtnApply_Click"/>
+                        <Button x:Name="BtnRestore" Content="Вернуть как было" Margin="0,0,10,0" IsEnabled="False" Click="BtnRestore_Click"/>
+                    </WrapPanel>
+                </DockPanel>
+            </Border>
+        </StackPanel>
     </StackPanel>
 </UserControl>

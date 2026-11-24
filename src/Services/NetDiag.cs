@@ -250,6 +250,8 @@ public static class NetDiag
     public sealed class LoadResult
     {
         public string Gateway = "";
+        /// <summary>До какого адреса мерили: 1.1.1.1, а если он не отвечает на пинг — запасной (как на странице «Сеть»).</summary>
+        public string Host = NetMonitor.InternetHosts[0];
         public double GwIdle = double.NaN, GwLoaded = double.NaN, GwLoadedHigh = double.NaN;
         public double InIdle = double.NaN, InLoaded = double.NaN, InLoadedHigh = double.NaN;
         public int InSent, InLost, GwSent, GwLost;   // во время скачивания
@@ -279,7 +281,11 @@ public static class NetDiag
         var r = new LoadResult();
         NetMonitor.InternetAdapter(out var gw);
         r.Gateway = gw?.ToString() ?? "";
-        var inet = IPAddress.Parse("1.1.1.1");
+        // Сеть не пропускает пинг до 1.1.1.1 — меряем до запасного адреса, как на странице «Сеть».
+        using (var probe = new Ping())
+            foreach (var h in NetMonitor.InternetHosts)
+                if (!double.IsNaN(await One(probe, IPAddress.Parse(h)))) { r.Host = h; break; }
+        var inet = IPAddress.Parse(r.Host);
         var idleIn = new List<double>(); var idleGw = new List<double>();
         var loadIn = new List<double>(); var loadGw = new List<double>();
 
@@ -388,6 +394,13 @@ public static class NetDiag
 
     /// <summary>Чистая функция: вывод по пингу под нагрузкой.</summary>
     public static List<NetNote> LoadVerdict(LoadResult r)
+    {
+        var notes = LoadVerdictCore(r);
+        string first = NetMonitor.InternetHosts[0];
+        return r.Host == first ? notes : notes.Select(n => n with { Title = n.Title.Replace(first, r.Host), Text = n.Text.Replace(first, r.Host) }).ToList();
+    }
+
+    private static List<NetNote> LoadVerdictCore(LoadResult r)
     {
         var list = new List<NetNote>();
         if (r == null) return list;

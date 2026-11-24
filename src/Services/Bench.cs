@@ -162,8 +162,7 @@ public static class Bench
         {
             try
             {
-                if (!File.Exists(StoreFile)) return new();
-                return JsonSerializer.Deserialize<List<BenchResult>>(File.ReadAllText(StoreFile)) ?? new();
+                return AtomicFile.Read(StoreFile, t => JsonSerializer.Deserialize<List<BenchResult>>(t)) ?? new();
             }
             catch { return new(); }
         }
@@ -191,7 +190,7 @@ public static class Bench
 
     private static void Write(List<BenchResult> all)
     {
-        try { File.WriteAllText(StoreFile, JsonSerializer.Serialize(all)); } catch { }
+        try { AtomicFile.WriteAllText(StoreFile, JsonSerializer.Serialize(all)); } catch (Exception ex) { Log.Error("замеры", ex); }
     }
 
     // ───────────── Сравнение ─────────────
