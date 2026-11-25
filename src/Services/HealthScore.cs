@@ -98,12 +98,14 @@ public static class HealthScore
             r.Penalties.Add(new HealthPenalty { Title = title, Detail = detail, Level = level, Points = points, Source = "games", Link = link });
 
         // Плавность: нужна хотя бы пара игр с замером кадров.
-        var smooth = recent.Where(s => s.Smoothness is double).Select(s => s.Smoothness.Value).ToList();
+        // Рывки, которые устраивает сама игра (сборка шейдеров, «причина не видна»), состоянию компьютера в вину не ставятся.
+        static bool ByPc(GameSession s) => s.StutterKinds is { Count: > 0 } k && k.Where(g => g.Kind is "memory" or "disk" or "cpu" or "vram").Sum(g => g.Count) * 2 >= k.Sum(g => g.Count);
+        var smooth = recent.Where(s => s.Smoothness is double v && (v >= 60 || s.StutterKinds == null || ByPc(s))).Select(s => s.Smoothness.Value).ToList();
         if (smooth.Count >= 2)
         {
             double avg = smooth.Average();
             if (avg < 60) Game(Severity.Warn, 8, L.T("Игры идут рывками"), L.F("Средняя плавность — {0} из 100 (игр с замером кадров: {1}). Что мешало — в отчётах на вкладке «Сессии».", Math.Round(avg), smooth.Count));
-            else if (avg < 75) Game(Severity.Warn, 4, L.T("В играх бывают рывки"), L.F("Средняя плавность — {0} из 100 (игр с замером кадров: {1}).", Math.Round(avg), smooth.Count));
+            else if (avg < 70) Game(Severity.Warn, 4, L.T("В играх бывают рывки"), L.F("Средняя плавность — {0} из 100 (игр с замером кадров: {1}).", Math.Round(avg), smooth.Count));
         }
 
         // Перегрев видеокарты в играх (температура процессора не учитывается никогда).
@@ -269,6 +271,7 @@ public static class HealthScore
                 f.Days.Count == 2 && series[2] == 72 && series[3] == null && series[4] == 88 && f.Last.Score == 88, string.Join(",", series.Select(x => x?.ToString() ?? "·")));
             Check("пора считать: на следующий день — да, через час — нет", Due(f, now.AddDays(1)) && !Due(f, now.AddHours(1)));
             File.WriteAllText(Path.Combine(dir, "health.json"), "{ испорчен");
+            File.Delete(Path.Combine(dir, "health.json.bak"));      // иначе день берётся из запасной копии — и это правильно
             Check("испорченный файл не ломает программу", Load().Days.Count == 0);
         }
         catch (Exception ex) { Check("хранение", false, ex.Message); }

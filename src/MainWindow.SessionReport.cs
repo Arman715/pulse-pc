@@ -271,6 +271,7 @@ public partial class MainWindow
         bool show = s.AvgFps > 0 && f?.Median?.Length >= 2;
         SessFrameBlock.Visibility = SessSmoothBlock.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show) return;
+        if (SessionAnalysis.LooksGenerated(s.StutterPerMin, s.AvgFps)) SessSmoothBlock.Visibility = Visibility.Collapsed;
         SessFrameChart.SetData(f, Math.Max(1, (s.End - s.Start).TotalSeconds));
         double ratio = f.MedianMs > 0 ? f.P99Ms / f.MedianMs : 1;
         int n = s.Stutters ?? 0;
@@ -363,6 +364,8 @@ public partial class MainWindow
     }
 
     // ================================================================== фоновые программы
+    private static bool Heavy(Culprit c) => c.Cpu >= 5 || c.DiskMBs >= 10;
+
     private void ShowBackground(GameSession s)
     {
         var bg = s.Background;
@@ -372,9 +375,10 @@ public partial class MainWindow
         {
             Name = SessionCulprits.Pretty(c.Name),
             Text = L.F("в среднем: {0}; пик: {1}", SessionCulprits.Load(c.Cpu, c.DiskMBs), SessionCulprits.Load(c.PeakCpu, c.PeakDiskMBs)),
-            Ink = c.PeakCpu >= 15 || c.PeakDiskMBs >= 30 ? Palette.Warn : Palette.Ink1,
+            // Один пик за игру (антивирус, обновление) — не проблема; выделяется то, что нагружало компьютер постоянно.
+            Ink = Heavy(c) ? Palette.Warn : Palette.Ink1,
             Peak = Math.Clamp(Math.Max(c.PeakCpu, c.PeakDiskMBs) / 100, 0, 1),
-            BarInk = c.PeakCpu >= 15 || c.PeakDiskMBs >= 30 ? Palette.Warn : Palette.Ink3,
+            BarInk = Heavy(c) ? Palette.Warn : Palette.Ink3,
         }).ToList();
     }
 
@@ -535,7 +539,7 @@ public partial class MainWindow
         SessAvgCpuBar.Value = s.AvgCpu / 100;
         double ram = total > 0 ? total : 16;
         SessMinRamBar.Value = s.MinRamGb / ram;
-        SessMinRamBar.Kind = s.MinRamGb < 1.0 ? PkKind.Warn : PkKind.Neutral;
+        SessMinRamBar.Kind = s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb ? PkKind.Warn : PkKind.Neutral;
         bool vramKnown = s.VramTotalGb > 0;
         SessMaxVramBar.Value = vramKnown ? s.MaxVramGb / s.VramTotalGb : 0;
         SessMaxVramBar.Kind = vramKnown && s.MaxVramGb / s.VramTotalGb >= 0.9 ? PkKind.Warn : PkKind.Neutral;

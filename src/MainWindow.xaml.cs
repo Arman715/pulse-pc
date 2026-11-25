@@ -713,7 +713,7 @@ public partial class MainWindow : Window
         {
             SessFps.Value = v.AvgFps ?? double.NaN;
             SessLow1.Value = v.Low1Fps ?? double.NaN;
-            SessLow1.Foreground = v.Low1Fps < 0.5 * v.AvgFps ? Palette.Warn : Palette.Ink1;
+            SessLow1.Foreground = SessionAnalysis.RoughLow(v.AvgFps, v.Low1Fps) ? Palette.Warn : Palette.Ink1;
             SessLow01.Value = v.Low01Fps ?? double.NaN;
             // Генерация кадров: среднее — кадры на экране; рядом — сколько рисовала сама игра. 1 % — по кадрам на экране.
             SetCap(SessFpsCap, v.GenFactor >= 1.6 && v.AppFps > 0
@@ -745,7 +745,7 @@ public partial class MainWindow : Window
         SessAvgGpu.Value = s.AvgGpu;
         SessAvgCpu.Value = s.AvgCpu;
         SessMinRam.Value = s.MinRamGb;
-        SessMinRam.Foreground = s.MinRamGb < 1.0 ? Palette.Warn : Palette.Ink1;
+        SessMinRam.Foreground = s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb ? Palette.Warn : Palette.Ink1;
         SessMaxVram.Value = s.MaxVramGb;
         SetCap(SessMaxTempCap, L.T("макс. температура видеокарты"), s.MaxTemp, prev?.MaxTemp, 1, "0", "°", higherBetter: -1);
         SetCap(SessAvgGpuCap, L.T("видеокарта в среднем"), s.AvgGpu, prev?.AvgGpu, 2, "0", L.Pick(" %", "%"));
@@ -768,7 +768,7 @@ public partial class MainWindow : Window
             SessPing.Value = s.AvgPingMs ?? double.NaN;
             SessJitter.Value = s.JitterMs ?? double.NaN;
             SessLoss.Value = s.LossPct ?? double.NaN;
-            SessLoss.Foreground = s.LossPct >= 1 ? Palette.Warn : Palette.Ink1;
+            SessLoss.Foreground = SessionAnalysis.LossTrouble(s) ? Palette.Warn : Palette.Ink1;
         }
 
         SessChart.SetData(s.CpuSeries, s.GpuSeries);
@@ -846,7 +846,7 @@ public partial class MainWindow : Window
 
         double maxTemp = tempOk.Count > 0 ? tempOk.Max() : double.NaN;
         HistMaxTemp.Value = maxTemp;
-        HistMaxTemp.Foreground = maxTemp >= 83 ? Palette.Warn : Palette.Ink1;
+        HistMaxTemp.Foreground = maxTemp >= SessionAnalysis.HotMaxTempC(LaptopCheck.Applies) ? Palette.Warn : Palette.Ink1;
         HistAvgCpu.Value = cpuOk.Average();
         HistAvgGpu.Value = gpuOkList.Count > 0 ? gpuOkList.Average() : double.NaN;
         HistMaxRam.Value = ramOk.Count > 0 ? ramOk.Max() : double.NaN;

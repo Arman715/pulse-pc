@@ -436,7 +436,7 @@ public static class UpgradeAdvisor
         }
 
         // ---------- процессор
-        if (enough && f.SlowN >= MinSessions && f.CpuSlow >= 15)
+        if (enough && f.SlowN >= MinSessions && f.CpuSlow >= SessionAnalysis.CpuSlowNotePct)
             list.Add(new Advice
             {
                 Part = "Процессор", Score = 70, Level = Severity.Warn, Free = true,

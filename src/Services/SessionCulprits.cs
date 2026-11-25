@@ -407,11 +407,15 @@ public static class SessionCulprits
                 acc[p.Name] = (Math.Max(a.Cpu, p.Cpu), Math.Max(a.Io, p.Io));
             }
         }
-        // Заметные: от 8 % всего процессора или от 15 МБ/с. Два самых тяжёлых.
-        return acc.Where(x => x.Value.Cpu >= 8 || x.Value.Io >= 15)
+        // Заметные: от 12 % всего процессора или от 30 МБ/с. Два самых тяжёлых. Ядро системы и диспетчер окон работают на саму игру.
+        return acc.Where(x => (x.Value.Cpu >= 12 || x.Value.Io >= 30) && !PartOfSystem(x.Key))
                   .OrderByDescending(x => x.Value.Cpu / 10 + x.Value.Io / 20).Take(2)
                   .Select(x => new Culprit { Name = x.Key, Cpu = Math.Round(x.Value.Cpu, 1), DiskMBs = Math.Round(x.Value.Io, 1) }).ToList();
     }
+
+    /// <summary>Процессы, которые есть у всех и заняты самой игрой (драйверы, вывод кадров, звук): называть их «виновниками» нельзя.</summary>
+    private static bool PartOfSystem(string name) =>
+        (name ?? "").ToLowerInvariant() is "system" or "dwm" or "audiodg" or "csrss" or "registry" or "memory compression" or "nvdisplay.container" or "amdfendrsr" or "pulsepc" or "presentmon";
 
     /// <summary>Текст про виновников: «OneDrive — диск 120 МБ/с; Защитник Windows — процессор 18 %».</summary>
     public static string Describe(IEnumerable<Culprit> list) =>
@@ -527,7 +531,7 @@ public static class SessionCulprits
             if (top == null) continue;
             foreach (var p in top)
             {
-                if (p.Cpu < 15 && p.Io < 30) continue;
+                if ((p.Cpu < 15 && p.Io < 30) || PartOfSystem(p.Name)) continue;
                 if (open.TryGetValue(p.Name, out var o) && i - o.Last <= 2)
                 {
                     o.E.Cpu = Math.Max(o.E.Cpu, Math.Round(p.Cpu, 1));

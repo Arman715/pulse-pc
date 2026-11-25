@@ -345,7 +345,7 @@ public static class SelfTest
             // --- память
             SessionAnalysis.TestTotalRamGb = 32;
             Check("32 ГБ, свободно 9 ГБ, подгрузка 2000 стр/с → памяти хватает", !SessionAnalysis.MemoryShort(9, 2000, 32));
-            Check("32 ГБ, свободно 2 ГБ, подгрузка 900 стр/с → не хватает (идёт подкачка)", SessionAnalysis.MemoryShort(2, 900, 32));
+            Check("32 ГБ, свободно 2 ГБ, подгрузка 3000 стр/с → хватает; свободно 1,2 ГБ → не хватает", !SessionAnalysis.MemoryShort(2, 3000, 32) && SessionAnalysis.MemoryShort(1.2, 3000, 32));
             Check("16 ГБ, свободно 0,5 ГБ → не хватает", SessionAnalysis.MemoryShort(0.5, 0, 16));
             Check("16 ГБ, свободно 3 ГБ, подгрузка 900 → хватает", !SessionAnalysis.MemoryShort(3, 900, 16));
             Check("нет данных о памяти (0 или NaN) → никакого вывода", !SessionAnalysis.MemoryShort(0, 5000, 16) && !SessionAnalysis.MemoryShort(double.NaN, 5000, 16));
@@ -375,14 +375,14 @@ public static class SelfTest
             Check("в замечаниях нет «файла подкачки», когда памяти хватало", !streaming.Notes.Any(n => n.Contains("файлу подкачки")));
 
             // --- нагрев на ноутбуке: предел 70 °C и сигнал питания
-            var tempLimit = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 70; a[i].LimitThermal = true; }));
+            var tempLimit = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 70; a[i].GpuClock = 2100; a[i].LimitThermal = true; }));
             Check("предел температуры при 70 °C → «предел температуры», а не «нагрев»",
                 tempLimit.Dips?.Count == 1 && tempLimit.Dips[0].Cause == "gpu-temp-limit" && tempLimit.GpuThermalTempC == 70);
-            var hot = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 86; a[i].LimitThermal = true; }));
+            var hot = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 86; a[i].GpuClock = 2100; a[i].LimitThermal = true; }));
             Check("предел температуры при 86 °C → «нагрев видеокарты»", hot.Dips?.Count == 1 && hot.Dips[0].Cause == "gpu-heat");
             Check("ноутбук: предел при 84 °C — «предел температуры», при 88 °C — «нагрев»; ПК: 84 °C — «нагрев»",
                 SessionAnalysis.GpuTempLimit(84, true).Cause == "gpu-temp-limit" && SessionAnalysis.GpuTempLimit(88, true).Cause == "gpu-heat" && SessionAnalysis.GpuTempLimit(84, false).Cause == "gpu-heat");
-            var brake = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 68; a[i].LimitHardware = true; }));
+            var brake = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 68; a[i].GpuClock = 900; a[i].LimitHardware = true; }));
             Check("аварийный сигнал питания при 68 °C → «питание видеокарты», не «нагрев»",
                 brake.Dips?.Count == 1 && brake.Dips[0].Cause == "gpu-power" && !brake.Dips[0].Detail.Contains("нагрев"));
 
@@ -444,8 +444,48 @@ public static class SelfTest
             var lnch = Run(Make((i, a) => { a[i].Fps = 60; }).Select(x => { x.Unfocused = true; return x; }).ToList());
             Check("FPS упал, пока игра была свёрнута, → не просадка; окно у лаунчера всю игру → просадки ищутся как обычно",
                 alt.Dips?.Count == 0 && lnch.Dips?.Count == 1);
-            Check("порог «нагревалась до …»: ПК — 83 °C, ноутбук — 87 °C (сессия и неделя одинаково)",
-                SessionAnalysis.HotMaxTempC(false) == 83 && SessionAnalysis.HotMaxTempC(true) == 87);
+            Check("порог «нагревалась до …» — 87 °C: 84 °C — рабочая цель видеокарты", SessionAnalysis.HotMaxTempC(false) == 87 && SessionAnalysis.HotMaxTempC(true) == 87);
+
+            // --- необоснованные выводы 1.5.0 (25.11)
+            Check("300 → 140 FPS в худшем 1 % — не замечание; 140 → 45 — замечание", !SessionAnalysis.RoughLow(300, 140) && SessionAnalysis.RoughLow(140, 45));
+            var high = Run(Make((i, a) => { a[i].Fps = 90; }));
+            Check("150 → 90 FPS на несколько секунд — не «резкая просадка»", high.Dips?.Count == 0);
+            var menu = Run(Make((i, a) => { }).Select((x, i) => { if (i is >= 60 and <= 70) { x.Fps = 60; x.Gpu = 25; x.Cpu = 15; x.MaxCore = 40; } return x; }).ToList());
+            Check("меню с лимитом 60 FPS (видеокарта и процессор отдыхают) — не просадка", menu.Dips?.Count == 0);
+            var scene = Run(Make((i, a) => { }).Select((x, i) => { if (i is >= 60 and < 150) x.Fps = 70; return x; }).ToList());
+            Check("новая тяжёлая карта на две минуты — не просадка, а новая норма", scene.Dips?.Count == 0);
+            var warm = Run(Make((i, a) => { a[i].Fps = 60; }).Select(x => { x.LimitThermal = true; x.GpuTemp = 84; return x; }).ToList());
+            Check("видеокарта всю игру у предела температуры, частота в просадке не упала → причина не «нагрев»", warm.Dips?.Count == 1 && warm.Dips[0].Cause == "gpu");
+            var capped = Run(Make((i, a) => { }).Select((x, i) => { x.Fps = 163 + (i % 3) * 0.3; x.Gpu = 60; x.MaxCore = 97; return x; }).ToList());
+            Check("лимит 163 FPS и занятое ядро → не «ограничивает процессор»", capped.BoundCpuPct == 0 && capped.BoundOtherPct == 100);
+            var free = Run(Make((i, a) => { }).Select((x, i) => { x.Fps = 110 + i * 7 % 40; x.Gpu = 60; x.MaxCore = 97; return x; }).ToList());
+            Check("FPS гуляет, ядро занято, видеокарта нет → «ограничивает процессор»", free.BoundCpuPct > 90);
+            var oneCore = Run(Make((i, a) => { }).Select((x, i) => { x.Cpu = 30; x.MaxCore = 98; x.Ghz = 1.8; return x; }).ToList());
+            Check("занято одно ядро, остальные спят на низкой частоте → не «процессор ниже базовой»", (oneCore.CpuSlowPct ?? 0) == 0);
+            GameSession Net(Action<GameSession> set) { var g = new GameSession { Start = start, End = start.AddMinutes(60), Seconds = 3600 }; set(g); return g; }
+            Check("3 паузы по 0,3 с за час — не «обрывы»; 12 пауз до 2 с — обрывы",
+                !SessionAnalysis.NetTrouble(Net(g => { g.NetGaps = 3; g.NetMaxGapSec = 0.3; })) && SessionAnalysis.NetTrouble(Net(g => { g.NetGaps = 12; g.NetMaxGapSec = 2; })));
+            Check("потери пинга в одиночной игре и при чистом сервере — не замечание",
+                !SessionAnalysis.LossTrouble(Net(g => g.LossPct = 5)) && !SessionAnalysis.LossTrouble(Net(g => { g.LossPct = 5; g.Server = "1.2.3.4"; g.ServerLossPct = 0; }))
+                && SessionAnalysis.LossTrouble(Net(g => { g.LossPct = 5; g.Server = "1.2.3.4"; g.ServerPingBlocked = true; })));
+            Check("пинг «гулял» — только в сетевой игре", !SessionAnalysis.JitterTrouble(Net(g => g.JitterMs = 40)));
+            Check("плавность: 160 FPS и худший 1 % 91 FPS — почти 100; худший 1 % 45 FPS — ниже",
+                SessionAnalysis.SmoothnessScore(0, 1.8, 10.95) == 100 && SessionAnalysis.SmoothnessScore(0, 2.5, 22) == 60);
+            var gen = new GameSession { AvgFps = 190, Low1Fps = 80, Low01Fps = 60, StutterPerMin = 3500, Stutters = 70000, Smoothness = 0,
+                Frames = new FrameTimeline { MedianMs = 2.2, P99Ms = 12.5, PlayMinutes = 20, Jolts = new() }, StutterKinds = new() { new() { Kind = "cpu", Count = 70000 } } };
+            SessionAnalysis.Reconsider(gen);
+            var genNotes = SessionRecorder.BuildNotes(gen);
+            Check("запись 1.5.0 с генерацией ×3 — плавность и 1 % не показываются, вместо обвинений — пояснение",
+                gen.Smoothness == null && gen.Low1Fps == null && gen.StutterKinds == null && genNotes.Count == 1 && (L.En || genNotes[0].Contains("генерацией")));
+            var v15 = new GameSession { AvgFps = 159.5, Low1Fps = 91, StutterPerMin = 10, Stutters = 100, Smoothness = 29, BoundGpuPct = 10, BoundCpuPct = 70, BoundOtherPct = 20,
+                FpsSeries = Enumerable.Range(0, 200).Select(i => i % 10 == 0 ? 140.0 : 163).ToArray(),
+                Frames = new FrameTimeline { MedianMs = 6.15, P99Ms = 10.95, PlayMinutes = 10, Jolts = Enumerable.Range(0, 100).Select(i => new FrameJolt { T = i, Ms = i < 80 ? 15 : 45 }).ToList() },
+                StutterKinds = new() { new() { Kind = "disk", Count = 100 } }, Dips = new() { new() { FromFps = 160, ToFps = 95, Seconds = 3, Cause = "cpu" }, new() { FromFps = 160, ToFps = 40, Seconds = 3, Cause = "disk" } } };
+            SessionAnalysis.Reconsider(v15);
+            double once = v15.Smoothness ?? 0, bound = v15.BoundCpuPct ?? 0;
+            SessionAnalysis.Reconsider(v15);
+            Check($"запись 1.5.0 пересмотрена один раз: рывков {v15.Stutters}, плавность {v15.Smoothness}, процессор {v15.BoundCpuPct:0} %, просадок {v15.Dips.Count}",
+                v15.Stutters == 20 && v15.Smoothness == 92 && once == 92 && bound < 10 && v15.BoundCpuPct == bound && v15.Dips.Count == 1 && v15.StutterKinds[0].Count == 20);
         }
         finally { SessionAnalysis.TestTotalRamGb = savedTotal; }
         bad = fails;

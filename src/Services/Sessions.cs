@@ -312,6 +312,8 @@ public class GameSession
     public double? MaxPagesIn { get; set; }
     /// <summary>Замеров, где подгрузка страниц (от 1000/с) и нехватка свободной памяти совпали по времени — настоящая подкачка (у старых — null).</summary>
     public int? PagingSamples { get; set; }
+    /// <summary>По какой версии правил собраны выводы (SessionAnalysis.RulesVersion); 0 — сессия записана до 1.6.</summary>
+    public int Rules { get; set; }
     // Сервер игры
     public string Server { get; set; }
     public double? ServerPingMs { get; set; }
@@ -698,7 +700,7 @@ public sealed class SessionRecorder
         if (recentFps.Count < 10 || probing || (DateTime.Now - lastMemoryProbe).TotalSeconds < 15) return;
         double median = recentFps.OrderBy(x => x).ElementAt(recentFps.Count / 2);
         bool dip = median >= 40 && s.Fps < 0.65 * median;
-        bool memoryTight = (s.RamAvail > 0 && s.RamAvail < 1.2) || SessionAnalysis.MemoryShort(s.RamAvail, s.PagesIn, SessionAnalysis.TotalRamGb(), 300);
+        bool memoryTight = (s.RamAvail > 0 && s.RamAvail < 1.2) || SessionAnalysis.MemoryShort(s.RamAvail, s.PagesIn, SessionAnalysis.TotalRamGb(), 500);
         if (!dip || !memoryTight) return;
 
         int index = samples.Count - 1, pid = GamePid, gen;
@@ -874,7 +876,7 @@ public sealed class SessionRecorder
         var notes = new List<string>();
         if (s.GpuUsedIntegrated == true && !string.IsNullOrEmpty(s.GpuIdle))
             notes.Add(L.F("Игра шла на встроенной графике ({0}), хотя в компьютере есть {1}. Отсюда низкий FPS — как переключить, написано вверху отчёта.", s.GpuUsed, s.GpuIdle));
-        if (s.Smoothness is double sm && sm < 70 && s.StutterKinds is { Count: > 0 })
+        if (s.Smoothness is double sm && sm < 70 && s.StutterPerMin >= 3 && s.StutterKinds is { Count: > 0 })
         {
             var main = s.StutterKinds.FirstOrDefault(g => g.Kind != "other") ?? s.StutterKinds[0];
             // «Чаще всего — …» только если этот вид и правда самый частый: 10 рывков из-за диска при 190 «без видимой причины» — не «чаще всего».
@@ -887,15 +889,17 @@ public sealed class SessionRecorder
         int resets = s.Events?.Count(e => e.Kind == "driver") ?? 0;
         if (resets > 0)
             notes.Add(L.F("Драйвер видеокарты сбрасывался во время игры ({0}): экран на секунду гас, игра могла вылететь. Если это повторяется — смотрите раздел «Сбои драйвера» на вкладке «Система».", SessionAnalysis.Times(resets)));
-        if (s.AvgFps > 0 && s.Low1Fps > 0 && s.Low1Fps < 0.5 * s.AvgFps)
-            notes.Add(L.F("Сильные просадки: в среднем {0:0} FPS, а в худшие моменты — {1:0} FPS. Игра шла рывками.", s.AvgFps, s.Low1Fps));
+        if (SessionAnalysis.LooksGenerated(s.StutterPerMin, s.AvgFps))
+            notes.Add(L.T("Похоже, игра шла с генерацией кадров, а запись её не распознала: худший 1 % и плавность по такой записи посчитать нельзя, поэтому их нет."));
+        if (SessionAnalysis.RoughLow(s.AvgFps, s.Low1Fps))
+            notes.Add(L.F("В среднем {0:0} FPS, но в худшем 1 % кадров — {1:0}: местами FPS заметно падал.", s.AvgFps, s.Low1Fps));
         if (s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb)
             notes.Add(L.F("Не хватало памяти: в худший момент свободно было {0:0.0} ГБ. Перед игрой закрывайте тяжёлые программы.", s.MinRamGb));
         if (s.Dips is { Count: > 0 })
         {
             var main = s.Dips.GroupBy(d => d.Cause).OrderByDescending(g => g.Count()).First();
             string count = Fmt.Plural(s.Dips.Count, "резкая просадка", "резкие просадки", "резких просадок");
-            notes.Add(main.Key == "unknown"
+            notes.Add(main.Key == "unknown" || main.Count() * 2 <= s.Dips.Count
                 ? L.F("{0} FPS. Разбор каждой — ниже, в «Просадках».", count)
                 : L.F("{0} FPS. Чаще всего причина — {1} ({2} из {3}). Разбор каждой — ниже, в «Просадках».",
                       count, SessionAnalysis.CauseTitle(main.Key), main.Count(), s.Dips.Count));
@@ -909,7 +913,8 @@ public sealed class SessionRecorder
                 notes.Add(L.F("Игра упиралась в процессор: видеокарта была загружена в среднем на {0:0} %. Настройки графики на FPS почти не влияют.", s.AvgGpu));
         }
         bool coolingTipShown = false;
-        if (s.GpuThermalLimitPct >= 5)
+        bool heatSaid = s.GpuThermalLimitPct >= SessionAnalysis.ThrottleNotePct;
+        if (heatSaid)
         {
             // Предел температуры ниже 80 °C — не перегрев: так его задаёт ноутбук (тихий режим) или программа разгона.
             double t = s.GpuThermalTempC ?? s.MaxTemp;
@@ -922,11 +927,11 @@ public sealed class SessionRecorder
                     ? L.F("{0:0} % времени под нагрузкой видеокарта сбрасывала частоту из-за нагрева.", s.GpuThermalLimitPct) + " " + CoolingTipOnce(ref coolingTipShown)
                     : L.F("{0:0} % времени под нагрузкой видеокарта сбрасывала частоту из-за нагрева. Почистите радиатор и проверьте обдув.", s.GpuThermalLimitPct));
         }
-        if (s.GpuHardLimitPct >= 5)
+        if (s.GpuHardLimitPct >= SessionAnalysis.ThrottleNotePct)
             notes.Add(IsLaptop()
                 ? L.F("{0:0} % времени видеокарта аварийно снижала частоту по сигналу питания. Играйте от зарядки родным адаптером: от батареи или слабого адаптера ноутбуку не хватает мощности.", s.GpuHardLimitPct)
                 : L.F("{0:0} % времени видеокарта аварийно снижала частоту по сигналу от блока питания или платы. Проверьте, плотно ли вставлен разъём питания видеокарты.", s.GpuHardLimitPct));
-        if (s.CpuSlowPct >= 15)
+        if (s.CpuSlowPct >= SessionAnalysis.CpuSlowNotePct)
             notes.Add(IsLaptop()
                 ? L.F("{0:0} % времени под нагрузкой процессор работал ниже базовой частоты — скорее всего, из-за перегрева или ограничения питания. Играйте от зарядки и не закрывайте отверстия снизу ноутбука.", s.CpuSlowPct)
                 :L.F("{0:0} % времени под нагрузкой процессор работал ниже базовой частоты — скорее всего, из-за перегрева или ограничения питания. Проверьте кулер процессора.", s.CpuSlowPct));
@@ -934,18 +939,18 @@ public sealed class SessionRecorder
         // читает свои файлы (SessionAnalysis.PagingHurt). Меньше 1 ГБ — уже сказано выше «не хватало памяти».
         if (s.MinRamGb >= SessionAnalysis.LowRamGb && SessionAnalysis.PagingHurt(s))
             notes.Add(L.T("Windows часто обращалась к файлу подкачки: игре не хватало памяти, отсюда рывки."));
-        if (s.NetGaps >= 3)
+        if (SessionAnalysis.NetTrouble(s))
             notes.Add(L.F("Связь с сервером игры прерывалась {0} (самый долгий обрыв — {1:0.0} с). Отсюда «телепорты» и запоздалые действия.", SessionAnalysis.Times(s.NetGaps.Value), s.NetMaxGapSec));
-        // Горячо — если так было заметную часть игры (от 5 % графика температуры), а не один короткий пик.
-        if (s.MaxTemp >= SessionAnalysis.HotMaxTempC(IsLaptop()) && SessionAnalysis.HotLong(s.TempSeries, SessionAnalysis.HotMaxTempC(IsLaptop())))   // у ноутбуков видеокарта рассчитана на 87 °C
+        // Горячо — если так было заметную часть игры (от 10 % графика), а не один короткий пик, и о нагреве ещё не сказано выше.
+        if (!heatSaid && s.MaxTemp >= SessionAnalysis.HotMaxTempC(IsLaptop()) && SessionAnalysis.HotLong(s.TempSeries, SessionAnalysis.HotMaxTempC(IsLaptop())))   // у ноутбуков видеокарта рассчитана на 87 °C
             notes.Add(IsLaptop()
                 ? L.F("Видеокарта нагревалась до {0:0} °C.", s.MaxTemp) + " " + CoolingTipOnce(ref coolingTipShown)
                 :L.F("Видеокарта нагревалась до {0:0} °C. Проверьте обдув корпуса.", s.MaxTemp));
         if (s.VramTotalGb > 0 && s.MaxVramGb >= 0.92 * s.VramTotalGb && VramHurt(s))
             notes.Add(L.F("Видеопамять была заполнена почти полностью ({0:0.0} из {1:0.0} ГБ). Снизьте качество текстур.", s.MaxVramGb, s.VramTotalGb));
-        if (s.LossPct >= 1)
+        if (SessionAnalysis.LossTrouble(s))
             notes.Add(L.F("Терялось {0:0.0} % пакетов — в сетевой игре это «телепорты» и рывки.", s.LossPct));
-        if (s.JitterMs >= 15)
+        if (SessionAnalysis.JitterTrouble(s))
             notes.Add(L.F("Пинг «гулял»: разброс {0:0} мс при среднем {1:0} мс.", s.JitterMs, s.AvgPingMs));
         if (notes.Count == 0)
             notes.Add(L.T("Замечаний нет: в записанных показателях проблем не найдено."));
@@ -960,7 +965,8 @@ public sealed class SessionRecorder
     /// Видеопамять мешала — только если рывки разобраны как нехватка видеопамяти. Без записи кадров (нет прав, осторожный режим)
     /// доказательств нет: игры занимают почти всю видеопамять нарочно, а замер — по всей видеокарте, а не по игре.
     /// </summary>
-    private static bool VramHurt(GameSession s) => s.StutterKinds != null && s.StutterKinds.Any(k => k.Kind == "vram");
+    private static bool VramHurt(GameSession s) => s.StutterKinds != null && s.Smoothness < 75
+        && s.StutterKinds.Where(k => k.Kind == "vram").Sum(k => k.Count) is int n && n >= 5 && n >= 0.3 * s.StutterKinds.Sum(k => k.Count);
 
     /// <summary>Совет по охлаждению ноутбука — один раз на отчёт.</summary>
     private static string CoolingTipOnce(ref bool shown)
@@ -1068,6 +1074,7 @@ public static class SessionStore
                 s.StutterKinds?.RemoveAll(k => k == null);
                 s.Events?.RemoveAll(e => e == null);
                 s.Notes?.RemoveAll(n => n == null);
+                SessionAnalysis.Reconsider(s);
                 bool notesWrong = s.Notes != null && (s.Notes.Any(n => n.Contains("файлу подкачки") || n.Contains("page file"))
                                   && !(s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.TightRamGb(SessionAnalysis.TotalRamGb())));
                 bool heatWrong = s.GpuThermalLimitPct >= 5 && (s.GpuThermalTempC ?? s.MaxTemp) is double t && t > 0 && t < SessionAnalysis.TempLimitHotC(LaptopCheck.Applies);

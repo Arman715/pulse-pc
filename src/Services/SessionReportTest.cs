@@ -60,25 +60,26 @@ internal static class SessionReportTest
             Check("ряд времени кадров", s.Frames != null && s.Frames.Median.Length == 600 && s.Frames.Median.Count(double.IsNaN) is >= 30 and <= 45,
                   s.Frames == null ? "null" : s.Frames.Median.Count(double.IsNaN).ToString());
             Check("FPS по часам с пропуском паузы", s.FpsSeries.Length == 240 && s.FpsSeries.Count(double.IsNaN) >= 5 && s.FpsSeries.Where(x => !double.IsNaN(x)).Average() is > 150 and < 175);
-            Check("плавность ~80", s.Smoothness is >= 78 and <= 82, s.Smoothness?.ToString());
+            Check("плавность ~87", s.Smoothness is >= 85 and <= 89, s.Smoothness?.ToString());
             Check("рывки ранние → сборка шейдеров", s.StutterKinds?.FirstOrDefault()?.Kind == "shader" && s.StutterKinds[0].Count == 30,
                   string.Join(",", s.StutterKinds?.Select(g => g.Kind + g.Count) ?? Array.Empty<string>()));
             lines.Add($"кадры: {r.Frames} шт, {r.Stutters} рывков, плавность {s.Smoothness}, вид: " +
                       string.Join(", ", s.StutterKinds.Select(g => $"{SessionAnalysis.StutterTitle(g.Kind)} {g.Count}")));
 
             // Те же рывки, но игра читала диск — подгрузка; ядро занято — процессор; памяти нет — память.
-            var disk = Samples(t0, 640, x => x.GameIoMBs = 85);
+            var disk = Samples(t0, 640, x => { if ((x.At - t0).TotalSeconds < 300) x.GameIoMBs = 85; });
             Check("рывки при чтении диска игрой → диск", SessionAnalysis.StutterKinds(r, disk, 8).First().Kind == "disk");
-            var cpu = Samples(t0, 640, x => x.MaxCore = 99);
+            var cpu = Samples(t0, 640, x => { if ((x.At - t0).TotalSeconds < 300) x.MaxCore = 99; });
             Check("рывки при занятом ядре → процессор", SessionAnalysis.StutterKinds(r, cpu, 8).First().Kind == "cpu");
+            Check("ядро занято всю игру → совпадение ничего не доказывает", SessionAnalysis.StutterKinds(r, Samples(t0, 640, x => x.MaxCore = 99), 8).First().Kind == "shader");
             var ram = Samples(t0, 640, x => { x.RamAvail = 0.5; x.PagesIn = 900; });
             Check("рывки при нехватке памяти → память", SessionAnalysis.StutterKinds(r, ram, 8).First().Kind == "memory");
             var vram = Samples(t0, 640, x => x.VramGb = 7.9);
             Check("рывки при полной видеопамяти → видеопамять", SessionAnalysis.StutterKinds(r, vram, 8).First().Kind == "vram");
 
-            Check("формула плавности", SessionAnalysis.SmoothnessScore(0, 1.0) == 100 && SessionAnalysis.SmoothnessScore(10, 3) == 0
-                                       && SessionAnalysis.SmoothnessScore(1, 2.0) == 74 && SessionAnalysis.SmoothnessScore(20, 1.2) == 40);
-            Check("порог рывка", FpsCapture.IsStutter(34, 16.7) && !FpsCapture.IsStutter(8, 3.3) && FpsCapture.IsStutter(12, 3.3) && !FpsCapture.IsStutter(20, 0));
+            Check("формула плавности", SessionAnalysis.SmoothnessScore(0, 1.0, 40) == 100 && SessionAnalysis.SmoothnessScore(15, 3, 40) == 0
+                                       && SessionAnalysis.SmoothnessScore(1, 2.0, 40) == 76 && SessionAnalysis.SmoothnessScore(20, 1.2, 40) == 40);
+            Check("порог рывка", FpsCapture.IsStutter(34, 16.7) && !FpsCapture.IsStutter(8, 3.3) && !FpsCapture.IsStutter(12, 3.3) && FpsCapture.IsStutter(22, 3.3) && !FpsCapture.IsStutter(20, 0));
 
             // ---------------------------------------------------------------- виновники и отметки
             var busy = Samples(t0, 120, x =>

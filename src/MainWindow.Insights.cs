@@ -88,7 +88,7 @@ public partial class MainWindow
             Length = L.F("{0:0.#} с", d.Seconds),
             Cause = CauseName(d.Cause),
             Detail = L.T(d.Detail),      // у старых сессий разбор записан по-русски
-            Culprits = d.Culprits is { Count: > 0 } ? L.F("Мешали: {0}.", SessionCulprits.Describe(d.Culprits)) : "",
+            Culprits = d.Culprits is { Count: > 0 } ? L.F("В этот момент работали: {0}.", SessionCulprits.Describe(d.Culprits)) : "",
             CauseInk = d.Cause is "ram" or "gpu-heat" or "gpu-power" ? Palette.Warn : d.Cause == "unknown" ? Palette.Ink3 : Palette.Ink1,
         }).ToList();
     }
@@ -188,7 +188,7 @@ public partial class MainWindow
         if (s.AvgCpuGhz > 0) parts.Add(L.F("процессор — {0:0.0#} ГГц", s.AvgCpuGhz));
         string head = parts.Count > 0 ? string.Join(", ", parts) + ". " : "";
         // Пороги — те же, что у замечаний (SessionRecorder.BuildNotes): иначе «подробности в выводах ниже» указывали бы в пустоту.
-        bool heat = s.GpuThermalLimitPct >= 5 || s.GpuHardLimitPct >= 5 || s.CpuSlowPct >= 15;
+        bool heat = s.GpuThermalLimitPct >= SessionAnalysis.ThrottleNotePct || s.GpuHardLimitPct >= SessionAnalysis.ThrottleNotePct || s.CpuSlowPct >= SessionAnalysis.CpuSlowNotePct;
         SessClockSummary.Text = head + (heat
             ? L.T("Частоты сбрасывались — это стоит проверить, подробности в выводах ниже.")
             : L.T("Частоты не сбрасывались. Упор в лимит питания — нормальная работа видеокарты: она разгоняется, пока хватает питания."));
@@ -206,9 +206,9 @@ public partial class MainWindow
         if (limitTemp > 0 && limitTemp < SessionAnalysis.TempLimitHotC(LaptopCheck.Applies))
             Add(L.T("видеокарта: у предела температуры"), s.GpuThermalLimitPct, 101, Palette.Ink2);
         else
-            Add(L.T("видеокарта: снижение из-за нагрева"), s.GpuThermalLimitPct, 5, Palette.Warn);
-        Add(L.T("видеокарта: аварийное снижение"), s.GpuHardLimitPct, 5, Palette.Bad);
-        Add(L.T("процессор: ниже базовой частоты"), s.CpuSlowPct, 15, Palette.Warn);
+            Add(L.T("видеокарта: снижение из-за нагрева"), s.GpuThermalLimitPct, SessionAnalysis.ThrottleNotePct, Palette.Warn);
+        Add(L.T("видеокарта: аварийное снижение"), s.GpuHardLimitPct, SessionAnalysis.ThrottleNotePct, Palette.Warn);
+        Add(L.T("процессор: ниже базовой частоты"), s.CpuSlowPct, SessionAnalysis.CpuSlowNotePct, Palette.Warn);
         SessClockBars.ItemsSource = bars;
     }
 
@@ -227,9 +227,9 @@ public partial class MainWindow
         SessSrvPing.Value = s.ServerPingMs ?? double.NaN;
         SessSrvJitter.Value = s.ServerJitterMs ?? double.NaN;
         SessSrvLoss.Value = s.ServerLossPct ?? double.NaN;
-        SessSrvLoss.Foreground = s.ServerLossPct >= 1 ? Palette.Bad : Palette.Ink1;
+        SessSrvLoss.Foreground = s.ServerLossPct >= 2 ? Palette.Warn : Palette.Ink1;
         SessSrvGaps.Value = s.NetGaps ?? double.NaN;
-        SessSrvGaps.Foreground = s.NetGaps >= 3 ? Palette.Warn : Palette.Ink1;
+        SessSrvGaps.Foreground = SessionAnalysis.NetTrouble(s) ? Palette.Warn : Palette.Ink1;
         SessSrvMaxGap.Value = s.NetMaxGapSec ?? double.NaN;
 
         var notes = new List<string>();
@@ -237,15 +237,17 @@ public partial class MainWindow
             notes.Add(L.T("Сервер не отвечает на пинг — многие игровые серверы так настроены, это нормально. Качество связи оценено по обрывам в потоке данных от него."));
         else if (s.ServerPingMs > 0 && s.AvgPingMs > 0 && s.ServerPingMs - s.AvgPingMs >= 30)
             notes.Add(L.F("До сервера на {0:0} мс дольше, чем до ближайшего узла интернета: сервер далеко. Если в игре можно выбрать регион — выберите ближайший.", s.ServerPingMs - s.AvgPingMs));
-        if (s.NetGaps >= 3)
-            notes.Add(s.LossPct >= 1 || s.JitterMs >= 15
+        if (SessionAnalysis.NetTrouble(s))
+            notes.Add(s.LossPct >= 2 || s.JitterMs >= 20
                 ? L.T("Обрывы совпали с перебоями вашего подключения — подробности на вкладке «Сеть».")
                 : L.T("Ваше подключение в это время работало нормально — обрывы на стороне сервера или по пути до него."));
+        else if (s.NetGaps > 0)
+            notes.Add(L.T("Были редкие короткие паузы в данных от сервера: так бывает при смене карты и в лобби."));
         else if (s.NetGaps != null)
             notes.Add(L.T("Поток данных от сервера шёл ровно, без обрывов."));
         SessServerNote.Text = string.Join(" ", notes);
         // Точка у вывода: связь ровная — зелёная, обрывы — охрой; без оценки обрывов — серая.
-        SessServerDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, s.NetGaps >= 3 ? "Warn" : s.NetGaps != null ? "Good" : "Ink3");
+        SessServerDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, SessionAnalysis.NetTrouble(s) ? "Warn" : s.NetGaps != null ? "Good" : "Ink3");
         SessServerDot.Visibility = notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

@@ -169,10 +169,14 @@ public sealed class FpsCapture
     public Func<DateTime> Clock { get; set; } = () => DateTime.Now;
 
     /// <summary>
-    /// Рывок — кадр, который шёл хотя бы вдвое дольше обычного (медиана прошлой секунды) и при этом дольше хотя бы на 8 мс:
-    /// при 300 FPS лишние 3 мс глазом не видны, а при 60 FPS лишние 17 мс — заметная запинка.
+    /// Рывок — кадр, который шёл хотя бы вдвое дольше обычного (медиана прошлой секунды), дольше хотя бы на 8 мс и не короче 20 мс:
+    /// при 160–300 FPS кадр в 12–17 мс глазом не виден (в 1.5.0 такие кадры считались рывками — отсюда «плавность 30» у ровных игр).
     /// </summary>
-    public static bool IsStutter(double ms, double normalMs) => normalMs > 0 && ms >= 2 * normalMs && ms - normalMs >= 8;
+    public static bool IsStutter(double ms, double normalMs) => normalMs > 0 && ms >= MinStutterMs && ms >= 2 * normalMs && ms - normalMs >= 8;
+    public const double MinStutterMs = 20;
+
+    /// <summary>До этого времени кадров рывки не считаются: игра свёрнута или в неё только что вернулись, либо кадров долго не было (загрузка).</summary>
+    private double calmUntil = double.NegativeInfinity;
 
     private double timeScale = 1, lastRawTime = double.NaN;
     private int unitChecks, unitMs;
@@ -180,6 +184,7 @@ public sealed class FpsCapture
     /// <summary>Единицы времени оказались другими: все отсчёты начинаются заново со следующего кадра (под замком gate).</summary>
     private void RestartClock()
     {
+        calmUntil = double.NegativeInfinity;
         tBase = statSecStart = bucketStart = secondStart = double.NaN;
         bucketFrames = secondFrames = secondAppFrames = 0;
         recentCount = recentPos = 0;
@@ -429,6 +434,7 @@ public sealed class FpsCapture
                 FlushSecond();
                 statSecStart = double.NaN;
                 if (!double.IsNaN(tBase) && pauses.Count < 500) pauses.Add((Wall(tp - ms / 1000.0), Wall(tp)));
+                calmUntil = tp + 2;
                 if (colTime < 0) clock += ms / 1000.0;
             }
             return;
@@ -459,8 +465,11 @@ public sealed class FpsCapture
             if (double.IsNaN(tBase)) { tBase = t; wallBase = Clock(); }
             if (double.IsNaN(statSecStart)) statSecStart = t;
             if (t - statSecStart >= 1) { FlushSecond(); statSecStart = t; }
+            if (ms >= 2000) calmUntil = t + 2;          // кадра не было дольше 2 с — загрузка уровня
             secFrames.Add((float)ms);
-            if (IsStutter(ms, refMedian))
+            // Свёрнутая игра сама режет FPS, а первые секунды после возврата и после загрузки рваные у любой игры — это не рывки.
+            if (Away) calmUntil = t + 2;
+            if (t >= calmUntil && ms < 2000 && IsStutter(ms, refMedian))
             {
                 stutters++; secStutters++;
                 if (spikes.Count < MaxSpikes) spikes.Add(new FrameSpike { At = Wall(t), Ms = (float)ms, NormalMs = refMedian });

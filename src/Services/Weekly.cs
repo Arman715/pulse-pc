@@ -88,7 +88,7 @@ public static class Weekly
         var causes = week.Where(s => s.Dips != null).SelectMany(s => s.Dips).GroupBy(d => d.Cause).OrderByDescending(g => g.Count()).FirstOrDefault();
         if (causes != null && causes.Key != "unknown" && causes.Count() >= 3)
             w.Notes.Add(L.F("Главная причина просадок за неделю — {0} ({1}).", SessionAnalysis.CauseTitle(causes.Key), SessionAnalysis.Times(causes.Count())));
-        int lowRam = week.Count(s => s.MinRamGb > 0 && s.MinRamGb < 1.0);
+        int lowRam = week.Count(s => s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb);
         if (lowRam >= 2) w.Notes.Add(L.F("В {0} из {1} не хватало памяти. Перед игрой закрывайте тяжёлые программы (вкладка «Оптимизация») или добавьте памяти.", Fmt.Plural(lowRam, "сессии", "сессиях", "сессиях"), week.Count));
         // Тот же порог, что в замечаниях к сессии: у ноутбука видеокарта рассчитана на 87 °C, и 84 °C для него — не повод.
         if (w.MaxTemp >= SessionAnalysis.HotMaxTempC(LaptopCheck.Applies)) w.Notes.Add(LaptopCheck.Applies

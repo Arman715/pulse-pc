@@ -69,7 +69,7 @@ public static class SessionTrim
         DateTime cut = s.Start.AddMinutes(minutes);
         var v = s.Copy();
         v.TrimOf = s; v.TrimMinutes = minutes;
-        double ratio = 1;
+        double ratio = 1, worstMs = s.Frames?.P99Ms ?? 0;
         if (s.Heads?.FirstOrDefault(h => h.Min == minutes) is { } head)
         {
             v.AvgFps = head.Avg; v.Low1Fps = head.Low1; v.Low01Fps = head.Low01;
@@ -77,7 +77,7 @@ public static class SessionTrim
             v.Stutters = head.Stutters; v.StutterKinds = head.Kinds;
             if (head.BoundGpu != null) { v.BoundGpuPct = head.BoundGpu; v.BoundCpuPct = head.BoundCpu; v.BoundOtherPct = head.BoundOther; }
             v.StutterPerMin = head.PlayMinutes > 0 ? Math.Round(head.Stutters / head.PlayMinutes, 2) : null;
-            ratio = head.MedianMs > 0 ? head.P99Ms / head.MedianMs : 1;
+            ratio = head.MedianMs > 0 ? head.P99Ms / head.MedianMs : 1; worstMs = head.P99Ms;
             if (s.Frames != null) v.Frames = Timeline(s.Frames, head.MedianMs, head.P99Ms, head.PlayMinutes);
         }
         else
@@ -111,13 +111,13 @@ public static class SessionTrim
                 v.StutterPerMin = play > 0 && v.Stutters != null ? Math.Round(v.Stutters.Value / play, 2) : null;
                 double p99 = v.Low1Fps > 0 ? 1000 / v.Low1Fps.Value : f.P99Ms;
                 if (double.IsNaN(med) || med <= 0) med = f.MedianMs;
-                ratio = med > 0 ? p99 / med : 1;
+                ratio = med > 0 ? p99 / med : 1; worstMs = p99;
                 v.Frames = Timeline(f, med, p99, play);
             }
             else { v.Low1Fps = v.Low01Fps = null; }
             v.StutterKinds = s.StutterKinds?.Where(x => x.Kind != "shader").ToList();
         }
-        if (s.Smoothness != null) v.Smoothness = SessionAnalysis.SmoothnessScore(v.StutterPerMin ?? 0, ratio);
+        if (s.Smoothness != null) v.Smoothness = SessionAnalysis.SmoothnessScore(v.StutterPerMin ?? 0, ratio, worstMs);
         v.Dips = s.Dips?.Where(d => d.At >= cut).ToList();
         v.Notes = SessionRecorder.BuildNotes(v);
         return v;
