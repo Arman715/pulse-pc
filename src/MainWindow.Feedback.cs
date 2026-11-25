@@ -41,6 +41,8 @@ public partial class MainWindow
         var tabs = Tabs.Children.OfType<RadioButton>().ToList();
         bool compact = tabIcons.Count > 0;
         double others = 0;
+        // Название рядом со значком: ширина — как будто оно показано.
+        BrandText.Visibility = BrandRule.Visibility = Visibility.Visible;
         foreach (UIElement child in title.Children)
             if (child != TabBar && Grid.GetColumn(child) != 2 && child is FrameworkElement fe && fe.Visibility == Visibility.Visible)
             {
@@ -51,6 +53,9 @@ public partial class MainWindow
         double tabsNow = TabBar.DesiredSize.Width;
         double tabsFull = compact ? tabsNow + tabs.Count * (24 + 6) : tabsNow;     // пиктограмма 16 + отступ 8, поля 12 вместо 9
         bool fits = others + tabsFull + 16 <= title.ActualWidth;
+        // Не помещается и без пиктограмм — уходит название: кнопки окна должны быть видны всегда (у «Сакуры» широкий шрифт названия).
+        bool room = fits || others + tabsFull - tabs.Count * (24 + 6) + 4 <= title.ActualWidth;
+        BrandText.Visibility = BrandRule.Visibility = room ? Visibility.Visible : Visibility.Collapsed;
         if (Environment.GetEnvironmentVariable("PULSEPC_DEBUG_TITLE") == "1")
             Log.Info($"FitTitle: width {title.ActualWidth:0}, others {others:0}, tabs {tabsNow:0}/{tabsFull:0}, compact {compact}, fits {fits}");
         if (fits && compact)

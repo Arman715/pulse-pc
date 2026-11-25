@@ -24,6 +24,18 @@ public class FpsResult
     public double GenFactor = 1;
     /// <summary>FPS самой игры без сгенерированных кадров (NaN — генерации не было или её не видно).</summary>
     public double AppAvg = double.NaN;
+    /// <summary>Итог без первых N минут записи (N — номер по порядку, с единицы): для «Не учитывать начало».</summary>
+    public List<FpsHead> Heads = new();
+}
+
+/// <summary>Итог записи кадров без первых Minutes минут сессии.</summary>
+public sealed class FpsHead
+{
+    public int Minutes;
+    public double Avg, Low1, Low01, MedianMs, P99Ms, GenFactor = 1, AppAvg = double.NaN;
+    public long Stutters;
+    /// <summary>Сколько минут шли кадры (без пауз).</summary>
+    public double PlayMinutes;
 }
 
 /// <summary>Одна секунда записи кадров: сколько кадров, обычное и худшее время кадра, сколько рывков.</summary>
@@ -101,6 +113,40 @@ public sealed class FpsCapture
 
     // Время кадров по секундам (для графика «время кадра» и оценки плавности). Кадры одной секунды копятся в небольшом
     // списке и сворачиваются в три числа, когда секунда кончилась: работы — одна сортировка пары сотен чисел в секунду.
+    /// <summary>Накопленное к концу каждой из первых минут: вычитая его из итога, получаем итог без начала — точно, а не на глаз.</summary>
+    private sealed class HeadMark
+    {
+        public int[] Hist, HistFocus, HistDisp, HistDispFocus;
+        public long Frames, FramesFocus, FramesDisp, FramesDispFocus, AppFrames, Stutters;
+        public double SumMs, SumMsFocus;
+        public int Seconds;
+    }
+
+    public const int MaxHeads = 15;
+    private readonly List<HeadMark> heads = new();
+    /// <summary>Начало сессии (минуты считаются от него; не задано — от первого кадра).</summary>
+    public DateTime Origin { get; set; } = DateTime.MinValue;
+
+    private void MarkHeads(double t)
+    {
+        if (double.IsNaN(tBase) || heads.Count >= MaxHeads) return;
+        double lead = Origin == DateTime.MinValue ? 0 : Math.Clamp((wallBase - Origin).TotalSeconds, 0, 3600);
+        while (heads.Count < MaxHeads && t - tBase + lead >= 60.0 * (heads.Count + 1))
+            heads.Add(new HeadMark
+            {
+                Hist = (int[])histogram.Clone(), HistFocus = (int[])histogramFocus.Clone(), HistDisp = (int[])histDisp.Clone(), HistDispFocus = (int[])histDispFocus.Clone(),
+                Frames = frames, FramesFocus = framesFocus, FramesDisp = framesDisp, FramesDispFocus = framesDispFocus, AppFrames = appFrames, Stutters = stutters,
+                SumMs = sumMs, SumMsFocus = sumMsFocus, Seconds = perSecond.Count,
+            });
+    }
+
+    private static int[] Minus(int[] a, int[] b)
+    {
+        var r = new int[a.Length];
+        for (int i = 0; i < r.Length; i++) r[i] = Math.Max(0, a[i] - b[i]);
+        return r;
+    }
+
     private readonly List<float> secFrames = new(512);
     private readonly List<FrameSecond> perSecond = new();
     private readonly List<FrameSpike> spikes = new();
@@ -137,7 +183,7 @@ public sealed class FpsCapture
         tBase = statSecStart = bucketStart = secondStart = double.NaN;
         bucketFrames = secondFrames = secondAppFrames = 0;
         recentCount = recentPos = 0;
-        secFrames.Clear(); secStutters = 0; perSecond.Clear(); series.Clear(); spikes.Clear(); pauses.Clear();
+        secFrames.Clear(); secStutters = 0; perSecond.Clear(); series.Clear(); spikes.Clear(); pauses.Clear(); heads.Clear();
         LiveFps = double.NaN;
     }
 
@@ -392,6 +438,7 @@ public sealed class FpsCapture
         {
             double t = !double.IsNaN(stamp) ? stamp : clock + ms / 1000.0;
             clock = t;
+            MarkHeads(t);
 
             frames++;
             sumMs += ms;
@@ -533,13 +580,35 @@ public sealed class FpsCapture
             long count = focus ? framesFocus : frames;
             // Генерация кадров: 1 %, 0,1 % и обычное время кадра — по кадрам на экране (если экран виден почти у всех кадров).
             var lowHist = hist; long lowCount = count;
-            if (genMode && framesDisp >= 0.8 * frames)
+            bool disp = genMode && framesDisp >= 0.8 * frames, f2 = disp && focus && framesDispFocus >= 500;
+            if (disp)
             {
-                bool f2 = focus && framesDispFocus >= 500;
                 lowHist = f2 ? histDispFocus : histDisp; lowCount = f2 ? framesDispFocus : framesDisp;
+            }
+            // Без первых минут — по тем же правилам, что и весь итог (передний план, кадры на экране при генерации).
+            var withoutHead = new List<FpsHead>();
+            for (int k = 0; k < heads.Count; k++)
+            {
+                var m = heads[k];
+                long n = focus ? framesFocus - m.FramesFocus : frames - m.Frames;
+                double ms = focus ? sumMsFocus - m.SumMsFocus : sumMs - m.SumMs;
+                if (n < 300 || ms <= 0) break;
+                var lh = disp ? (f2 ? Minus(histDispFocus, m.HistDispFocus) : Minus(histDisp, m.HistDisp)) : focus ? Minus(histogramFocus, m.HistFocus) : Minus(histogram, m.Hist);
+                long ln = lh.Sum(x => (long)x);
+                if (ln < 300) break;
+                long app = appFrames - m.AppFrames, all = frames - m.Frames;
+                withoutHead.Add(new FpsHead
+                {
+                    Minutes = k + 1, Avg = 1000.0 * n / ms,
+                    Low1 = FpsAtPercentile(lh, ln, 0.99), Low01 = FpsAtPercentile(lh, ln, 0.999), MedianMs = MsAtPercentile(lh, ln, 0.5), P99Ms = MsAtPercentile(lh, ln, 0.99),
+                    Stutters = stutters - m.Stutters, PlayMinutes = Math.Max(0, seconds.Count - m.Seconds) / 60.0,
+                    GenFactor = genMode && app > 0 ? Math.Round((double)all / app, 1) : 1,
+                    AppAvg = genMode && app > 0 && sumMs > m.SumMs ? 1000.0 * app / (sumMs - m.SumMs) : double.NaN,
+                });
             }
             return new FpsResult
             {
+                Heads = withoutHead,
                 Frames = frames,
                 Avg = 1000.0 * count / (focus ? sumMsFocus : sumMs),
                 Low1 = FpsAtPercentile(lowHist, lowCount, 0.99),

@@ -16,7 +16,7 @@ namespace PulsePC.Panels;
 /// </summary>
 public partial class PowerCostPanel : UserControl, ISystemPanel
 {
-    private const string Nb = " ";
+    private const string Nb = " ";
     private readonly DispatcherTimer tick = new() { Interval = TimeSpan.FromSeconds(2) };
     private PanelHost host;
     private PowerReport report;
@@ -57,6 +57,12 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
     {
         loading = true;
         TariffBox.Text = PowerCost.Show(PowerCost.Tariff(host.Settings));
+        ZoneList.Children.Clear();
+        zones.Clear();
+        foreach (var z in PowerCost.SavedZones(host.Settings)) AddZoneRow(z.Name, PowerCost.Show(z.Price), PowerCost.ShowHours(z.Hours));
+        savedZones = ZonesText();
+        ZonesToggle.IsChecked = PowerCost.ZonesOn(host.Settings);
+        ShowZones();
         MonitorBox.Text = PowerCost.Show(PowerCost.Monitor(host.Settings));
         PsuBox.Text = PsuSaved();
         // Блок питания — только у настольного ПК: у ноутбука вместо него адаптер, и вывод о запасе не показывается.
@@ -83,13 +89,112 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
     {
         if (host == null) return;
         bool same = Norm(TariffBox.Text) == Norm(PowerCost.Show(PowerCost.Tariff(host.Settings)))
+                    && (ZonesToggle.IsChecked == true) == PowerCost.ZonesOn(host.Settings) && ZonesText() == savedZones
                     && Norm(MonitorBox.Text) == Norm(PowerCost.Show(PowerCost.Monitor(host.Settings)))
                     && Norm(PsuBox.Text) == Norm(PsuSaved());
         BtnSave.IsEnabled = !same;
         static string Norm(string s) => (s ?? "").Trim().Replace('.', ',');
     }
 
-    private void Box_TextChanged(object sender, TextChangedEventArgs e) { if (!loading) UpdateSave(); }
+    // ================================================================== зоны тарифа
+    /// <summary>Строка зоны: цвет на полосе суток, название, цена, часы и «Убрать».</summary>
+    private sealed class ZoneRow
+    {
+        public Border Mark;
+        public TextBox Name, Price, Hours;
+        public bool Empty => Name.Text.Trim().Length == 0 && Price.Text.Trim().Length == 0 && Hours.Text.Trim().Length == 0;
+    }
+
+    private const int MaxZones = 6;
+    private readonly List<ZoneRow> zones = new();
+    private string savedZones = "";
+
+    /// <summary>Что вписано в строки зон, для сравнения с сохранённым; пустые строки не считаются.</summary>
+    private string ZonesText() =>
+        string.Join("\n", zones.Where(z => !z.Empty).Select(z => z.Name.Text.Trim() + "|" + z.Price.Text.Trim().Replace('.', ',') + "|" + z.Hours.Text.Trim()));
+
+    private void ZonesToggle_Click(object sender, RoutedEventArgs e)
+    {
+        // Включили впервые — сразу две обычные зоны: остаётся вписать цены.
+        if (ZonesToggle.IsChecked == true && zones.Count == 0)
+        {
+            AddZoneRow(L.T("Ночь"), "", "23–7");
+            AddZoneRow(L.T("Пик"), "", "7–10, 17–21");
+        }
+        ShowZones();
+        UpdateSave();
+    }
+
+    private void AddZone_Click(object sender, RoutedEventArgs e)
+    {
+        if (zones.Count >= MaxZones) return;
+        AddZoneRow("", "", "");
+        ShowZones();
+        zones[^1].Name.Focus();
+    }
+
+    private void AddZoneRow(string name, string price, string hours)
+    {
+        var row = new Grid { Margin = new Thickness(0, 8, 0, 0) };
+        foreach (var w in new[] { new GridLength(22), new GridLength(1, GridUnitType.Star), GridLength.Auto, new GridLength(1.2, GridUnitType.Star), GridLength.Auto })
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+        var z = new ZoneRow
+        {
+            Mark = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(2), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center },
+            Name = Box("TextField", double.NaN, 20, name, L.T("Название зоны")),
+            Price = Box("Field", 84, 8, price, L.T("Цена зоны, ₽ за кВт·ч")),
+            Hours = Box("TextField", double.NaN, 40, hours, L.T("Часы зоны")),
+        };
+        z.Hours.ToolTip = L.T("Например: 23–7 или 7:30–10, 17–21");
+        var money = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 10, 0) };
+        money.Children.Add(z.Price);
+        money.Children.Add(new TextBlock { Text = L.T("₽ за кВт·ч"), Style = (Style)FindResource("Unit") });
+        var remove = new Button { Content = L.T("Убрать"), Style = (Style)FindResource("Link"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
+        remove.Click += (_, _) => { zones.Remove(z); ZoneList.Children.Remove(row); ShowZones(); UpdateSave(); };
+        foreach (var (el, col) in new (FrameworkElement, int)[] { (z.Mark, 0), (z.Name, 1), (money, 2), (z.Hours, 3), (remove, 4) })
+        {
+            Grid.SetColumn(el, col);
+            row.Children.Add(el);
+        }
+        ZoneList.Children.Add(row);
+        zones.Add(z);
+    }
+
+    private TextBox Box(string style, double width, int maxLength, string text, string name)
+    {
+        var box = new TextBox { Style = (Style)FindResource(style), Width = width, MaxLength = maxLength, Text = text };
+        System.Windows.Automation.AutomationProperties.SetName(box, name);
+        box.KeyDown += Box_KeyDown;
+        box.TextChanged += Box_TextChanged;
+        return box;
+    }
+
+    /// <summary>Полоса суток и цвета строк — по тому, что сейчас вписано (и до сохранения): ошибку в часах видно сразу.</summary>
+    private void ShowZones()
+    {
+        ZonesBox.Visibility = ZonesToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        BtnAddZone.Visibility = zones.Count < MaxZones ? Visibility.Visible : Visibility.Collapsed;
+        double main = PowerCost.TryParseTariff(TariffBox.Text, out double t) ? t : double.NaN;
+        Color accent = ToolsInk.ColorOf(this, "Accent"), rest = ToolsInk.ColorOf(this, "LineStrong"), cheap = ToolsInk.ColorOf(this, "Good");
+        var parts = new List<DayBar.Part>();
+        int dear = 0, low = 0;
+        foreach (var z in zones)
+        {
+            // Дороже основной цены — акцентом, дешевле — зелёным; вторая такая же — бледнее.
+            bool known = PowerCost.TryParseTariff(z.Price.Text, out double price);
+            bool isCheap = known && !double.IsNaN(main) ? price < main : z.Name.Text.Trim() == L.T("Ночь");
+            Color c = isCheap ? ToolsInk.Mix(cheap, rest, Math.Min(0.6, 0.3 * low++)) : ToolsInk.Mix(accent, rest, Math.Min(0.6, 0.3 * dear++));
+            z.Mark.Background = new SolidColorBrush(c);
+            if (PowerCost.TryParseHours(z.Hours.Text, out var hours)) parts.Add(new DayBar.Part(hours, c));
+        }
+        RestMark.Background = new SolidColorBrush(rest);
+        RestText.Text = double.IsNaN(main) ? L.T("Остальное время — по цене киловатт-часа: впишите её выше.") : L.F("Остальное время — {0} за кВт·ч", Money2(main));
+        ZonesBar.Set(parts, rest);
+    }
+
+    private static string Money2(double v) => L.En ? PowerCost.Show(v) : PowerCost.Show(v) + Nb + "₽";
+
+    private void Box_TextChanged(object sender, TextChangedEventArgs e) { if (!loading) { UpdateSave(); ShowZones(); } }
 
     private void Box_KeyDown(object sender, KeyEventArgs e)
     {
@@ -107,6 +212,27 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
             TariffBox.Focus();
             return;
         }
+        bool zonesOn = ZonesToggle.IsChecked == true;
+        var parsed = new List<TariffZone>();
+        if (zonesOn)
+        {
+            foreach (var z in zones.Where(z => !z.Empty))
+            {
+                string zoneName = PowerCost.CleanName(z.Name.Text);
+                if (zoneName.Length == 0) { Stop(z.Name, L.T("Впишите название зоны, например «Ночь» или «Пик».")); return; }
+                if (parsed.Any(x => x.Name == zoneName)) { Stop(z.Name, L.F("Название «{0}» уже занято: у каждой зоны должно быть своё.", zoneName)); return; }
+                if (!PowerCost.TryParseTariff(z.Price.Text, out double price)) { Stop(z.Price, L.F("Цена зоны «{0}» не понята: впишите число от 0,1 до 100.", zoneName)); return; }
+                if (!PowerCost.TryParseHours(z.Hours.Text, out var hours)) { Stop(z.Hours, L.F("Часы зоны «{0}» не поняты: впишите, например, 23–7 или 7:30–10, 17–21.", zoneName)); return; }
+                parsed.Add(new TariffZone { Name = zoneName, Price = price, Hours = hours });
+            }
+            if (parsed.Count > 0 && double.IsNaN(tariff)) { Stop(TariffBox, L.T("Впишите и основную цену: она действует в часы, не занятые зонами.")); return; }
+            if (PowerCost.Overlap(parsed, out string first, out string second))
+            {
+                ShowResult(first == second ? L.F("У зоны «{0}» часы пересекаются между собой.", first)
+                    : L.F("Часы зон «{0}» и «{1}» пересекаются: у каждого часа должна быть одна цена.", first, second), true);
+                return;
+            }
+        }
         if (!PowerCost.TryParseMonitor(MonitorBox.Text, out double monitor))
         {
             ShowResult(L.T("Мощность монитора не понята: впишите число от 5 до 300 или оставьте поле пустым."), true);
@@ -120,6 +246,8 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
             return;
         }
         host.Settings.Set(PowerCost.KTariff, double.IsNaN(tariff) ? null : tariff.ToString(CultureInfo.InvariantCulture));
+        host.Settings.SetBool(PowerCost.KZonesOn, zonesOn && parsed.Count > 0);
+        if (zonesOn) host.Settings.Set(PowerCost.KZones, parsed.Count > 0 ? PowerCost.FormatZones(parsed) : null);
         host.Settings.Set(PowerCost.KMonitor, monitor > 0 ? monitor.ToString(CultureInfo.InvariantCulture) : null);
         host.Settings.Set(HardwareChecks.PsuKey, psu > 0 ? psu.ToString(CultureInfo.InvariantCulture) : null);
         host.Settings.Save();
@@ -128,9 +256,13 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         Blueprint.BlueprintLabels.Apply();
         LoadSaved();
         ShowResult(double.IsNaN(tariff) ? L.T("Тариф убран: расход показывается только в киловатт-часах.")
-                   : L.F("Сохранено: {0} ₽ за кВт·ч", PowerCost.Show(tariff)) + (monitor > 0 ? L.F(", монитор {0:0} Вт.", monitor) : L.T(", без монитора.")), false);
+                   : (parsed.Count == 0 ? L.F("Сохранено: {0} ₽ за кВт·ч", PowerCost.Show(tariff))
+                      : L.F("Сохранено: {0}", string.Join(", ", parsed.Select(z => z.Name + " " + Money2(z.Price)).Append(PowerCost.TariffName + " " + Money2(tariff)))))
+                     + (monitor > 0 ? L.F(", монитор {0:0} Вт.", monitor) : L.T(", без монитора.")), false);
         Recalc();
     }
+
+    private void Stop(TextBox box, string text) { ShowResult(text, true); box.Focus(); }
 
     private void ShowResult(string text, bool warn)
     {
@@ -161,8 +293,8 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         // ---- вывод
         if (r.HasForecast && r.HasTariff)
             State.Text = gameMonth > 0
-                ? L.F("Около {0} ₽ в месяц, из них на игры — {1} ₽.", PowerCost.Money(r.Rub(month)), PowerCost.Money(r.Rub(gameMonth)))
-                : L.F("Около {0} ₽ в месяц. Игр за эти дни не было.", PowerCost.Money(r.Rub(month)));
+                ? L.F("Около {0} ₽ в месяц, из них на игры — {1} ₽.", PowerCost.Money(r.RubDay * 30), PowerCost.Money(g.RubPerDay * 30))
+                : L.F("Около {0} ₽ в месяц. Игр за эти дни не было.", PowerCost.Money(r.RubDay * 30));
         else if (r.HasForecast)
             State.Text = L.F("Около {0} кВт·ч в месяц. Впишите тариф, чтобы перевести это в рубли.", PowerCost.Kwh(month));
         else if (r.Games.Any(x => !double.IsNaN(x.TotalW)))
@@ -173,7 +305,7 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         // Пилюля: какой тариф взят для рублей.
         Pill.Visibility = Visibility.Visible;
         Pill.Kind = r.HasTariff ? PkKind.Good : PkKind.Warn;
-        Pill.Text = r.HasTariff ? L.F("тариф {0} ₽ за кВт·ч", PowerCost.Show(PowerCost.Tariff(host.Settings))) : L.T("тариф не вписан");
+        Pill.Text = r.HasTariff && r.HasZones ? L.F("тариф по времени суток · {0}", Fmt.Plural(r.Zones.Count, "зона", "зоны", "зон")) : r.HasTariff ? L.F("тариф {0} ₽ за кВт·ч", PowerCost.Show(PowerCost.Tariff(host.Settings))) : L.T("тариф не вписан");
 
         // ---- сутки, неделя, месяц
         ForecastBody.Visibility = r.HasForecast ? Visibility.Visible : Visibility.Collapsed;
@@ -181,15 +313,18 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         ForecastEmpty.Text = L.T("Прогноз строится по тому, сколько часов в сутки работает компьютер и сколько из них идёт игра. Статистика копится, пока программа запущена, в том числе свёрнутая к часам.");
         if (r.HasForecast)
         {
-            Period(DayMain, DayRub, DaySub, r, r.KwhDay, L.T("за сутки"));
-            Period(WeekMain, WeekRub, WeekSub, r, r.KwhDay * 7, L.T("за неделю"));
-            Period(MonthMain, MonthRub, MonthSub, r, month, L.T("за месяц"));
+            Period(DayMain, DayRub, DaySub, r, 1, L.T("за сутки"));
+            Period(WeekMain, WeekRub, WeekSub, r, 7, L.T("за неделю"));
+            Period(MonthMain, MonthRub, MonthSub, r, 30, L.T("за месяц"));
             string days = Fmt.Plural(r.Days, "день", "дня", "дней");
             ForecastHead.Note = L.F("прогноз по средним за {0}", days);
             ForecastNote.Text = r.IdleKnown
                 ? L.F("Прогноз по средним за {0}: компьютер работал {1} в сутки, из них игры — {2}.", days, Hours(g.HoursPerDay + i.HoursPerDay), Hours(g.HoursPerDay))
                   + " " + L.T("Время, когда программа была закрыта, не учтено, поэтому настоящий расход может быть больше.")
                 : L.F("Время игр — по записанным сессиям за {0}. Сколько компьютер работает без игр, пока неизвестно: в прогнозе только игры.", days);
+            if (r.HasTariff && r.ZoneShares.Count > 0)
+                ForecastNote.Text += " " + L.F("Средняя цена с учётом зон: {0} за кВт·ч, время по зонам: {1}.", Money2(Math.Round(r.RubDay / r.KwhDay, 2)),
+                                               string.Join(", ", r.ZoneShares.Select(z => z.Name + " " + (z.Share * 100).ToString("0", L.Culture) + (L.En ? "%" : Nb + "%"))));
 
             ModeRow(g, r, GameWhat, GameHours, GameW, GameKwh, GameRub);
             ModeRow(i, r, IdleWhat, IdleHours, IdleW, IdleKwh, IdleRub);
@@ -226,11 +361,11 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         {
             Game = c.Game,
             Count = Fmt.Plural(c.Sessions, "сессия", "сессии", "сессий") + " · " + Fmt.Duration(TimeSpan.FromHours(c.Hours))
-                    + (double.IsNaN(c.TotalW) ? "" : " · " + PowerCost.Kwh(c.Kwh) + KwhUnit + (r.HasTariff ? ", " + Money(r.Rub(c.Kwh)) : "")),
+                    + (double.IsNaN(c.TotalW) ? "" : " · " + PowerCost.Kwh(c.Kwh) + KwhUnit + (r.HasTariff ? ", " + Money(c.Rub) : "")),
             Gpu = double.IsNaN(c.GpuW) ? "—" : Watts(c.GpuW),
             Total = double.IsNaN(c.TotalW) ? "—" : Watts(c.TotalW),
             KwhHour = double.IsNaN(c.TotalW) ? "—" : PowerCost.Kwh(c.KwhPerHour),
-            RubHour = double.IsNaN(c.TotalW) || !r.HasTariff ? "—" : Money(r.Rub(c.KwhPerHour)),
+            RubHour = double.IsNaN(c.TotalW) || !r.HasTariff ? "—" : Money(c.RubPerHour),
         }).ToList();
         GamesBlock.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         GameList.ItemsSource = rows;
@@ -262,12 +397,13 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
     private static string Watts(double w) => L.F("{0:0} Вт", w);
 
     /// <summary>Крупно — киловатт-часы, под ними акцентом — деньги (если тариф вписан), ниже — за какой срок.</summary>
-    private static void Period(NumberText main, TextBlock rub, TextBlock sub, PowerReport r, double kwh, string when)
+    private static void Period(NumberText main, TextBlock rub, TextBlock sub, PowerReport r, int days, string when)
     {
+        double kwh = r.KwhDay * days;
         main.Unit = L.T("кВт·ч");
         main.Format = kwh < 10 ? "0.00" : kwh < 100 ? "0.0" : "0";
         main.Value = kwh;
-        rub.Text = r.HasTariff ? Money(r.Rub(kwh)) : "";
+        rub.Text = r.HasTariff ? Money(r.RubDay * days) : "";
         rub.Visibility = r.HasTariff ? Visibility.Visible : Visibility.Collapsed;
         sub.Text = when;
     }
@@ -295,7 +431,7 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         hours.Text = double.IsNaN(p.HoursPerDay) ? "—" : Hours(p.HoursPerDay);
         w.Text = double.IsNaN(p.TotalW) ? "—" : Watts(p.TotalW);
         kwh.Text = PowerCost.Kwh(p.KwhPerDay);
-        rub.Text = r.HasTariff && !double.IsNaN(p.KwhPerDay) ? Money(r.Rub(p.KwhPerDay * 30)) : "—";
+        rub.Text = r.HasTariff && !double.IsNaN(p.KwhPerDay) ? Money(p.RubPerDay * 30) : "—";
     }
 
     private static string Hours(double h) => h <= 0 || double.IsNaN(h) ? L.T("0 мин") : Fmt.Duration(TimeSpan.FromHours(h));

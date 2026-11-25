@@ -104,7 +104,7 @@ public static class SessionAnalysis
     }
 
     // ------------------------------------------------------------------ узкое место
-    private static void Bottleneck(GameSession s, List<SessionSample> samples)
+    internal static void Bottleneck(GameSession s, List<SessionSample> samples)
     {
         // Первые полминуты — загрузка игры и меню: в вывод не берём.
         var busy = samples.Skip(20).Where(x => !double.IsNaN(x.Gpu) && !double.IsNaN(x.Cpu)).ToList();
@@ -492,6 +492,7 @@ public static class SessionAnalysis
         double ratio = r.MedianMs > 0 ? r.P99Ms / r.MedianMs : 1;
         s.Smoothness = SmoothnessScore(s.StutterPerMin ?? 0, ratio);
         s.StutterKinds = StutterKinds(r, samples, s.VramTotalGb);
+        s.Heads = SessionTrim.Heads(s, r, samples);
     }
 
     /// <summary>

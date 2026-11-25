@@ -693,6 +693,10 @@ public partial class MainWindow : Window
         var same = sessions.Where(x => x.Game == s.Game).OrderByDescending(x => x.Start).ToList();
         int at = same.IndexOf(s);
         var prev = at >= 0 && at + 1 < same.Count ? same[at + 1] : null;
+        // Без начала записи (если так выбрано): числа кадров — из вида v, остальное — из самой сессии.
+        ShowSkip(s);
+        var v = Trimmed(s);
+        var pv = prev == null ? null : Trimmed(prev);
 
         // Новый отчёт открывается целиком; масштаб общий для графиков кадров, нагрузки и температуры.
         if (SessChart.Zoom is ChartZoom sessZoom)
@@ -707,21 +711,27 @@ public partial class MainWindow : Window
         SessNoFps.Visibility = hasFps ? Visibility.Collapsed : Visibility.Visible;
         if (hasFps)
         {
-            SessFps.Value = s.AvgFps ?? double.NaN;
-            SessLow1.Value = s.Low1Fps ?? double.NaN;
-            SessLow1.Foreground = s.Low1Fps < 0.5 * s.AvgFps ? Palette.Warn : Palette.Ink1;
-            SessLow01.Value = s.Low01Fps ?? double.NaN;
+            SessFps.Value = v.AvgFps ?? double.NaN;
+            SessLow1.Value = v.Low1Fps ?? double.NaN;
+            SessLow1.Foreground = v.Low1Fps < 0.5 * v.AvgFps ? Palette.Warn : Palette.Ink1;
+            SessLow01.Value = v.Low01Fps ?? double.NaN;
             // Генерация кадров: среднее — кадры на экране; рядом — сколько рисовала сама игра. 1 % — по кадрам на экране.
-            SetCap(SessFpsCap, s.GenFactor >= 1.6 && s.AppFps > 0
-                ? L.F("в среднем с генерацией кадров ×{0:0.#} · без неё {1:0}", s.GenFactor, s.AppFps)
-                : L.T("в среднем"), s.AvgFps, prev?.AvgFps, 1, "0", higherBetter: 1);
-            SetCap(SessLow1Cap, L.T("в худшем 1 % кадров"), s.Low1Fps, prev?.Low1Fps, 1, "0", higherBetter: 1);
+            SetCap(SessFpsCap, v.GenFactor >= 1.6 && v.AppFps > 0
+                ? L.F("в среднем с генерацией кадров ×{0:0.#} · без неё {1:0}", v.GenFactor, v.AppFps)
+                : L.T("в среднем"), v.AvgFps, pv?.AvgFps, 1, "0", higherBetter: 1);
+            SetCap(SessLow1Cap, L.T("в худшем 1 % кадров"), v.Low1Fps, pv?.Low1Fps, 1, "0", higherBetter: 1);
             SessFpsChart.SetData(s.FpsSeries);
             // Плавность — у сессий с версии 1.5 (по времени кадров).
             SessSmooth.Visibility = SessSmoothCap.Visibility = s.Smoothness != null ? Visibility.Visible : Visibility.Collapsed;
-            SessSmooth.Value = s.Smoothness ?? double.NaN;
-            SessSmooth.Foreground = s.Smoothness < 60 ? Palette.Warn : Palette.Ink1;
-            SetCap(SessSmoothCap, L.T("плавность"), s.Smoothness, prev?.Smoothness, 1, "0", higherBetter: 1);
+            SessSmooth.Value = v.Smoothness ?? double.NaN;
+            SessSmooth.Foreground = v.Smoothness < 60 ? Palette.Warn : Palette.Ink1;
+            SetCap(SessSmoothCap, L.T("плавность"), v.Smoothness, pv?.Smoothness, 1, "0", higherBetter: 1);
+            if (!ReferenceEquals(v, s))
+            {
+                Whole(SessFpsCap, s.AvgFps);
+                Whole(SessLow1Cap, s.Low1Fps);
+                Whole(SessSmoothCap, s.Smoothness);
+            }
         }
         else
         {
@@ -763,7 +773,7 @@ public partial class MainWindow : Window
 
         SessChart.SetData(s.CpuSeries, s.GpuSeries);
         SessTempChart.SetData(s.TempSeries);
-        SessNotes.ItemsSource = s.Notes?.Select(L.T).ToList();     // старые сессии хранят выводы по-русски
+        SessNotes.ItemsSource = v.Notes?.Select(L.T).ToList();     // старые сессии хранят выводы по-русски
         ShowSessionAnalysis(s);
         ShowSessionLook(s);      // пилюля плавности, шкалы плиток, разброс FPS, ось графиков (MainWindow.SessionReport.cs)
         SessionScroll.ScrollToTop();

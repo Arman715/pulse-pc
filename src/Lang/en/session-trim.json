@@ -1,0 +1,20 @@
+{
+  "Не учитывать начало": "Skip the start",
+  "Нет": "No",
+  "3 мин": "3 min",
+  "5 мин": "5 min",
+  "Своё": "Custom",
+  "мин, от 1 до 15": "min, 1 to 15",
+  "Сколько минут в начале не учитывать": "How many minutes to skip at the start",
+  "Запомнить для этой игры": "Remember for this game",
+  "Заставки, загрузка и сборка шейдеров портят средний FPS и худший 1 %. Запись не меняется: вернуть всё можно кнопкой «Нет».": "Intros, loading and shader building distort the average FPS and the 1% low. The recording isn't changed: “No” brings everything back.",
+  "Температура, память и сеть — за всю запись.": "Temperature, memory and network are for the whole recording.",
+  "Впишите число минут от 1 до {0}.": "Enter a number of minutes from 1 to {0}.",
+  "за всю запись {0:0}": "whole recording {0:0}",
+  "Если не учитывать {0}, осталось бы меньше двух минут — учтена вся запись.": "Without {0} at the start, less than two minutes would be left, so the whole recording is counted.",
+  "Не учтено в начале: {0}. Это оценка: сессия записана до версии 1.6, точного худшего 1 % по частям в ней нет.": "Not counted at the start: {0}. This is an estimate: the session was recorded before version 1.6 and has no exact 1% low by parts.",
+  "Не учтено в начале: {0}. FPS, худший 1 %, плавность, рывки и просадки — без них.": "Not counted at the start: {0}. FPS, 1% low, smoothness, stutters and drops are without them.",
+  "минута": "minute",
+  "минуты": "minutes",
+  "минут": "minutes"
+}

@@ -176,6 +176,31 @@ public static class LabelCase
     }
 }
 
+/// <summary>Содержимое рамки обрезается по её скруглению: сама рамка (Border) обрезает только по прямоугольнику, и заливка вкладки при наведении
+/// вылезала квадратом за скруглённый край.</summary>
+public static class RoundClip
+{
+    public static readonly DependencyProperty OnProperty = DependencyProperty.RegisterAttached("On", typeof(bool), typeof(RoundClip), new PropertyMetadata(false, Changed));
+    public static void SetOn(DependencyObject o, bool v) => o.SetValue(OnProperty, v);
+    public static bool GetOn(DependencyObject o) => (bool)o.GetValue(OnProperty);
+
+    private static void Changed(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not System.Windows.Controls.Border b || e.NewValue is not true) return;
+        b.SizeChanged += (_, _) => Apply(b);
+        b.Loaded += (_, _) => Apply(b);
+    }
+
+    private static void Apply(System.Windows.Controls.Border b)
+    {
+        if (b.Child is not FrameworkElement c || c.ActualWidth <= 0) return;
+        double r = Math.Max(0, Math.Min(b.CornerRadius.TopLeft - b.BorderThickness.Left, c.ActualHeight / 2));
+        var g = new System.Windows.Media.RectangleGeometry(new Rect(0, 0, c.ActualWidth, c.ActualHeight), r, r);
+        g.Freeze();
+        c.Clip = g;
+    }
+}
+
 /// <summary>Текст с разрядкой: задаётся через Source, показывается с узкими пробелами между буквами.</summary>
 public class TrackedText : TextBlock
 {

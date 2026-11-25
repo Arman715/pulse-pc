@@ -41,6 +41,9 @@ public static class WindowShots
             MainWindow.ShotProcs = new() { ("Cyberpunk2077", 1, 6900 * Mb), ("chrome", 24, 1900 * Mb), ("Discord", 6, 640 * Mb), ("steamwebhelper", 9, 520 * Mb), ("explorer", 1, 180 * Mb), ("Spotify", 4, 170 * Mb) };
             var window = new MainWindow { Width = w, Height = h, Left = 0, Top = 0, WindowStartupLocation = WindowStartupLocation.Manual, ShowActivated = false };
             window.Show();
+            // Окно само ставит сохранённый размер — для снимка нужен заданный.
+            window.WindowState = WindowState.Normal;
+            window.Width = w; window.Height = h;
             // Обзор, сессии и «Здоровье ПК» загружаются в фоне; график нагрузки набирается за минуту.
             int warm = int.TryParse(Environment.GetEnvironmentVariable("PULSEPC_SHOTS_WARM"), out int sec) ? sec : 75;
             await Task.Delay(warm * 1000);

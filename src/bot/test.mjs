@@ -389,7 +389,7 @@ console.log("Посты канала по расписанию");
   await worker.scheduled({ scheduledTime: Date.parse("2026-11-27T17:00:00Z") }, e, {});
   const rest = toChannel();
   ok(rest.map((c) => c.method).join() === "sendPhoto,sendPhoto", "после сбоя: «Новый вид всех разделов», затем «Подсветка»");
-  ok(rest[0].body.photo.endsWith("/media/razdely.jpg") && rest[1].body.photo.endsWith("/media/podsvetka.jpg") && rest[1].body.caption.includes("28 ноября"), "картинки разделов и подсветки, напоминание о дате");
+  ok(rest[0].body.photo.endsWith("/media/razdely.jpg") && rest[1].body.photo.endsWith("/media/podsvetka.jpg") && !rest[1].body.caption.includes("28 ноября"), "картинки разделов и подсветки, дата не названа");
   ok(!/ASUS, Gigabyte, ASRock, NZXT и Corsair пока нет/.test(rest[1].body.caption), "подсветка других марок описана как есть: добавлена, не проверена");
   calls = [];
   await worker.scheduled({ scheduledTime: Date.parse("2026-12-31T00:00:00Z") }, e, {});

@@ -619,32 +619,47 @@ public partial class OverlayPanel : UserControl, ISystemPanel
         DependencyObject d = this;
         while (d != null && d is not ScrollViewer) d = VisualTreeHelper.GetParent(d);
         scroll = d as ScrollViewer;
-        if (scroll != null) scroll.ScrollChanged += (_, _) => Stick();
+        if (scroll != null) { scroll.ScrollChanged += (_, _) => Stick(); scroll.SizeChanged += (_, _) => Arrange(); }
         Arrange();
     }
 
+    /// <summary>Ширина раздела → одна или две колонки и размер предпросмотра (16:9). Всё растёт и сжимается вместе с окном.</summary>
     private void Arrange()
     {
-        bool w = ActualWidth >= 1180;
-        if (w != wide || PreviewBlock.Parent == null)
+        double width = Math.Min(ActualWidth, 1500);
+        if (width <= 0) return;
+        bool w = width >= 900;
+        if (w != wide || PreviewBlock.Parent != (w ? (DependencyObject)Root : PreviewHomeLeft))
         {
             wide = w;
             if (PreviewBlock.Parent is Panel old) old.Children.Remove(PreviewBlock);
             if (wide)
             {
-                RightCol.Width = new GridLength(600);
                 Grid.SetColumn(PreviewBlock, 1);
-                PreviewBlock.Margin = new Thickness(40, 0, 0, 0);
                 Root.Children.Add(PreviewBlock);
             }
             else
             {
-                RightCol.Width = new GridLength(0);
-                PreviewBlock.Margin = new Thickness(0);
                 PreviewShift.Y = 0;
                 PreviewHomeLeft.Children.Add(PreviewBlock);
             }
         }
+        Root.Width = width;
+        double gap = wide ? 32 : 0;
+        double right = wide ? Math.Clamp(width * 0.46, 400, 700) : 0;
+        RightCol.Width = new GridLength(right);
+        PreviewBlock.Margin = new Thickness(gap, 0, 0, 0);
+        double sw = Math.Floor(wide ? right - gap : Math.Min(width, 700));
+        double sh = Math.Round(sw * 9 / 16);
+        // Выше окна предпросмотр не бывает: иначе низ, куда ставят табличку, не виден.
+        if (wide && scroll is { ViewportHeight: > 320 } && sh > scroll.ViewportHeight - 170)
+        {
+            sh = Math.Round(scroll.ViewportHeight - 170);
+            sw = Math.Round(sh * 16 / 9);
+        }
+        Screen.Width = sw;
+        Screen.Height = sh;
+        PreviewNote.MaxWidth = Math.Max(sw, 260);
         Stick();
     }
 

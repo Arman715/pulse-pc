@@ -69,9 +69,10 @@ public partial class MainWindow
         var same = sessions.Where(x => x.Game == s.Game).OrderByDescending(x => x.Start).ToList();
         ShowNote(s);
         ShowIgpu(s);
-        ShowFrames(s);
+        var v = Trimmed(s);
+        ShowFrames(v);
         ShowEvents(s);
-        ShowStutters(s);
+        ShowStutters(v);
         ShowBackground(s);
         ShowPair(s);
         ShowBest(s, same);
@@ -150,6 +151,117 @@ public partial class MainWindow
         SessIgpuHow.Text = s.GpuHybrid == true
             ? L.T("Как переключить: Параметры Windows → Система → Дисплей → Графика → выберите игру (или «Добавить» и её файл .exe) → «Высокая производительность». То же можно в панели видеокарты: NVIDIA — «Управление параметрами 3D» → «Программные настройки» → «Высокопроизводительный процессор NVIDIA»; AMD — AMD Software → «Игры». Затем перезапустите игру.")
             : L.T("Скорее всего, кабель монитора включён в разъём материнской платы, а не видеокарты: тогда игры идут на встроенной графике. Переключите кабель в разъём видеокарты — он ниже, в горизонтальной планке на задней стенке. Если кабель уже в видеокарте: Параметры Windows → Система → Дисплей → Графика → игра → «Высокая производительность».");
+    }
+
+    // ================================================================== «Не учитывать начало»
+    /// <summary>Сколько минут начала не учитывается в открытом отчёте (выбрано сейчас, без «Запомнить»).</summary>
+    private (GameSession Session, int Minutes)? skipNow;
+    private readonly Dictionary<GameSession, GameSession> trimCache = new();
+    private int trimCacheMinutes = -1;
+    private bool skipLoading;
+
+    private int SkipMinutesFor(GameSession s) =>
+        skipNow is { } n && ReferenceEquals(n.Session, s) ? n.Minutes : SessionTrim.Parse(settings.Get(SessionTrim.Key(s.Game)));
+
+    /// <summary>Вид сессии без начала — столько же минут, сколько в открытом отчёте: сравнение идёт по одному правилу.</summary>
+    private GameSession Trimmed(GameSession s)
+    {
+        int minutes = sessShownSkip;
+        if (s == null || minutes <= 0) return s;
+        if (trimCacheMinutes != minutes || trimCache.Count > 400) { trimCache.Clear(); trimCacheMinutes = minutes; }
+        return trimCache.TryGetValue(s, out var v) ? v : trimCache[s] = SessionTrim.View(s, minutes);
+    }
+
+    private int sessShownSkip;
+
+    private void ShowSkip(GameSession s)
+    {
+        if (skipNow is { } n && !ReferenceEquals(n.Session, s)) skipNow = null;
+        // Заметку или состав сессии могли поменять — виды строятся заново при каждом открытии отчёта.
+        trimCache.Clear();
+        int minutes = SkipMinutesFor(s);
+        bool can = s.AvgFps > 0 && (s.End - s.Start).TotalMinutes >= 1 + SessionTrim.MinLeftMinutes;
+        sessShownSkip = can ? minutes : 0;
+        SessSkipBlock.Visibility = can ? Visibility.Visible : Visibility.Collapsed;
+        skipLoading = true;
+        bool own = minutes > 0 && minutes is not (3 or 5);
+        SkipNone.IsChecked = minutes == 0; Skip3.IsChecked = minutes == 3; Skip5.IsChecked = minutes == 5; SkipOwn.IsChecked = own;
+        SkipOwnBox.Visibility = own ? Visibility.Visible : Visibility.Collapsed;
+        if (minutes > 0) SkipMinutes.Text = minutes.ToString();
+        SkipRemember.IsChecked = minutes == 0 ? skipNow == null : SessionTrim.Parse(settings.Get(SessionTrim.Key(s.Game))) == minutes;
+        skipLoading = false;
+
+        bool applied = can && SessionTrim.Fits(s, minutes);
+        bool estimate = applied && Trimmed(s).TrimEstimate;
+        double share = applied ? minutes * 60 / Math.Max(1, (s.End - s.Start).TotalSeconds) : 0;
+        SessFpsShade.Set(share);
+        SessFrameShade.Set(share);
+        SkipNote.Text = minutes == 0 ? L.T("Заставки, загрузка и сборка шейдеров портят средний FPS и худший 1 %. Запись не меняется: вернуть всё можно кнопкой «Нет».")
+            : !applied ? L.F("Если не учитывать {0}, осталось бы меньше двух минут — учтена вся запись.", Fmt.Plural(minutes, "минута", "минуты", "минут"))
+            : (estimate ? L.F("Не учтено в начале: {0}. Это оценка: сессия записана до версии 1.6, точного худшего 1 % по частям в ней нет.", Fmt.Plural(minutes, "минута", "минуты", "минут"))
+                        : L.F("Не учтено в начале: {0}. FPS, худший 1 %, плавность, рывки и просадки — без них.", Fmt.Plural(minutes, "минута", "минуты", "минут")))
+              + " " + L.T("Температура, память и сеть — за всю запись.");
+    }
+
+    private void SetSkip(int minutes)
+    {
+        if (SessionList.SelectedItem is not GameSession s) return;
+        minutes = Math.Clamp(minutes, 0, SessionTrim.MaxMinutes);
+        skipNow = (s, minutes);
+        if (SkipRemember.IsChecked == true) RememberSkip(s, minutes);
+        double at = SessionScroll.VerticalOffset;
+        ShowSession(s);
+        SessionScroll.ScrollToVerticalOffset(at);
+    }
+
+    private void RememberSkip(GameSession s, int minutes)
+    {
+        settings.Set(SessionTrim.Key(s.Game), minutes > 0 ? minutes.ToString() : null);
+        settings.Save();
+    }
+
+    private void Skip_Click(object sender, RoutedEventArgs e)
+    {
+        if (skipLoading || sender is not FrameworkElement { Tag: string tag }) return;
+        if (tag != "own") { SetSkip(int.Parse(tag)); return; }
+        SkipOwnBox.Visibility = Visibility.Visible;
+        SkipMinutes.Focus();
+        SkipMinutes.SelectAll();
+        if (SkipMinutes.Text.Trim().Length == 0) SkipMinutes.Text = "7";
+    }
+
+    private void ApplyOwnSkip()
+    {
+        if (skipLoading || SkipOwn.IsChecked != true || SessionList.SelectedItem is not GameSession s) return;
+        if (!int.TryParse(SkipMinutes.Text.Trim(), out int m) || m < 1 || m > SessionTrim.MaxMinutes) { SkipNote.Text = L.F("Впишите число минут от 1 до {0}.", SessionTrim.MaxMinutes); return; }
+        if (m != SkipMinutesFor(s)) SetSkip(m);
+    }
+
+    private void SkipMinutes_KeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) { ApplyOwnSkip(); e.Handled = true; } }
+    private void SkipMinutes_LostFocus(object sender, KeyboardFocusChangedEventArgs e) => ApplyOwnSkip();
+
+    private void SkipRemember_Click(object sender, RoutedEventArgs e)
+    {
+        if (skipLoading || SessionList.SelectedItem is not GameSession s) return;
+        int minutes = SkipMinutesFor(s);
+        skipNow = (s, minutes);
+        RememberSkip(s, SkipRemember.IsChecked == true ? minutes : 0);
+    }
+
+    private void SkipRememberText_Click(object sender, MouseButtonEventArgs e)
+    {
+        SkipRemember.IsChecked = SkipRemember.IsChecked != true;
+        SkipRemember_Click(sender, null);
+    }
+
+    /// <summary>Под числом без начала — сколько было за всю запись.</summary>
+    private static void Whole(TextBlock tb, double? whole)
+    {
+        if (whole is not > 0) return;
+        tb.Inlines.Add(new System.Windows.Documents.LineBreak());
+        var run = new System.Windows.Documents.Run(L.F("за всю запись {0:0}", whole));
+        run.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Ink3");
+        tb.Inlines.Add(run);
     }
 
     // ================================================================== время кадров и плавность
@@ -272,16 +384,19 @@ public partial class MainWindow
         if (same.Count < 2) { SessCompare.ItemsSource = null; return; }
         var rows = same.Take(8).ToList();
         if (comparePartner != null && !rows.Contains(comparePartner) && same.Contains(comparePartner)) rows.Add(comparePartner);
-        SessCompare.ItemsSource = rows.Select(x => new CompareRowA
+        SessCompare.ItemsSource = rows.Select(x => (x, v: Trimmed(x))).Select(p => (p.x, p.v)).Select(p => MakeCompareRow(p.x, p.v, s)).ToList();
+    }
+
+    private CompareRowA MakeCompareRow(GameSession x, GameSession v, GameSession s) => new()
         {
             Session = x,
             When = x.Start.ToString(L.Pick("d MMM, HH:mm", "MMM d, HH:mm"), L.Culture) + (ReferenceEquals(x, s) ? L.T(" · эта") : ""),
             WhenPad = ReferenceEquals(x, comparePartner) ? new Thickness(0) : new Thickness(14, 0, 0, 0),
-            SmoothInk = x.Smoothness < 60 ? Palette.Warn : ReferenceEquals(x, s) || ReferenceEquals(x, comparePartner) ? Palette.Ink1 : Palette.Ink2,
+            SmoothInk = v.Smoothness < 60 ? Palette.Warn : ReferenceEquals(x, s) || ReferenceEquals(x, comparePartner) ? Palette.Ink1 : Palette.Ink2,
             Length = Fmt.Duration(x.Duration),
-            Fps = x.AvgFps > 0 ? x.AvgFps.Value.ToString("0") : "—",
-            Low = x.Low1Fps > 0 ? x.Low1Fps.Value.ToString("0") : "—",
-            Smooth = x.Smoothness is double sm ? sm.ToString("0") : "—",
+            Fps = v.AvgFps > 0 ? v.AvgFps.Value.ToString("0") : "—",
+            Low = v.Low1Fps > 0 ? v.Low1Fps.Value.ToString("0") : "—",
+            Smooth = v.Smoothness is double sm ? sm.ToString("0") : "—",
             Temp = x.MaxTemp > 0 ? x.MaxTemp.ToString("0") : "—",
             Gpu = x.AvgGpu > 0 ? x.AvgGpu.ToString("0") + L.Pick(" %", "%") : "—",
             Ram = x.MinRamGb > 0 ? x.MinRamGb.ToString("0.0", L.Culture) + " " + Fmt.GbUnit : "—",
@@ -289,8 +404,7 @@ public partial class MainWindow
             Weight = ReferenceEquals(x, s) ? FontWeights.SemiBold : FontWeights.Normal,
             PartnerMark = ReferenceEquals(x, comparePartner) ? Visibility.Visible : Visibility.Collapsed,
             Hint = ReferenceEquals(x, s) ? null : L.T("Сравнить эту сессию с этой строкой рядом"),
-        }).ToList();
-    }
+        };
 
     private void SessCompareRow_Click(object sender, RoutedEventArgs e)
     {
@@ -323,7 +437,7 @@ public partial class MainWindow
         SessPairLabel.Title = L.F("СРАВНЕНИЕ С СЕССИЕЙ {0}", SessionCompare.When(o)).ToUpper(L.Culture);
         SessPairThis.Text = L.T("эта");
         SessPairOther.Text = SessionCompare.When(o);
-        SessPair.ItemsSource = SessionCompare.Lines(s, o).Skip(1).Select(l => new PairRow
+        SessPair.ItemsSource = SessionCompare.Lines(Trimmed(s), Trimmed(o)).Skip(1).Select(l => new PairRow
         {
             Label = Cap(l.Label), This = l.This, Other = l.Other, Delta = l.Delta, IsText = l.IsText, IsNote = l.Label == L.T("заметка"),
             Ink = l.Better > 0 ? Palette.Ink1 : l.Better < 0 ? Palette.Warn : Palette.Ink3,
@@ -340,15 +454,18 @@ public partial class MainWindow
         bool show = same.Count >= 2 || s.Smoothness != null;
         SessBestBlock.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show) return;
-        var r = SessionCompare.Best(same, s);
+        // Лучшая выбирается по тем же числам, что в отчёте (без начала, если так выбрано); кнопка ведёт к самой сессии.
+        var v = Trimmed(s);
+        var r = SessionCompare.Best(same.Select(Trimmed).ToList(), v);
+        var bestReal = r.Best?.TrimOf ?? r.Best;
         SessBestHead.Text = r.Headline;
         SessBestHead.Foreground = r.Enough ? Palette.Ink1 : Palette.Ink2;
         // Лучшая уже стоит в сравнении рядом — отличия там, второй раз их не повторяем.
-        bool inPair = r.Best != null && ReferenceEquals(r.Best, comparePartner) && SessPairBlock.Visibility == Visibility.Visible;
+        bool inPair = bestReal != null && ReferenceEquals(bestReal, comparePartner) && SessPairBlock.Visibility == Visibility.Visible;
         SessBestDiff.ItemsSource = inPair ? new List<string> { L.T("Чем она отличалась — в сравнении выше.") } : r.Differences;
-        BtnBestCompare.Tag = r.Best;
-        SessBestRing.Set(r.Best?.Smoothness ?? s.Smoothness, ReferenceEquals(r.Best, s) ? null : s.Smoothness);
-        BtnBestCompare.Visibility = r.Best != null && !ReferenceEquals(r.Best, s) && !ReferenceEquals(r.Best, comparePartner) ? Visibility.Visible : Visibility.Collapsed;
+        BtnBestCompare.Tag = bestReal;
+        SessBestRing.Set(r.Best?.Smoothness ?? v.Smoothness, ReferenceEquals(bestReal, s) ? null : v.Smoothness);
+        BtnBestCompare.Visibility = bestReal != null && !ReferenceEquals(bestReal, s) && !ReferenceEquals(bestReal, comparePartner) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ================================================================== нагрузка самой программы
@@ -401,13 +518,14 @@ public partial class MainWindow
     {
         sessShown = s;
         HdrSessions.Line2 = L.T("ОТЧЁТ О ЗАПИСИ");
+        var v = Trimmed(s);
         SessSmoothPill.Visibility = s.Smoothness is double && s.AvgFps > 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (s.Smoothness is double sm)
+        if (v.Smoothness is double sm)
         {
             SessSmoothPill.Text = L.F("плавность {0:0} из 100", sm);
             SessSmoothPill.Kind = sm < 60 ? PkKind.Warn : sm < 70 ? PkKind.Neutral : PkKind.Good;
         }
-        SessLadder.Set(s.Low01Fps, s.Low1Fps, s.AvgFps);
+        SessLadder.Set(v.Low01Fps, v.Low1Fps, v.AvgFps);
 
         double hot = SessionAnalysis.HotMaxTempC(LaptopCheck.Applies);
         SessMaxTempBar.Value = s.MaxTemp / 100;
@@ -423,7 +541,7 @@ public partial class MainWindow
         SessMaxVramBar.Kind = vramKnown && s.MaxVramGb / s.VramTotalGb >= 0.9 ? PkKind.Warn : PkKind.Neutral;
         SessMaxVramCap.Text = vramKnown ? L.F("макс. видеопамять · из {0:0.#} ГБ", s.VramTotalGb) : L.T("макс. видеопамять");
 
-        SessNotesBlock.Visibility = s.Notes is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
+        SessNotesBlock.Visibility = v.Notes is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
         HookSessAxis();
         UpdateSessAxis();
         ArrangeSessionReport();

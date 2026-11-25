@@ -234,6 +234,36 @@ public sealed class FrameTimeChart : SessionAxisElement
     }
 }
 
+/// <summary>Штриховка начала сессии поверх графика: эти минуты в числах отчёта не учтены.</summary>
+public sealed class SkipShade : SessionAxisElement
+{
+    private double to;
+
+    public SkipShade() { IsHitTestVisible = false; }
+
+    /// <summary>Доля сессии, которая не учтена (0 — ничего).</summary>
+    public void Set(double share) { to = Math.Clamp(share, 0, 1); InvalidateVisual(); }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        var r = Plot();
+        if (to <= 0 || r.Width <= 0 || r.Height <= 0) return;
+        double x = Math.Clamp(X(to, r), r.Left, r.Right);
+        if (x <= r.Left) return;
+        var ink = (TryFindResource("Ink3") as SolidColorBrush)?.Color ?? Colors.Gray;
+        var hatch = new DrawingBrush(new GeometryDrawing(null, new Pen(new SolidColorBrush(ink) { Opacity = 0.45 }, 1), new LineGeometry(new Point(0, 6), new Point(6, 0))))
+        {
+            TileMode = TileMode.Tile, Viewport = new Rect(0, 0, 6, 6), ViewportUnits = BrushMappingMode.Absolute,
+            Viewbox = new Rect(0, 0, 6, 6), ViewboxUnits = BrushMappingMode.Absolute, Stretch = Stretch.None,
+        };
+        var area = new Rect(r.Left, r.Top, x - r.Left, r.Height);
+        var veil = (TryFindResource("Base") as SolidColorBrush)?.Color ?? Colors.White;
+        dc.DrawRectangle(new SolidColorBrush(veil) { Opacity = 0.55 }, null, area);
+        dc.DrawRectangle(hatch, null, area);
+        if (x < r.Right) dc.DrawLine(new Pen((Brush)TryFindResource("Accent") ?? Brushes.Red, 1.5), new Point(Math.Round(x) + 0.5, r.Top), new Point(Math.Round(x) + 0.5, r.Bottom));
+    }
+}
+
 /// <summary>
 /// Полоса отметок под графиком кадров: игра свёрнута или кадров не было (штрихованный отрезок), сброс драйвера видеокарты
 /// (треугольник, кармин), скачок пинга (кружок), фоновая программа (ромб, охра). Подсказка — у ближайшей отметки под мышью.

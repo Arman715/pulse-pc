@@ -73,6 +73,12 @@
             <Setter Property="Padding" Value="0,0,0,12"/>
             <Setter Property="Margin" Value="0,0,0,12"/>
         </Style>
+        <!-- Название и часы зоны тарифа: текст, прижат влево. -->
+        <Style x:Key="TextField" TargetType="TextBox" BasedOn="{StaticResource Field}">
+            <Setter Property="Width" Value="NaN"/>
+            <Setter Property="FontFamily" Value="{StaticResource TextFont}"/>
+            <Setter Property="FontSize" Value="13.5"/>
+        </Style>
         <Style x:Key="Unit" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Width" Value="70"/>
@@ -291,7 +297,7 @@
                         <StackPanel Margin="0,0,24,0">
                             <TextBlock Style="{StaticResource PkCardTitle}" Text="Цена киловатт-часа"/>
                             <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0"
-                                       Text="Есть в квитанции за свет и в личном кабинете поставщика. Если тариф делится по времени суток, впишите дневной: играют обычно днём и вечером."/>
+                                       Text="Есть в квитанции за свет и в личном кабинете поставщика."/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBox x:Name="TariffBox" Style="{StaticResource Field}" MaxLength="8" KeyDown="Box_KeyDown" TextChanged="Box_TextChanged"
@@ -299,6 +305,36 @@
                             <TextBlock Style="{StaticResource Unit}" Text="₽ за кВт·ч"/>
                         </StackPanel>
                     </Grid>
+                </Border>
+                <!-- Зоны суток (расчёт — SPYmesu, pull request 3): спрятаны за выключателем, у кого цена одна — раздел как раньше -->
+                <Border Style="{StaticResource SetRow}">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,24,0">
+                                <TextBlock Style="{StaticResource PkCardTitle}" Text="Цена зависит от времени суток"/>
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" Text="Для счётчика с зонами: например, ночь дешевле, а пик дороже."/>
+                            </StackPanel>
+                            <CheckBox x:Name="ZonesToggle" Grid.Column="1" Style="{StaticResource Toggle}" VerticalAlignment="Center" Margin="0,0,2,0"
+                                      AutomationProperties.Name="Цена зависит от времени суток" Click="ZonesToggle_Click"/>
+                        </Grid>
+                        <StackPanel x:Name="ZonesBox" Visibility="Collapsed" Margin="0,14,0,0">
+                            <p:DayBar x:Name="ZonesBar" Height="46"/>
+                            <StackPanel x:Name="ZoneList" Margin="0,8,0,0"/>
+                            <Grid Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="22"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border x:Name="RestMark" Width="12" Height="12" CornerRadius="2" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" x:Name="RestText" Style="{StaticResource Caption}"/>
+                            </Grid>
+                            <Button x:Name="BtnAddZone" Style="{StaticResource Link}" Content="Добавить зону" HorizontalAlignment="Left" Margin="0,10,0,0" Click="AddZone_Click"/>
+                        </StackPanel>
+                    </StackPanel>
                 </Border>
                 <Border Style="{StaticResource SetRow}">
                     <Grid>

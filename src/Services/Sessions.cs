@@ -368,6 +368,15 @@ public class GameSession
     public string AntiCheat { get; set; }
     public bool? AntiCheatKernel { get; set; }
 
+    /// <summary>Итог без первых минут (с версии 1.6): для «Не учитывать начало» в отчёте.</summary>
+    public List<SessionHead> Heads { get; set; }
+
+    /// <summary>Этот объект — вид сессии без начала (SessionTrim): сколько минут не учтено, оценка ли это и какая сессия на самом деле.</summary>
+    [JsonIgnore] public int TrimMinutes { get; set; }
+    [JsonIgnore] public bool TrimEstimate { get; set; }
+    [JsonIgnore] public GameSession TrimOf { get; set; }
+    internal GameSession Copy() => (GameSession)MemberwiseClone();
+
     /// <summary>Сессия не легла на диск: причина (null — сохранена). В файл не пишется.</summary>
     [JsonIgnore] public string SaveError { get; set; }
     /// <summary>Подпись в списке сессий: дата, длительность и плавность, если она есть.</summary>
@@ -549,7 +558,7 @@ public sealed class SessionRecorder
         gpuProbe = now.AllowGpuProbe ? new GameGpuProbe() : null;
         if (RecordFps && fps == null)
         {
-            var capture = new FpsCapture();
+            var capture = new FpsCapture { Origin = StartedAt };
             if (capture.Start(GamePid)) fps = capture;
             var watcher = new GameNetMonitor();
             if (watcher.Start(GamePid)) gameNet = watcher; else watcher.Dispose();
@@ -587,7 +596,7 @@ public sealed class SessionRecorder
         // Кадры и сетевые события — только с правами администратора и не в осторожном режиме.
         if (RecordFps && cautious.AllowFrames && cautious.AllowGameNet)
         {
-            var capture = new FpsCapture();
+            var capture = new FpsCapture { Origin = StartedAt };
             if (capture.Start(game.Pid)) fps = capture;
             var watcher = new GameNetMonitor();
             if (watcher.Start(game.Pid)) gameNet = watcher; else watcher.Dispose();

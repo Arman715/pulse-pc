@@ -44,8 +44,9 @@ public partial class MainWindow
     // ================================================================== разбор сессии
     private void ShowSessionAnalysis(GameSession s)
     {
-        ShowDips(s);
-        ShowBottleneck(s);
+        var v = Trimmed(s);
+        ShowDips(v);
+        ShowBottleneck(v);
         ShowClocks(s);
         ShowServer(s);
         ShowReport15(s);
@@ -123,7 +124,7 @@ public partial class MainWindow
         BtnShare.IsEnabled = false;
         try
         {
-            var (path, image) = ShareCard.Save(s);
+            var (path, image) = ShareCard.Save(Trimmed(s));
             sharedPath = path;
             bool copied = CopyImage(image, path);
             ShareResult.Text = copied

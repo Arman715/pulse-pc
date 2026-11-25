@@ -47,6 +47,42 @@ internal static class ToolsInk
     public static double Dip(Visual v) => VisualTreeHelper.GetDpi(v).PixelsPerDip;
 }
 
+/// <summary>Сутки полосой: зоны тарифа своими цветами, под полосой — часы.</summary>
+public sealed class DayBar : FrameworkElement
+{
+    public sealed record Part(List<(int From, int To)> Hours, Color Color);
+
+    private List<Part> parts = new();
+    private Color rest;
+
+    public void Set(List<Part> list, Color main) { parts = list; rest = main; InvalidateVisual(); }
+
+    protected override Size MeasureOverride(Size available) => new(double.IsInfinity(available.Width) ? 400 : available.Width, 46);
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        double w = ActualWidth, bar = 24;
+        if (w < 20) return;
+        double r = TryFindResource("BtnCorner") is CornerRadius c ? Math.Min(c.TopLeft, bar / 2) : 2;
+        dc.PushClip(new RectangleGeometry(new Rect(0, 0, w, bar), r, r));
+        dc.DrawRectangle(new SolidColorBrush(rest) { Opacity = 0.55 }, null, new Rect(0, 0, w, bar));
+        foreach (var p in parts)
+            foreach (var (from, to) in p.Hours)
+                foreach (var (a, b) in from < to ? new[] { (from, to) } : new[] { (from, 1440), (0, to) })
+                    if (b > a) dc.DrawRectangle(new SolidColorBrush(p.Color), null, new Rect(a / 1440.0 * w, 0, (b - a) / 1440.0 * w, bar));
+        var line = new Pen((Brush)TryFindResource("Base") ?? Brushes.White, 1);
+        for (int h = 1; h < 24; h++) dc.DrawLine(line, new Point(Math.Round(w * h / 24) + 0.5, 0), new Point(Math.Round(w * h / 24) + 0.5, bar));
+        dc.Pop();
+        double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var face = new Typeface((FontFamily)TryFindResource("Din") ?? new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        for (int h = 0; h <= 24; h += 6)
+        {
+            var t = new FormattedText(h.ToString(), System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, 12, (Brush)TryFindResource("Ink3") ?? Brushes.Gray, dpi);
+            dc.DrawText(t, new Point(h == 0 ? 0 : h == 24 ? w - t.Width : w * h / 24 - t.Width / 2, bar + 4));
+        }
+    }
+}
+
 /// <summary>
 /// Две колонки рядом (доли LeftStar : RightStar или правая шириной RightWidth), на узком месте — одна под другой.
 /// Скрытые дети не занимают места: если видим один — он на всю ширину.
