@@ -1,0 +1,6 @@
+{
+  "Проверка не запустилась: {0}.": "The check did not start: {0}.",
+  "Это не значит, что файлы Windows повреждены: проверки просто не было.": "This does not mean Windows files are damaged: there was simply no check.",
+  "Папка временных файлов «{0}» недоступна — похоже, её диска больше нет. Верните переменным TEMP и TMP обычное значение (%USERPROFILE%\\AppData\\Local\\Temp) и перезагрузите компьютер.": "The temporary files folder “{0}” is not available — its disk seems to be gone. Set the TEMP and TMP variables back to the usual value (%USERPROFILE%\\AppData\\Local\\Temp) and restart the computer.",
+  "Перезагрузите компьютер и попробуйте ещё раз. Не поможет — выполните в «Терминале (администратор)» команду sfc /scannow: она проверяет файлы Windows другим способом.": "Restart the computer and try again. If that does not help, run sfc /scannow in Terminal (Admin): it checks Windows files in a different way."
+}

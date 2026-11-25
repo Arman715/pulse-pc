@@ -252,6 +252,8 @@ public sealed class DismResult
     public DateTime At { get; set; }
     public DismState State { get; set; }
     public string Note { get; set; } = "";
+    /// <summary>Папка временных файлов, которая недоступна (её диск убрали): DISM без неё не работает.</summary>
+    public string BadTemp { get; set; } = "";
 }
 
 /// <summary>Итог «Средства проверки памяти Windows» из журнала.</summary>
@@ -873,6 +875,44 @@ public static class StabilityChecks
         return code == 0 ? DismState.Unknown : DismState.Failed;
     }
 
+    /// <summary>Ответ модуля PowerShell: «STATE=Healthy», «Repairable», «NonRepairable».</summary>
+    public static DismState ParseImageState(string output)
+    {
+        string o = (output ?? "").ToLowerInvariant();
+        return o.Contains("state=healthy") ? DismState.Healthy : o.Contains("state=repairable") ? DismState.Repairable
+             : o.Contains("state=nonrepairable") ? DismState.NotRepairable : DismState.Unknown;
+    }
+
+    /// <summary>Из ответа DISM — строка с ошибкой и пояснение за ней: одно «Error: 87» ни о чём не говорит.</summary>
+    public static string DismNote(int code, string output)
+    {
+        var lines = (output ?? "").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+        int at = lines.FindLastIndex(x => x.StartsWith("Error", StringComparison.OrdinalIgnoreCase));
+        if (at < 0) return L.F("код {0}", code);
+        // «Error: 87» и следующая строка «The cleanup-image option is unknown.»; строка про файл журнала не нужна.
+        string next = lines.Skip(at + 1).FirstOrDefault(x => !x.StartsWith("The DISM log file", StringComparison.OrdinalIgnoreCase) && !x.StartsWith("For more information", StringComparison.OrdinalIgnoreCase)) ?? "";
+        return next.Length > 0 && next.Length <= 160 ? lines[at] + " — " + next : lines[at];
+    }
+
+    private static string OneLine(string s)
+    {
+        string t = string.Join(" | ", (s ?? "").Split('\n').Select(x => x.Trim()).Where(x => x.Length > 0));
+        return t.Length > 600 ? t[..600] + "…" : t;
+    }
+
+    /// <summary>Папка есть, и в неё можно записать.</summary>
+    internal static bool CanWrite(string dir)
+    {
+        try
+        {
+            if (!Directory.Exists(dir)) return false;
+            string f = Path.Combine(dir, "pulsepc-" + Guid.NewGuid().ToString("N") + ".tmp");
+            using (new FileStream(f, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+            return true;
+        }
+        catch { return false; }
+    }
+
     /// <summary>Команды для восстановления, которые человек запускает сам (программа их не выполняет).</summary>
     public const string RepairCommands = "DISM /Online /Cleanup-Image /RestoreHealth\r\nsfc /scannow";
 
@@ -882,7 +922,10 @@ public static class StabilityChecks
         DismState.Repairable => L.T("Хранилище компонентов Windows повреждено, но его можно восстановить. Откройте «Терминал (администратор)» и выполните по очереди две команды ниже — это займёт 10–30 минут, нужен интернет. Программа их сама не запускает."),
         DismState.NotRepairable => L.T("Хранилище компонентов Windows повреждено так, что само не восстанавливается. Попробуйте команды ниже; если не помогут — нужна переустановка Windows поверх («Параметры → Система → Восстановление → Исправить проблемы с помощью Центра обновления Windows»)."),
         DismState.NeedAdmin => L.T("Проверку целостности Windows можно запустить только с правами администратора."),
-        DismState.Failed => L.F("Проверка не удалась: {0}", r.Note.Length > 0 ? r.Note : L.T("DISM вернул ошибку")),
+        DismState.Failed => L.F("Проверка не запустилась: {0}.", (r.Note.Length > 0 ? r.Note : L.T("DISM вернул ошибку")).TrimEnd('.')) + " "
+            + L.T("Это не значит, что файлы Windows повреждены: проверки просто не было.") + " "
+            + (r.BadTemp.Length > 0 ? L.F("Папка временных файлов «{0}» недоступна — похоже, её диска больше нет. Верните переменным TEMP и TMP обычное значение (%USERPROFILE%\\AppData\\Local\\Temp) и перезагрузите компьютер.", r.BadTemp)
+                                     : L.T("Перезагрузите компьютер и попробуйте ещё раз. Не поможет — выполните в «Терминале (администратор)» команду sfc /scannow: она проверяет файлы Windows другим способом.")),
         _ => L.T("DISM не сообщил понятного результата."),
     };
 
@@ -893,10 +936,24 @@ public static class StabilityChecks
         if (!Shell.IsAdmin()) { r.State = DismState.NeedAdmin; return r; }
         try
         {
+            // DISM распаковывает свои части во временную папку. Её диск могли убрать — тогда берётся папка Windows.
+            string temp = Path.GetTempPath().TrimEnd('\\'), winTemp = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp");
+            if (!CanWrite(temp)) r.BadTemp = temp;
+            var env = new Dictionary<string, string> { ["TEMP"] = r.BadTemp.Length > 0 ? winTemp : temp, ["TMP"] = r.BadTemp.Length > 0 ? winTemp : temp };
             string exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "dism.exe");
-            var (code, output) = Shell.Run(exe, "/English /Online /Cleanup-Image /CheckHealth", 180000);
+            var (code, output) = Shell.Run(exe, "/English /Online /Cleanup-Image /CheckHealth", 180000, null, env);
             r.State = ParseDism(code, output);
-            if (r.State == DismState.Failed) r.Note = (output ?? "").Split('\n').Select(x => x.Trim()).LastOrDefault(x => x.StartsWith("Error", StringComparison.OrdinalIgnoreCase)) ?? L.F("код {0}", code);
+            if (r.State is DismState.Failed or DismState.Unknown)
+            {
+                r.Note = DismNote(code, output);
+                Log.Info($"DISM /CheckHealth не дал результата (код {code}): {OneLine(output)}");
+                // Тот же вопрос к Windows другим путём — через модуль PowerShell (тоже только чтение).
+                var (psCode, ps) = Shell.PowerShell("$ErrorActionPreference='Stop'; \"STATE=\" + (Repair-WindowsImage -Online -CheckHealth).ImageHealthState", 180000,
+                    new Dictionary<string, string> { ["TEMP"] = winTemp, ["TMP"] = winTemp });
+                var second = ParseImageState(ps);
+                if (second != DismState.Unknown) { r.State = second; r.Note = ""; }
+                else Log.Info($"Repair-WindowsImage -CheckHealth (код {psCode}): {OneLine(ps)}");
+            }
         }
         catch (Exception ex) { r.State = DismState.Failed; r.Note = ex.Message; }
         return r;
@@ -1267,6 +1324,13 @@ public static class StabilityChecks
             Check("DISM: «cannot be repaired» — не восстанавливается", ParseDism(0, "The component store cannot be repaired.") == DismState.NotRepairable);
             Check("DISM: ошибка 740 — нужны права", ParseDism(740, "Error: 740\r\n\r\nElevated permissions are required to run DISM.") == DismState.NeedAdmin);
             Check("DISM по-русски: «Повреждение хранилища компонентов не обнаружено.»", ParseDism(0, "Повреждение хранилища компонентов не обнаружено.") == DismState.Healthy);
+            string e87 = "Deployment Image Servicing and Management tool\r\nVersion: 10.0.26100.1\r\n\r\n\r\nError: 87\r\n\r\nThe cleanup-image option is unknown.\r\nFor more information, refer to the help by running DISM.exe /?.\r\n\r\nThe DISM log file can be found at C:\\WINDOWS\\Logs\\DISM\\dism.log";
+            Check("DISM: ошибка 87 — с пояснением, без слов «повреждено»", ParseDism(87, e87) == DismState.Failed && DismNote(87, e87) == "Error: 87 — The cleanup-image option is unknown."
+                  && DismNote(5, "") == L.F("код {0}", 5) && DismText(new DismResult { State = DismState.Failed, Note = DismNote(87, e87) }) is var t87 && t87.Contains("87") && (L.En || t87.Contains("проверки просто не было")));
+            Check("второй способ: Healthy, Repairable, NonRepairable, ошибка", ParseImageState("STATE=Healthy\r\n") == DismState.Healthy && ParseImageState("STATE=Repairable") == DismState.Repairable
+                  && ParseImageState("STATE=NonRepairable") == DismState.NotRepairable && ParseImageState("Repair-WindowsImage : The parameter is incorrect.") == DismState.Unknown);
+            Check("временная папка на убранном диске — видно", !CanWrite(@"Q:\нет такого диска\Temp") && CanWrite(Path.GetTempPath())
+                  && DismText(new DismResult { State = DismState.Failed, BadTemp = @"D:\Temp" }).Contains(@"D:\Temp"));
             Check("DISM: непонятный вывод с ошибкой — «не удалось»", ParseDism(87, "Error: 87") == DismState.Failed);
             Check("ожидание перезагрузки: обновление — внимание", RebootFinding(true, false, 2)?.Level == Severity.Warn);
             Check("только замена файлов — к сведению, с числом", RebootFinding(false, false, 3) is { Level: Severity.Info, Count: "3" } && RebootFinding(false, false, 0) == null);
