@@ -22,7 +22,7 @@ public class FpsDip
     public double Seconds { get; set; }
     public double FromFps { get; set; }
     public double ToFps { get; set; }
-    /// <summary>ram, disk, cpu, gpu-heat, gpu-temp-limit, gpu-temp-signal, gpu-power, gpu, net, unknown.</summary>
+    /// <summary>ram, disk, cpu, gpu-heat, gpu-temp-limit, gpu-power, gpu, net, unknown.</summary>
     public string Cause { get; set; } = "unknown";
     public string Detail { get; set; } = "";
     /// <summary>Кто ещё занимал процессор и диск в момент просадки (с версии 1.5; у старых сессий — null).</summary>
@@ -85,6 +85,7 @@ public static class SessionAnalysis
         Dictionary<int, string> memoryAtSample, List<DateTime> netGaps)
     {
         if (samples.Count < 10) return;
+        samples = TrustTemp(s, samples);
         Bottleneck(s, samples);
         Throttling(s, samples, cpuBaseGhz);
         s.MaxPagesIn = samples.Max(x => double.IsNaN(x.PagesIn) ? 0 : x.PagesIn);
@@ -206,6 +207,69 @@ public static class SessionAnalysis
     }
 
     // ------------------------------------------------------------------ частоты
+    /// <summary>
+    /// Сигналу «снижаю частоту по температуре» верят, только если температура его подтверждает. Предел не бывает ниже 60 °C и не бывает
+    /// ниже того, до чего карта в этой же игре дошла: если она грелась до 79 °C, то 59 и 74 °C — не предел. Драйвер на мгновение включает
+    /// этот сигнал и без нагрева, поэтому редкий сигнал (меньше пяти замеров) у негорячей карты — тоже не вывод.
+    /// </summary>
+    internal static bool TempConfirmed(double tempC, double topC, bool laptop) =>
+        double.IsNaN(tempC) || tempC <= 0 || tempC >= TempLimitHotC(laptop) || (tempC >= MinTempLimitC && !(tempC < topC - 3));
+
+    private static List<SessionSample> TrustTemp(GameSession s, List<SessionSample> samples)
+    {
+        if (!samples.Any(x => x.LimitThermal)) return samples;
+        bool laptop = LaptopCheck.Applies;
+        double top = samples.Select(x => x.GpuTemp).Where(t => t > 0).DefaultIfEmpty(double.NaN).Max();
+        bool Hot(SessionSample x) => x.GpuTemp >= TempLimitHotC(laptop);
+        bool Held(SessionSample x) => x.LimitThermal && TempConfirmed(x.GpuTemp, top, laptop);
+        bool enough = samples.Count(Held) >= 5;
+        bool Real(SessionSample x) => Held(x) && (enough || Hot(x) || !(x.GpuTemp > 0));
+        var busy = samples.Where(x => x.Gpu >= 50).ToList();
+        var clocks = busy.Where(x => x.GpuClock > 0).Select(x => x.GpuClock).OrderBy(c => c).ToList();
+        double topClock = clocks.Count >= 10 ? clocks[(int)(0.9 * (clocks.Count - 1))] : double.NaN;
+        var odd = busy.Where(x => x.LimitThermal && !Real(x) && (double.IsNaN(topClock) || !(x.GpuClock > 0) || x.GpuClock < 0.96 * topClock)).ToList();
+        if (busy.Count >= 40 && 100.0 * odd.Count / busy.Count >= ThrottleNotePct)
+        {
+            s.GpuTempSignalPct = 100.0 * odd.Count / busy.Count;
+            s.GpuTempSignalC = Math.Round(Median(odd.Select(x => x.GpuTemp).ToList()));
+        }
+        var res = new List<SessionSample>(samples.Count);
+        foreach (var x in samples)
+        {
+            if (!x.LimitThermal || Real(x)) { res.Add(x); continue; }
+            var y = x; y.LimitThermal = false; y.LimitHardware = false;       // hw_slowdown шёл вместе с ним: это не «сигнал питания»
+            res.Add(y);
+        }
+        return res;
+    }
+
+    /// <summary>То же для уже записанных сессий: «предел температуры» 46, 59 или 74 °C при 79 °C в той же игре. Повторный вызов ничего не меняет.</summary>
+    public static bool ReconsiderTemp(GameSession s)
+    {
+        if (s == null) return false;
+        bool laptop = LaptopCheck.Applies, changed = false;
+        double top = s.MaxTemp > 0 ? s.MaxTemp : double.NaN;
+        // Редкий сигнал у негорячей карты (меньше 2 % времени под нагрузкой) просадку не объясняет.
+        bool rare = !(s.GpuThermalLimitPct >= 2);
+        foreach (var d in s.Dips ?? new List<FpsDip>())
+        {
+            if (d?.Cause is not "gpu-temp-limit") continue;
+            var m = System.Text.RegularExpressions.Regex.Match(d.Detail ?? "", @"\((\d+)\s*°C\)");
+            double t = m.Success ? double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : s.GpuThermalTempC ?? double.NaN;
+            if (TempConfirmed(t, top, laptop) && !rare) continue;
+            d.Cause = "unknown";
+            d.Detail = L.T("Причину по датчикам не видно: ничего необычного они в эти секунды не показали.");
+            changed = true;
+        }
+        if (s.GpuThermalLimitPct > 0 && s.GpuThermalTempC is double at && !TempConfirmed(at, top, laptop))
+        {
+            if (s.GpuThermalLimitPct >= ThrottleNotePct) { s.GpuTempSignalPct = s.GpuThermalLimitPct; s.GpuTempSignalC = at; }
+            s.GpuThermalLimitPct = 0; s.GpuThermalTempC = null;
+            changed = true;
+        }
+        return changed;
+    }
+
     private static void Throttling(GameSession s, List<SessionSample> samples, double cpuBaseGhz)
     {
         var gpuBusy = samples.Where(x => x.Gpu >= 50).ToList();
@@ -643,9 +707,6 @@ public static class SessionAnalysis
         s.Frames?.Jolts?.RemoveAll(j => j == null);
         s.Dips?.RemoveAll(d => !Noticeable(d));
         ReconsiderMemory(s);
-        // «Предел температуры 46 °C» у записей 1.5: такого предела не бывает.
-        if (s.GpuThermalTempC is double limitAt && limitAt > 0 && limitAt < MinTempLimitC && s.Dips != null)
-            foreach (var d in s.Dips.Where(d => d.Cause == "gpu-temp-limit")) (d.Cause, d.Detail) = GpuTempLimit(limitAt, false);
         if (RoughLow(s.AvgFps, s.Low1Fps)) s.LowInMenus = LowOnlyInMenus(s);
         // Старые пояснения утверждали больше, чем видно по датчикам («дым, взрывы, много игроков»).
         foreach (var d in s.Dips ?? new List<FpsDip>())
@@ -700,7 +761,7 @@ public static class SessionAnalysis
 
     /// <summary>
     /// Ниже этой температуры чипа предел «занижен» быть не может: и ноутбуки, и программы разгона задают его от 60 °C и выше. Драйвер
-    /// включает тот же сигнал и из-за нагрева видеопамяти — её датчика у программы нет, поэтому причина не называется.
+    /// включает тот же сигнал и по другим причинам (видеопамять, смена частот) — их датчиков у программы нет, поэтому причина не называется.
     /// </summary>
     public const double MinTempLimitC = 60;
 
@@ -713,7 +774,6 @@ public static class SessionAnalysis
         if (double.IsNaN(tempC) || tempC <= 0 || tempC >= TempLimitHotC(laptop))
             return ("gpu-heat", double.IsNaN(tempC) || tempC <= 0 ? L.T("Видеокарта сбросила частоту из-за нагрева.")
                                                                   : L.F("Видеокарта сбросила частоту из-за нагрева ({0:0} °C).", tempC));
-        if (tempC < MinTempLimitC) return ("gpu-temp-signal", L.F("Драйвер видеокарты сообщил, что снизил частоту по температуре, но сам чип был холодным ({0:0} °C). Причину по датчикам не видно: могла греться видеопамять или другая часть карты, её температуру программа не знает.", tempC));
         return ("gpu-temp-limit", laptop
             ? L.F("Видеокарта дошла до предела температуры, который задаёт ноутбук ({0:0} °C), и снизила частоту. Это не перегрев: в тихом и сбалансированном режиме ноутбук держит видеокарту холоднее ценой частоты.", tempC)
             : L.F("Видеокарта дошла до своего предела температуры ({0:0} °C) и снизила частоту. Это не перегрев: похоже, предел температуры занижен — например, в MSI Afterburner или фирменной программе видеокарты.", tempC));
@@ -767,7 +827,6 @@ public static class SessionAnalysis
         "ram" => L.T("память"),
         "gpu-heat" => L.T("нагрев видеокарты"),
         "gpu-temp-limit" => L.T("предел температуры видеокарты"),
-        "gpu-temp-signal" => L.T("сигнал температуры при холодном чипе"),
         "gpu-power" => L.T("питание видеокарты"),
         "disk" => L.T("диск"),
         "cpu" => L.T("процессор"),

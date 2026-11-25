@@ -382,22 +382,28 @@ public static class SelfTest
             Check("в замечаниях нет «файла подкачки», когда памяти хватало", !streaming.Notes.Any(n => n.Contains("читала данные с диска")));
 
             // --- нагрев на ноутбуке: предел 70 °C и сигнал питания
-            var tempLimit = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 70; a[i].GpuClock = 2100; a[i].LimitThermal = true; }));
+            var tempLimit = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuClock = 2100; }).Select((x, i) => { if (i >= 58 && i < 70) { x.GpuTemp = 70; x.LimitThermal = true; } return x; }).ToList());
             Check("предел температуры при 70 °C → «предел температуры», а не «нагрев»",
                 tempLimit.Dips?.Count == 1 && tempLimit.Dips[0].Cause == "gpu-temp-limit" && tempLimit.GpuThermalTempC == 70);
             var hot = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 86; a[i].GpuClock = 2100; a[i].LimitThermal = true; }));
             Check("предел температуры при 86 °C → «нагрев видеокарты»", hot.Dips?.Count == 1 && hot.Dips[0].Cause == "gpu-heat");
             Check("ноутбук: предел при 87 °C — «предел температуры», при 90 °C — «нагрев»; ПК: 84 °C — «предел», 87 °C — «нагрев»",
                 SessionAnalysis.GpuTempLimit(87, true).Cause == "gpu-temp-limit" && SessionAnalysis.GpuTempLimit(90, true).Cause == "gpu-heat" && SessionAnalysis.GpuTempLimit(84, false).Cause == "gpu-temp-limit" && SessionAnalysis.GpuTempLimit(87, false).Cause == "gpu-heat");
-            // Жалоба: «видеокарта упирается в максимальную температуру 46 градусов» — при 46 °C предел занижен быть не может.
-            var cold = Run(Make((i, a) => { a[i].Fps = 60; }).Select((x, i) => { if (i >= 60) { x.LimitThermal = true; x.GpuTemp = 46; x.GpuClock = 2100; } return x; }).ToList());
-            Check("сигнал температуры при 46 °C — «чип холодный», без «предела» и «занижен»",
-                SessionAnalysis.GpuTempLimit(46, true).Cause == "gpu-temp-signal" && SessionAnalysis.GpuTempLimit(46, false).Cause == "gpu-temp-signal" && SessionAnalysis.GpuTempLimit(65, false).Cause == "gpu-temp-limit"
-                && cold.Notes.Any(n => n.Contains("46")) && !cold.Notes.Any(n => n.Contains("занижен") || n.Contains("Почистите радиатор") || n.Contains("предела температуры")));
+            // Жалобы: «видеокарта упирается в максимальную температуру 46 градусов» и своя запись: «предел» 74 и 59 °C при 78,6 °C в той же игре.
+            var cold = Run(Make((i, a) => { a[i].Fps = 60; }).Select((x, i) => { x.GpuTemp = 46; if (i >= 60) { x.LimitThermal = true; x.GpuClock = 2100; } return x; }).ToList());
+            Check("сигнал температуры при 46 °C — не «предел», а «горячей не была»; просадка им не объясняется",
+                cold.GpuThermalLimitPct == 0 && cold.GpuTempSignalPct > 50 && cold.Notes.Any(n => n.Contains("46"))
+                && !cold.Notes.Any(n => n.Contains("занижен") || n.Contains("Почистите радиатор") || n.Contains("предела температуры")) && cold.Dips.All(d => !d.Cause.StartsWith("gpu-temp") && d.Cause != "gpu-heat"));
+            var mixed = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 59; a[i].GpuClock = 2100; a[i].LimitThermal = true; }).Select((x, i) => { if (i < 50) x.GpuTemp = 78.6; return x; }).ToList());
+            Check("«предел 59 °C» в игре, где карта доходила до 78,6 °C, — не причина и не вывод", mixed.GpuTempSignalPct == null && mixed.Dips.All(d => !d.Cause.StartsWith("gpu-temp") && d.Cause != "gpu-heat" && d.Cause != "gpu-power"));
+            var brief = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 70; a[i].GpuClock = 2100; a[i].LimitThermal = true; }));
+            Check("сигнал на три замера у негорячей карты — не вывод", brief.GpuThermalLimitPct == 0 && brief.Dips.All(d => d.Cause != "gpu-temp-limit"));
             Check("предел видеокарты из Windows: 46 °C — мусор, 95 °C — предел", double.IsNaN(Kmt.LimitFromDeci(460)) && Kmt.LimitFromDeci(950) == 95);
-            var old46 = new GameSession { GpuThermalTempC = 46, Dips = new List<FpsDip> { new() { At = new DateTime(2026, 11, 25, 12, 0, 0), Seconds = 3, FromFps = 140, ToFps = 60, Cause = "gpu-temp-limit", Detail = "предел 46" } } };
-            SessionAnalysis.Reconsider(old46);
-            Check("старая запись с «пределом 46 °C» пересмотрена", old46.Dips.Count == 1 && old46.Dips[0].Cause == "gpu-temp-signal");
+            GameSession Old(double t, double max, double pct) => new() { MaxTemp = max, GpuThermalTempC = t, GpuThermalLimitPct = pct, Dips = new List<FpsDip> { new() { FromFps = 140, ToFps = 60, Cause = "gpu-temp-limit", Detail = $"предел ({t} °C)" } } };
+            var o59 = Old(59, 78.6, 0.6); var o74 = Old(74, 81.5, 40); var o70 = Old(70, 71, 40);
+            Check("старые записи: 59 и 74 °C при более горячей карте пересмотрены, настоящий предел 70 °C остался, второй раз — без изменений",
+                SessionAnalysis.ReconsiderTemp(o59) && o59.Dips[0].Cause == "unknown" && SessionAnalysis.ReconsiderTemp(o74) && o74.GpuTempSignalPct == 40 && o74.GpuThermalLimitPct == 0
+                && !SessionAnalysis.ReconsiderTemp(o70) && o70.Dips[0].Cause == "gpu-temp-limit" && !SessionAnalysis.ReconsiderTemp(o59));
             var brake = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 68; a[i].GpuClock = 900; a[i].LimitHardware = true; }));
             Check("аварийный сигнал питания при 68 °C → «питание видеокарты», не «нагрев»",
                 brake.Dips?.Count == 1 && brake.Dips[0].Cause == "gpu-power" && !brake.Dips[0].Detail.Contains("нагрев"));

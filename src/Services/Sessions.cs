@@ -314,6 +314,9 @@ public class GameSession
     public double? GpuThermalLimitPct { get; set; }
     /// <summary>Самая высокая температура видеокарты, при которой срабатывал предел температуры (с 1.5.1; у старых — null).</summary>
     public double? GpuThermalTempC { get; set; }
+    /// <summary>Доля времени с сигналом «температура», который температура не подтверждает, и при скольких градусах он был (с 1.6; null — не было).</summary>
+    public double? GpuTempSignalPct { get; set; }
+    public double? GpuTempSignalC { get; set; }
     public double? GpuHardLimitPct { get; set; }
     public double? AvgGpuClock { get; set; }
     public double? AvgCpuGhz { get; set; }
@@ -945,9 +948,7 @@ public sealed class SessionRecorder
         {
             // Предел температуры ниже 80 °C — не перегрев: так его задаёт ноутбук (тихий режим) или программа разгона.
             double t = s.GpuThermalTempC ?? s.MaxTemp;
-            if (t > 0 && t < SessionAnalysis.MinTempLimitC)
-                notes.Add(L.F("{0:0} % времени под нагрузкой драйвер сообщал, что видеокарта снижает частоту по температуре, хотя сам чип был холодным (около {1:0} °C). Это не перегрев чипа. Причину по датчикам не видно: могла греться видеопамять или другая часть карты, её температуру программа не знает.", s.GpuThermalLimitPct, t));
-            else if (t > 0 && t < SessionAnalysis.TempLimitHotC(IsLaptop()))
+            if (t > 0 && t < SessionAnalysis.TempLimitHotC(IsLaptop()))
                 notes.Add(IsLaptop()
                     ? L.F("{0:0} % времени под нагрузкой видеокарта держалась у предела температуры, который задаёт ноутбук (около {1:0} °C), и снижала частоту. Это не перегрев. Если нужен FPS — включите режим «Производительность» или «Турбо» (раздел «Ноутбук» на вкладке «Система»).", s.GpuThermalLimitPct, t)
                     : L.F("{0:0} % времени под нагрузкой видеокарта держалась у своего предела температуры (около {1:0} °C) и снижала частоту. Это не перегрев: проверьте, не занижен ли предел температуры в MSI Afterburner или похожей программе.", s.GpuThermalLimitPct, t));
@@ -956,6 +957,8 @@ public sealed class SessionRecorder
                     ? L.F("{0:0} % времени под нагрузкой видеокарта сбрасывала частоту из-за нагрева.", s.GpuThermalLimitPct) + " " + CoolingTipOnce(ref coolingTipShown)
                     : L.F("{0:0} % времени под нагрузкой видеокарта сбрасывала частоту из-за нагрева. Почистите радиатор и проверьте обдув.", s.GpuThermalLimitPct));
         }
+        else if (s.GpuTempSignalPct >= SessionAnalysis.ThrottleNotePct)
+            notes.Add(L.F("{0:0} % времени под нагрузкой драйвер сообщал о снижении частоты видеокарты по температуре, но горячей она в это время не была: около {1:0} °C, самое большее за игру — {2:0} °C. На перегрев это не похоже, причину по датчикам не видно.", s.GpuTempSignalPct, s.GpuTempSignalC, s.MaxTemp));
         if (s.GpuHardLimitPct >= SessionAnalysis.ThrottleNotePct)
             notes.Add(IsLaptop()
                 ? L.F("{0:0} % времени видеокарта аварийно снижала частоту по сигналу питания. Играйте от зарядки родным адаптером: от батареи или слабого адаптера ноутбуку не хватает мощности.", s.GpuHardLimitPct)
@@ -1111,7 +1114,9 @@ public static class SessionStore
                 bool heatWrong = s.GpuThermalLimitPct >= 5 && (s.GpuThermalTempC ?? s.MaxTemp) is double t && t > 0 && t < SessionAnalysis.TempLimitHotC(LaptopCheck.Applies);
                 // Замечания — чистая функция сохранённых полей, поэтому у сессий с подробными замерами (MaxPagesIn есть с 1.2)
                 // они пересобираются всегда: так к старым отчётам применяются исправленные правила и язык интерфейса.
-                if (SessionAnalysis.RepairOld(s) || notesWrong || heatWrong || reconsidered || s.MaxPagesIn != null)
+                bool repaired = SessionAnalysis.RepairOld(s);
+                if (SessionAnalysis.ReconsiderTemp(s)) repaired = true;
+                if (repaired || notesWrong || heatWrong || reconsidered || s.MaxPagesIn != null)
                     s.Notes = SessionRecorder.BuildNotes(s);
             }
             catch (Exception ex) { Log.Error("исправление старой сессии", ex); }

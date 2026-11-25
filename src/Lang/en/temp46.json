@@ -1,7 +1,4 @@
 {
-  "Драйвер видеокарты сообщил, что снизил частоту по температуре, но сам чип был холодным ({0:0} °C). Причину по датчикам не видно: могла греться видеопамять или другая часть карты, её температуру программа не знает.": "The graphics driver reported that it lowered the clock because of temperature, but the chip itself was cool ({0:0} °C). The sensors do not show why: the video memory or another part of the card may have been hot, and the program cannot read its temperature.",
-  "{0:0} % времени под нагрузкой драйвер сообщал, что видеокарта снижает частоту по температуре, хотя сам чип был холодным (около {1:0} °C). Это не перегрев чипа. Причину по датчикам не видно: могла греться видеопамять или другая часть карты, её температуру программа не знает.": "{0:0} % of the time under load the driver reported that the graphics card was lowering its clock because of temperature, although the chip itself was cool (about {1:0} °C). This is not chip overheating. The sensors do not show why: the video memory or another part of the card may have been hot, and the program cannot read its temperature.",
-  "видеокарта: сигнал температуры, чип холодный": "graphics card: temperature signal, cool chip",
-  "сигнал температуры при холодном чипе": "temperature signal with a cool chip",
-  "Сигнал температуры, чип холодный": "Temperature signal, cool chip"
+  "{0:0} % времени под нагрузкой драйвер сообщал о снижении частоты видеокарты по температуре, но горячей она в это время не была: около {1:0} °C, самое большее за игру — {2:0} °C. На перегрев это не похоже, причину по датчикам не видно.": "For {0:0} % of the time under load the driver reported that the graphics card was lowering its clock because of temperature, but the card was not hot then: about {1:0} °C, {2:0} °C at most during the game. This does not look like overheating, and the sensors do not show why.",
+  "видеокарта: сигнал температуры без нагрева": "graphics card: temperature signal without heat"
 }
