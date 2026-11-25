@@ -22,7 +22,7 @@ public class FpsDip
     public double Seconds { get; set; }
     public double FromFps { get; set; }
     public double ToFps { get; set; }
-    /// <summary>ram, disk, cpu, gpu-heat, gpu-temp-limit, gpu-power, gpu, net, unknown.</summary>
+    /// <summary>ram, disk, cpu, gpu-heat, gpu-temp-limit, gpu-temp-signal, gpu-power, gpu, net, unknown.</summary>
     public string Cause { get; set; } = "unknown";
     public string Detail { get; set; } = "";
     /// <summary>Кто ещё занимал процессор и диск в момент просадки (с версии 1.5; у старых сессий — null).</summary>
@@ -643,6 +643,9 @@ public static class SessionAnalysis
         s.Frames?.Jolts?.RemoveAll(j => j == null);
         s.Dips?.RemoveAll(d => !Noticeable(d));
         ReconsiderMemory(s);
+        // «Предел температуры 46 °C» у записей 1.5: такого предела не бывает.
+        if (s.GpuThermalTempC is double limitAt && limitAt > 0 && limitAt < MinTempLimitC && s.Dips != null)
+            foreach (var d in s.Dips.Where(d => d.Cause == "gpu-temp-limit")) (d.Cause, d.Detail) = GpuTempLimit(limitAt, false);
         if (RoughLow(s.AvgFps, s.Low1Fps)) s.LowInMenus = LowOnlyInMenus(s);
         // Старые пояснения утверждали больше, чем видно по датчикам («дым, взрывы, много игроков»).
         foreach (var d in s.Dips ?? new List<FpsDip>())
@@ -696,6 +699,12 @@ public static class SessionAnalysis
     public static double TempLimitHotC(bool laptop) => laptop ? 89 : HotGpuC;
 
     /// <summary>
+    /// Ниже этой температуры чипа предел «занижен» быть не может: и ноутбуки, и программы разгона задают его от 60 °C и выше. Драйвер
+    /// включает тот же сигнал и из-за нагрева видеопамяти — её датчика у программы нет, поэтому причина не называется.
+    /// </summary>
+    public const double MinTempLimitC = 60;
+
+    /// <summary>
     /// Видеокарта упёрлась в предел температуры: от 80 °C — это нагрев; ниже — предел, заданный ноутбуком (тихий режим) или
     /// программой разгона, а не перегрев, и советовать «почистить радиатор» нельзя.
     /// </summary>
@@ -704,6 +713,7 @@ public static class SessionAnalysis
         if (double.IsNaN(tempC) || tempC <= 0 || tempC >= TempLimitHotC(laptop))
             return ("gpu-heat", double.IsNaN(tempC) || tempC <= 0 ? L.T("Видеокарта сбросила частоту из-за нагрева.")
                                                                   : L.F("Видеокарта сбросила частоту из-за нагрева ({0:0} °C).", tempC));
+        if (tempC < MinTempLimitC) return ("gpu-temp-signal", L.F("Драйвер видеокарты сообщил, что снизил частоту по температуре, но сам чип был холодным ({0:0} °C). Причину по датчикам не видно: могла греться видеопамять или другая часть карты, её температуру программа не знает.", tempC));
         return ("gpu-temp-limit", laptop
             ? L.F("Видеокарта дошла до предела температуры, который задаёт ноутбук ({0:0} °C), и снизила частоту. Это не перегрев: в тихом и сбалансированном режиме ноутбук держит видеокарту холоднее ценой частоты.", tempC)
             : L.F("Видеокарта дошла до своего предела температуры ({0:0} °C) и снизила частоту. Это не перегрев: похоже, предел температуры занижен — например, в MSI Afterburner или фирменной программе видеокарты.", tempC));
@@ -757,6 +767,7 @@ public static class SessionAnalysis
         "ram" => L.T("память"),
         "gpu-heat" => L.T("нагрев видеокарты"),
         "gpu-temp-limit" => L.T("предел температуры видеокарты"),
+        "gpu-temp-signal" => L.T("сигнал температуры при холодном чипе"),
         "gpu-power" => L.T("питание видеокарты"),
         "disk" => L.T("диск"),
         "cpu" => L.T("процессор"),

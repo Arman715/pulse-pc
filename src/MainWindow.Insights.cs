@@ -203,7 +203,9 @@ public partial class MainWindow
         Add(L.T("видеокарта: упор в лимит питания"), s.GpuPowerLimitPct, 101, Palette.Ink2);
         // Предел температуры ниже 80 °C — не нагрев (так его задаёт ноутбук или программа разгона): подпись и цвет как в замечании.
         double limitTemp = s.GpuThermalTempC ?? s.MaxTemp;
-        if (limitTemp > 0 && limitTemp < SessionAnalysis.TempLimitHotC(LaptopCheck.Applies))
+        if (limitTemp > 0 && limitTemp < SessionAnalysis.MinTempLimitC)
+            Add(L.T("видеокарта: сигнал температуры, чип холодный"), s.GpuThermalLimitPct, 101, Palette.Ink2);
+        else if (limitTemp > 0 && limitTemp < SessionAnalysis.TempLimitHotC(LaptopCheck.Applies))
             Add(L.T("видеокарта: у предела температуры"), s.GpuThermalLimitPct, 101, Palette.Ink2);
         else
             Add(L.T("видеокарта: снижение из-за нагрева"), s.GpuThermalLimitPct, SessionAnalysis.ThrottleNotePct, Palette.Warn);

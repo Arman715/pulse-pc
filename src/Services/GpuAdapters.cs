@@ -361,13 +361,16 @@ public static class Kmt
     /// <summary>Температура в десятых долях градуса → °C; 0 и явный мусор — «датчика нет».</summary>
     public static double TempFromDeci(uint deci) => deci is >= 50 and <= 1500 ? deci / 10.0 : double.NaN;
 
+    /// <summary>Предел из драйвера. Ниже 60 °C пределов у видеокарт не бывает: это не предел, а мусор, и «достигнут» он не считается.</summary>
+    public static double LimitFromDeci(uint deci) => TempFromDeci(deci) is var t && t >= SessionAnalysis.MinTempLimitC ? t : double.NaN;
+
     /// <summary>Предельная и «тревожная» температура видеокарты по данным драйвера, °C (NaN — не сообщает).</summary>
     public static (double Max, double Warning, double MaxFanRpm) Caps(uint h)
     {
         var caps = new byte[40];
         if (h == 0 || !QueryInto(h, AdapterPerfDataCaps, caps)) return (double.NaN, double.NaN, double.NaN);
         uint fan = BitConverter.ToUInt32(caps, 24);
-        return (TempFromDeci(BitConverter.ToUInt32(caps, 28)), TempFromDeci(BitConverter.ToUInt32(caps, 32)), fan is > 0 and < 20000 ? fan : double.NaN);
+        return (LimitFromDeci(BitConverter.ToUInt32(caps, 28)), LimitFromDeci(BitConverter.ToUInt32(caps, 32)), fan is > 0 and < 20000 ? fan : double.NaN);
     }
 
     // ------------------------------------------------------------------ низкий уровень

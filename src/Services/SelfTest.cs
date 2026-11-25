@@ -389,6 +389,15 @@ public static class SelfTest
             Check("предел температуры при 86 °C → «нагрев видеокарты»", hot.Dips?.Count == 1 && hot.Dips[0].Cause == "gpu-heat");
             Check("ноутбук: предел при 87 °C — «предел температуры», при 90 °C — «нагрев»; ПК: 84 °C — «предел», 87 °C — «нагрев»",
                 SessionAnalysis.GpuTempLimit(87, true).Cause == "gpu-temp-limit" && SessionAnalysis.GpuTempLimit(90, true).Cause == "gpu-heat" && SessionAnalysis.GpuTempLimit(84, false).Cause == "gpu-temp-limit" && SessionAnalysis.GpuTempLimit(87, false).Cause == "gpu-heat");
+            // Жалоба: «видеокарта упирается в максимальную температуру 46 градусов» — при 46 °C предел занижен быть не может.
+            var cold = Run(Make((i, a) => { a[i].Fps = 60; }).Select((x, i) => { if (i >= 60) { x.LimitThermal = true; x.GpuTemp = 46; x.GpuClock = 2100; } return x; }).ToList());
+            Check("сигнал температуры при 46 °C — «чип холодный», без «предела» и «занижен»",
+                SessionAnalysis.GpuTempLimit(46, true).Cause == "gpu-temp-signal" && SessionAnalysis.GpuTempLimit(46, false).Cause == "gpu-temp-signal" && SessionAnalysis.GpuTempLimit(65, false).Cause == "gpu-temp-limit"
+                && cold.Notes.Any(n => n.Contains("46")) && !cold.Notes.Any(n => n.Contains("занижен") || n.Contains("Почистите радиатор") || n.Contains("предела температуры")));
+            Check("предел видеокарты из Windows: 46 °C — мусор, 95 °C — предел", double.IsNaN(Kmt.LimitFromDeci(460)) && Kmt.LimitFromDeci(950) == 95);
+            var old46 = new GameSession { GpuThermalTempC = 46, Dips = new List<FpsDip> { new() { At = new DateTime(2026, 11, 25, 12, 0, 0), Seconds = 3, FromFps = 140, ToFps = 60, Cause = "gpu-temp-limit", Detail = "предел 46" } } };
+            SessionAnalysis.Reconsider(old46);
+            Check("старая запись с «пределом 46 °C» пересмотрена", old46.Dips.Count == 1 && old46.Dips[0].Cause == "gpu-temp-signal");
             var brake = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 68; a[i].GpuClock = 900; a[i].LimitHardware = true; }));
             Check("аварийный сигнал питания при 68 °C → «питание видеокарты», не «нагрев»",
                 brake.Dips?.Count == 1 && brake.Dips[0].Cause == "gpu-power" && !brake.Dips[0].Detail.Contains("нагрев"));
