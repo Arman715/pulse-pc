@@ -22,7 +22,7 @@ public class FpsDip
     public double Seconds { get; set; }
     public double FromFps { get; set; }
     public double ToFps { get; set; }
-    /// <summary>ram, disk, cpu, gpu-heat, gpu-temp-limit, gpu-power, gpu, net, unknown.</summary>
+    /// <summary>ram, disk, cpu, gpu-heat, gpu-temp-limit, gpu-power, gpu, net, game, unknown.</summary>
     public string Cause { get; set; } = "unknown";
     public string Detail { get; set; } = "";
     /// <summary>Кто ещё занимал процессор и диск в момент просадки (с версии 1.5; у старых сессий — null).</summary>
@@ -167,7 +167,106 @@ public static class SessionAnalysis
             // По два замера с краёв: вход и выход рваные (FPS за секунду ещё смешанный, кадры догоняют).
             for (int k = Math.Max(0, from - 2); k < Math.Min(n, i + 2); k++) idle[k] = true;
         }
+        if (framesKnown) Lobbies(samples, idle, Away, usual, cpu);
         return idle;
+    }
+
+    /// <summary>
+    /// Лобби, в котором видеокарта занята полностью (PUBG: ровно 62 FPS при 95 % видеокарты). Его выдают не она, а ровный FPS под лимитом —
+    /// в пределах 3,5 % дольше 12 секунд — и отдыхающий процессор. Тяжёлая сцена так ровно не идёт. Половина и треть обычного FPS не лобби:
+    /// так работает V-Sync, когда видеокарта не успевает. Вместе с лобби уходят переход в него и загрузка из него.
+    /// </summary>
+    private static void Lobbies(List<SessionSample> samples, bool[] idle, Func<SessionSample, bool> away, double usual, double cpuTop)
+    {
+        int n = samples.Count;
+        bool Rest(SessionSample x) => away(x) || double.IsNaN(x.Fps) || x.Fps < 0.2 * usual || x.Cpu <= 0.75 * cpuTop;
+        bool Pause(SessionSample x) => double.IsNaN(x.Fps) || x.Fps < 0.15 * usual;
+        var levels = new List<double>();
+        // Половина частоты монитора — это V-Sync, только если обычный FPS сам стоит у лимита.
+        var seen = samples.Where((x, q) => !away(x) && x.Fps >= 0.7 * usual).Select(x => x.Fps).ToList();
+        double cap = FpsCap(seen) is var full && !double.IsNaN(full) ? full : FpsCeiling(seen).Cap;
+        for (int i = 0; i < n;)
+        {
+            if (away(samples[i]) || !(samples[i].Fps >= 25) || samples[i].Fps >= 0.7 * usual) { i++; continue; }
+            double level = samples[i].Fps;
+            var run = new List<int>();
+            int miss = 0, k = i;
+            for (; k < n && miss <= 2; k++)
+            {
+                if (away(samples[k])) continue;
+                if (Math.Abs(samples[k].Fps - level) <= 0.04 * level) { run.Add(k); miss = 0; if (run.Count <= 8) level = Median(run.Select(q => samples[q].Fps).ToList()); }
+                else miss++;
+            }
+            // Из лобби свернули игру или пошла загрузка — хватает и шести секунд.
+            bool cut = run.Count >= 4 && run[^1] + 1 < n && (away(samples[run[^1] + 1]) || Pause(samples[run[^1] + 1]));
+            if (run.Count < 8 && !cut) { i++; continue; }
+            double mid = Median(run.Select(q => samples[q].Fps).ToList());
+            bool even = run.Count(q => Math.Abs(samples[q].Fps - mid) <= 0.035 * mid) >= 0.8 * run.Count;
+            bool rests = Median(run.Select(q => samples[q].Cpu).ToList()) <= 0.7 * cpuTop && !(Median(run.Select(q => double.IsNaN(samples[q].MaxCore) ? 0 : samples[q].MaxCore).ToList()) >= 85);
+            bool vsync = !double.IsNaN(cap) && new[] { 2.0, 3.0, 4.0 }.Any(d => Math.Abs(mid - cap / d) <= 0.02 * cap / d);
+            if (!rests || vsync) { i = run[^1] + 1; continue; }
+            if (!even) { i++; continue; }
+            levels.Add(mid);
+            int from = run[0], to = run[^1], busyAt = 0;
+            for (int q = from; q <= to; q++) idle[q] = true;
+            // Переход в лобби (итоги матча) и из него (загрузка) — пока процессор не заработал как в бою; не дальше минуты.
+            for (int q = from - 1; q >= Math.Max(0, from - 40) && busyAt < 2; q--) { busyAt = Rest(samples[q]) ? 0 : busyAt + 1; if (busyAt == 0) idle[q] = true; }
+            busyAt = 0;
+            for (int q = to + 1; q <= Math.Min(n - 1, to + 40) && busyAt < 2; q++) { busyAt = Rest(samples[q]) ? 0 : busyAt + 1; if (busyAt == 0) idle[q] = true; }
+            i = to + 1;
+        }
+        // Лобби у игры одно: раз его FPS известен, короткие заходы в него (от трёх секунд) — тоже лобби.
+        bool Known(int q) => !away(samples[q]) && samples[q].Cpu <= 0.7 * cpuTop && levels.Any(l => Math.Abs(samples[q].Fps - l) <= 0.03 * l);
+        for (int q = 0; q + 1 < n; q++) if (Known(q) && Known(q + 1)) idle[q] = idle[q + 1] = true;
+        // Короткое лобби между двумя остановками кадров (конец матча — загрузка следующего), если процессор между ними отдыхал.
+        int last = -1;
+        for (int i = 0; i < n; i++)
+        {
+            if (!Pause(samples[i]) || away(samples[i])) continue;
+            if (last >= 0 && i - last is > 2 and <= 40)
+            {
+                var mid = Enumerable.Range(last + 1, i - last - 1).Select(q => samples[q].Cpu).Where(v => !double.IsNaN(v)).ToList();
+                if (mid.Count > 0 && Median(mid) <= 0.6 * cpuTop) for (int q = last; q <= i; q++) idle[q] = true;
+            }
+            last = i;
+        }
+    }
+
+    /// <summary>
+    /// Записи, сделанные раньше: лобби видно по ровному времени кадра и отдыхающему процессору на графиках. «Просадки» в нём и на входе
+    /// в него убираются, а худший 1 %, равный FPS лобби, за рывки не считается. Повторный вызов ничего не меняет.
+    /// </summary>
+    public static bool ReconsiderLobby(GameSession s)
+    {
+        var f = s?.Frames; var cpu = s?.CpuSeries;
+        if (f?.Median is not { Length: >= 60 } med || cpu is not { Length: >= 40 } || !(f.BucketSec > 0) || f.BucketSec > 15 || s.Dips == null) return false;
+        var ok = med.Where(x => x > 0).OrderBy(x => x).ToList();
+        var loads = cpu.Where(x => x > 0).OrderBy(x => x).ToList();
+        if (ok.Count < 60 || loads.Count < 40) return false;
+        double usual = ok[ok.Count / 4], top = loads[(int)(0.75 * (loads.Count - 1))];
+        double Cpu(int b) => cpu[Math.Min(cpu.Length - 1, (int)((long)b * cpu.Length / med.Length))];
+        var runs = new List<(double From, double To, double Ms)>();
+        for (int i = 0; i < med.Length;)
+        {
+            if (!(med[i] > usual / 0.7)) { i++; continue; }
+            int k = i + 1;
+            while (k < med.Length && Math.Abs(med[k] - med[i]) <= 0.04 * med[i]) k++;
+            double ms = med[i];
+            bool vsync = new[] { 2.0, 3.0, 4.0 }.Any(d => Math.Abs(ms - usual * d) <= 0.02 * usual * d);
+            if ((k - i) * f.BucketSec >= 12 && k - i >= 2 && !vsync && Enumerable.Range(i, k - i).Average(Cpu) <= 0.7 * top) runs.Add((i * f.BucketSec, k * f.BucketSec, ms));
+            i = k;
+        }
+        if (runs.Count == 0) return false;
+        bool changed = s.Dips.RemoveAll(d => d != null && runs.Any(r => (d.At - s.Start).TotalSeconds is var at && at >= r.From - 30 && at <= r.To + 15)) > 0;
+        double lobby = runs.Sum(r => r.To - r.From), level = 1000 / runs.OrderByDescending(r => r.To - r.From).First().Ms;
+        if (!s.LowInMenus && lobby >= 20 && s.Low1Fps is double low && Math.Abs(low - level) <= 0.06 * level)
+        {
+            s.LowInMenus = true;
+            double play = f.PlayMinutes > 0 ? f.PlayMinutes : 0;
+            if (s.Smoothness != null && play > 0) s.Smoothness = SmoothnessScore(s.StutterPerMin ?? 0, 1, f.MedianMs, s.LongStutters / play, s.Freezes / play);
+            changed = true;
+        }
+        return changed;
     }
 
     // ------------------------------------------------------------------ узкое место
@@ -184,6 +283,11 @@ public static class SessionAnalysis
         // занято на 90–100 %, и раньше отчёт писал «ограничивает процессор», хотя поднимать было нечего.
         double cap = FpsCap(busy.Select(x => x.Fps));
         s.FpsCap = double.IsNaN(cap) ? null : Math.Round(cap);
+        if (double.IsNaN(cap))
+        {
+            var (ceil, share) = FpsCeiling(busy.Select(x => x.Fps));
+            if (!double.IsNaN(ceil)) { cap = ceil; s.FpsCapPart = Math.Round(ceil); s.FpsCapPct = Math.Round(100 * share); }
+        }
         foreach (var x in busy)
         {
             double core = double.IsNaN(x.MaxCore) ? x.Cpu : x.MaxCore;
@@ -204,6 +308,19 @@ public static class SessionAnalysis
         if (v == null || v.Count < 20) return double.NaN;
         double m = Median(v);
         return m >= 24 && v.Count(x => Math.Abs(x - m) <= 0.015 * m) >= 0.6 * v.Count ? m : double.NaN;
+    }
+
+    /// <summary>
+    /// Лимит, который держал FPS только часть игры: выше одной цифры FPS не поднимался, и у неё прошло не меньше четверти времени.
+    /// Без лимита верхушка так не срезана: у неё обычно несколько процентов замеров. NaN — не видно.
+    /// </summary>
+    public static (double Cap, double Share) FpsCeiling(IEnumerable<double> fps)
+    {
+        var v = fps?.Where(x => !double.IsNaN(x) && x > 0).OrderBy(x => x).ToList();
+        if (v == null || v.Count < 120) return (double.NaN, 0);
+        double top = v[(int)(0.97 * (v.Count - 1))];
+        double share = (double)v.Count(x => Math.Abs(x - top) <= 0.015 * top) / v.Count, over = (double)v.Count(x => x > 1.02 * top) / v.Count;
+        return top >= 24 && share >= 0.25 && over <= 0.01 ? (top, share) : (double.NaN, 0);
     }
 
     // ------------------------------------------------------------------ частоты
@@ -386,7 +503,7 @@ public static class SessionAnalysis
     {
         if (!(d.ToFps < 80 || d.ToFps <= 0.4 * d.FromFps)) return false;
         if (d.Seconds < 2 && d.ToFps > 0.55 * d.FromFps) return false;
-        return keepLong || !(d.Seconds >= LongDipSec && (d.Cause is "unknown" or "cpu" or "gpu"));
+        return keepLong || !(d.Seconds >= LongDipSec && (d.Cause is "unknown" or "cpu" or "gpu" or "game"));
     }
 
     /// <summary>
@@ -487,6 +604,12 @@ public static class SessionAnalysis
         {
             dip.Cause = "net";
             dip.Detail = L.T("В этот момент от сервера игры не приходили данные.");
+        }
+        else if (inside.Count >= 3 && gpuMean < 85 && cpu > 0)
+        {
+            // Видеокарта ждала, диск, память и сеть ни при чём — остаётся то, что считает кадр: игра и процессор.
+            dip.Cause = "game";
+            dip.Detail = L.F("Видеокарта была загружена на {0:0} %, значит, упиралась не она. Медленнее считала сама игра или процессор (занят на {1:0} %, отдельные ядра полной загрузки не показали).", gpuMean, inside.Where(x => !double.IsNaN(x.Cpu)).Select(x => x.Cpu).DefaultIfEmpty(cpu).Average());
         }
         else
         {
@@ -832,6 +955,7 @@ public static class SessionAnalysis
         "cpu" => L.T("процессор"),
         "gpu" => L.T("видеокарта"),
         "net" => L.T("сеть"),
+        "game" => L.T("процессор или сама игра"),
         _ => L.T("не видна"),
     };
 

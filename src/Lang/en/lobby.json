@@ -1,0 +1,8 @@
+{
+  "Видеокарта была загружена на {0:0} %, значит, упиралась не она. Медленнее считала сама игра или процессор (занят на {1:0} %, отдельные ядра полной загрузки не показали).": "The graphics card was loaded at {0:0} %, so it was not the limit. The game itself or the processor ran slower (processor at {1:0} %, no single core showed full load).",
+  "Часть игры FPS держал лимит {0:0}": "For part of the game FPS was held by a {0:0} limit",
+  "{0:0} % времени FPS стоял у {1:0} и выше не поднимался: так работают лимит FPS в игре или драйвере и V-Sync. В остальное время видеокарта полностью занята не была, значит, FPS держали процессор или сама игра.": "For {0:0} % of the time FPS stayed at {1:0} and never went higher: that is how an FPS limit in the game or driver and V-Sync work. The rest of the time the graphics card was not fully loaded, so the processor or the game itself held FPS back.",
+  "Процессор или сама игра": "Processor or the game itself",
+  "процессор или сама игра": "the processor or the game itself",
+  "Худший 1 % этой записи набран в меню или лобби, в самой игре он выше. Отделить их в старой записи уже нельзя, в новых они не учитываются.": "The worst 1 % of this recording comes from a menu or lobby; in the game itself it is higher. It can no longer be separated in an old recording; new ones leave it out."
+}

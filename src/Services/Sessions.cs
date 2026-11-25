@@ -310,6 +310,9 @@ public class GameSession
     public bool LowInMenus { get; set; }
     /// <summary>Цифра, у которой FPS стоял почти всю игру (лимит); null — лимита не видно.</summary>
     public double? FpsCap { get; set; }
+    /// <summary>Лимит, который держал FPS только часть игры, и сколько процентов времени; null — не видно.</summary>
+    public double? FpsCapPart { get; set; }
+    public double? FpsCapPct { get; set; }
     public double? GpuPowerLimitPct { get; set; }
     public double? GpuThermalLimitPct { get; set; }
     /// <summary>Самая высокая температура видеокарты, при которой срабатывал предел температуры (с 1.5.1; у старых — null).</summary>
@@ -923,6 +926,8 @@ public sealed class SessionRecorder
             notes.Add(L.F("Драйвер видеокарты сбрасывался во время игры ({0}): экран на секунду гас, игра могла вылететь. Если это повторяется — смотрите раздел «Сбои драйвера» на вкладке «Система».", SessionAnalysis.Times(resets)));
         if (SessionAnalysis.LooksGenerated(s.StutterPerMin, s.AvgFps))
             notes.Add(L.T("Похоже, игра шла с генерацией кадров, а запись её не распознала: худший 1 % и плавность по такой записи посчитать нельзя, поэтому их нет."));
+        if (s.LowInMenus && s.Low1Fps > 0)
+            notes.Add(L.T("Худший 1 % этой записи набран в меню или лобби, в самой игре он выше. Отделить их в старой записи уже нельзя, в новых они не учитываются."));
         if (SessionAnalysis.RoughLow(s))
             notes.Add(L.F("В среднем {0:0} FPS, а самые долгие кадры (худший 1 %) — как при {1:0} FPS.", s.AvgFps, s.Low1Fps));
         if (s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb)
@@ -1116,6 +1121,7 @@ public static class SessionStore
                 // они пересобираются всегда: так к старым отчётам применяются исправленные правила и язык интерфейса.
                 bool repaired = SessionAnalysis.RepairOld(s);
                 if (SessionAnalysis.ReconsiderTemp(s)) repaired = true;
+                if (SessionAnalysis.ReconsiderLobby(s)) repaired = true;
                 if (repaired || notesWrong || heatWrong || reconsidered || s.MaxPagesIn != null)
                     s.Notes = SessionRecorder.BuildNotes(s);
             }

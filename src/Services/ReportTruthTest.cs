@@ -47,6 +47,7 @@ internal static class ReportTruthTest
         }
         static void Apply(ref SessionSample x, Action<SessionSample, int> set, int k) { box = x; set(x, k); x = box; }
         // меню или лобби со своим лимитом FPS
+        bool hotLobby = rnd.Next(2) == 0;
         Span(rnd.Next(10, 60), (x, k) => { box.Fps = 60; box.Gpu = 20; box.Cpu = 12; box.MaxCore = 35; box.GpuClock = 900; });
         // Alt+Tab
         Span(rnd.Next(2, 25), (x, k) => { box.Unfocused = true; box.Fps = 30; box.Gpu = 15; box.RamAvail = Math.Max(0.4, box.RamAvail - 1.5); });
@@ -54,13 +55,15 @@ internal static class ReportTruthTest
         Span(8, (x, k) => { box.Fps = k < 6 ? double.NaN : 25; box.DiskBusy = 100; box.GameIoMBs = 400; box.PagesIn = 90000; box.Gpu = 10; });
         // тяжёлая карта
         double heavier = R(0.7, 0.9);
-        if (cap == 0) Span(rnd.Next(100, 300), (x, k) => { if (box.Gpu >= 35 && !box.Unfocused) box.Fps *= heavier; });
+        if (cap == 0) Span(rnd.Next(100, 300), (x, k) => { if (box.Gpu >= 35 && box.Cpu > 15 && !box.Unfocused) box.Fps *= heavier; });
         // по одному пику
         Span(1, (x, k) => box.GpuTemp = 88);
         Span(1, (x, k) => box.RamAvail = 0.7);
         if (rnd.Next(3) == 0) for (int i = 0; i < n; i++) if (i % 10 < 3) { box = p.X[i]; box.GameIoMBs = Math.Max(box.GameIoMBs, 40); p.X[i] = box; }   // игра то и дело читает файлы
         Span(1, (x, k) => box.LimitHardware = true);
         Span(2, (x, k) => box.Top = new[] { new ProcShot { Name = "MsMpEng", Cpu = 20, Io = 60 } });
+        // лобби с занятой видеокартой (PUBG)
+        if (hotLobby) Span(rnd.Next(14, 60), (x, k) => { if (double.IsNaN(box.Fps) || box.Unfocused) return; box.Fps = 62 * (0.995 + 0.01 * rnd.NextDouble()); box.Gpu = 95; box.Cpu = 12; box.MaxCore = 35; box.GpuClock = 2750; box.GameIoMBs = 1; box.PagesIn = 50; });
         // долгие кадры: пара рывков за игру и много «коротких», которых не видно
         for (int i = 0; i < minutes / 2; i++) p.Hitches.Add((R(40, minutes * 60 - 20), R(30, 60)));
         for (int i = 0; i < minutes * 15; i++) p.Hitches.Add((R(40, minutes * 60 - 20), R(12, 18)));
@@ -153,7 +156,7 @@ internal static class ReportTruthTest
                 s => s.Dips.Count >= 3 && s.Dips.Count(d => d.Cause == "ram") >= s.Dips.Count - 2, 5);
             Bad("перегрев", p => Each(p, i => i > 60, () => { box.GpuTemp = 89; box.LimitThermal = true; box.Gpu = 97; box.GpuClock *= 0.85; }), s => Note(s, "из-за нагрева"), 2);
             Bad("сигнал питания", p => Each(p, i => i % 4 == 0, () => { box.LimitHardware = true; box.GpuClock = 600; box.Gpu = 95; }), s => Note(s, "по сигналу"), 2);
-            Bad("процессор сбрасывает частоту", p => Each(p, i => i > 60, () => { box.Cpu = 90; box.MaxCore = 100; box.Ghz = 1.4; }), s => Note(s, "ниже базовой частоты"), 2);
+            Bad("процессор сбрасывает частоту", p => Each(p, i => i > 60, () => { if (box.Cpu > 15) { box.Cpu = 90; box.MaxCore = 100; box.Ghz = 1.4; } }), s => Note(s, "ниже базовой частоты"), 2);
             Bad("обрывы сервера", p => { p.S.Server = "1.2.3.4"; p.S.NetGaps = 25; p.S.NetMaxGapSec = 2; p.S.LossPct = 0.2; p.S.JitterMs = 2; }, s => Note(s, "прерывались"), 2);
             Bad("потери", p => { p.S.Server = "1.2.3.4"; p.S.LossPct = 6; p.S.ServerLossPct = 5; p.S.JitterMs = 2; }, s => Note(s, "пакетов"), 2);
             Bad("рывки", p => { for (int i = 0; i < 400; i++) p.Hitches.Add((40 + i * 2.1, 90)); }, s => Note(s, "Плавность"), 3);
@@ -207,6 +210,50 @@ internal static class ReportTruthTest
                 p.Hitches.Clear();
                 s = Build(p);
                 One($"лобби дольше боя (№{seed})", s.AvgFps > 150 && s.FpsCap == null && s.BoundCpuPct > 80 && s.Dips.Count == 0, $"FPS {s.AvgFps:0}, лимит {s.FpsCap}, процессор {s.BoundCpuPct:0} %, {Notes(s)}");
+            }
+            // PUBG: лобби ровно 62 FPS при 95 % видеокарты, бой под лимитом 157 при 75 %; на входе в лобби — остановка кадров.
+            for (int seed = 0; seed < 6; seed++)
+            {
+                var rp = new Random(900 + seed);
+                var p = Healthy(new Random(seed), 25);
+                for (int i = 0; i < p.X.Count; i++)
+                {
+                    box = p.X[i]; int at = i % 250; bool lobby = at >= 210, way = at is >= 200 and < 210;
+                    box.Unfocused = false; box.LimitHardware = false; box.LimitThermal = false; box.RamAvail = 5; box.PagesIn = way ? 20000 : 50; box.GameIoMBs = way ? 40 : 1; box.DiskBusy = 5; box.Top = Array.Empty<ProcShot>();
+                    box.Fps = lobby ? 61.7 + 0.8 * rp.NextDouble() : way ? (at < 203 ? double.NaN : 70 + 50 * rp.NextDouble()) : Math.Min(157.3, 125 + 50 * rp.NextDouble());
+                    box.Gpu = lobby ? 94.5 : way ? 60 : 75; box.Cpu = lobby ? 25 : way ? 28 : 58; box.MaxCore = lobby ? 55 : 78; box.GpuClock = 2800;
+                    p.X[i] = box;
+                }
+                p.Hitches.Clear();
+                var s = Build(p);
+                One($"лобби с занятой видеокартой (№{seed}): ни просадок, ни худшего 1 % из него, лимит части игры виден", s.Dips.Count == 0 && s.Low1Fps > 100 && s.FpsCap == null && s.FpsCapPart is >= 155 and <= 159 && s.BoundGpuPct < 5,
+                    $"1 % {s.Low1Fps:0}, лимит {s.FpsCapPart} ({s.FpsCapPct} %), видеокарта {s.BoundGpuPct:0} %, {string.Join(", ", s.Dips.Select(d => $"{d.FromFps:0}→{d.ToFps:0} {d.Seconds} с {d.Cause}"))}");
+            }
+            {
+                // Настоящая тяжёлая сцена: видеокарта 98 %, FPS не ровный — остаётся просадкой.
+                var rp = new Random(31); var p = Healthy(new Random(31), 15);
+                for (int i = 0; i < p.X.Count; i++)
+                {
+                    box = p.X[i]; bool smoke = i is >= 300 and < 312;
+                    box.Unfocused = false; box.LimitHardware = false; box.LimitThermal = false; box.RamAvail = 5; box.PagesIn = 50; box.GameIoMBs = 1; box.DiskBusy = 5; box.Top = Array.Empty<ProcShot>();
+                    box.Fps = smoke ? 55 + 14 * rp.NextDouble() : 145 + 15 * rp.NextDouble(); box.Gpu = smoke ? 98 : 80; box.Cpu = smoke ? 30 : 58; box.MaxCore = 70; box.GpuClock = 2800;
+                    p.X[i] = box;
+                }
+                p.Hitches.Clear();
+                var s = Build(p);
+                One("тяжёлая сцена с занятой видеокартой остаётся просадкой", s.Dips.Count >= 1 && s.Dips.All(d => d.Cause == "gpu"), string.Join(", ", s.Dips.Select(d => d.Cause)));
+                // Долгое падение при ждущей видеокарте — «процессор или сама игра», а не «не видно».
+                p = Healthy(new Random(32), 15);
+                for (int i = 0; i < p.X.Count; i++)
+                {
+                    box = p.X[i]; bool town = i is >= 300 and < 312;
+                    box.Unfocused = false; box.LimitHardware = false; box.LimitThermal = false; box.RamAvail = 5; box.PagesIn = 50; box.GameIoMBs = 1; box.DiskBusy = 5; box.Top = Array.Empty<ProcShot>();
+                    box.Fps = town ? 75 + 14 * rp.NextDouble() : 145 + 15 * rp.NextDouble(); box.Gpu = town ? 52 : 75; box.Cpu = town ? 67 : 58; box.MaxCore = 82; box.GpuClock = 2800;
+                    p.X[i] = box;
+                }
+                p.Hitches.Clear();
+                s = Build(p);
+                One("падение при ждущей видеокарте — процессор или сама игра", s.Dips.Count >= 1 && s.Dips.All(d => d.Cause == "game"), string.Join(", ", s.Dips.Select(d => d.Cause)));
             }
             var rnd2 = new Random(3);
             var avg = Enumerable.Range(0, 240).Select(_ => Enumerable.Range(0, 20).Average(__ => 90 + rnd2.NextDouble() * 20)).ToArray();
