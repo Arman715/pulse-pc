@@ -49,6 +49,8 @@ public class StutterGroup
 public class Culprit
 {
     public string Name { get; set; } = "";
+    /// <summary>Понятное название из файла программы («Microsoft Teams» для ms-teams); пусто — не узнано.</summary>
+    public string Title { get; set; }
     public double Cpu { get; set; }
     public double DiskMBs { get; set; }
     /// <summary>Для фоновых программ за всю сессию — пик (средние — в Cpu и DiskMBs).</summary>
@@ -341,9 +343,19 @@ public static class SessionCulprits
     public static string Pretty(string name) => (name ?? "").ToLowerInvariant() switch
     {
         "msmpeng" or "mpdefendercoreservice" or "nissrv" or "mpcopyaccelerator" => L.T("Защитник Windows"),
-        "onedrive" or "onedrive.sync.service" => "OneDrive",
+        "onedrive" => "OneDrive",
+        "onedrive.sync.service" => L.T("OneDrive — служба синхронизации"),
         "searchindexer" or "searchprotocolhost" or "searchfilterhost" => L.T("Индексирование поиска Windows"),
-        "tiworker" or "trustedinstaller" => L.T("Установка обновлений Windows"),
+        // TiWorker запускается и без обновлений: обслуживание хранилища компонентов, проверка целостности.
+        "tiworker" or "trustedinstaller" => L.T("Обслуживание Windows (TiWorker)"),
+        "beservice" or "beservice_x64" => L.T("BattlEye — античит игры"),
+        "easyanticheat" or "easyanticheat_eos" or "easyanticheat_launcher" => L.T("Easy Anti-Cheat — античит игры"),
+        "vgc" or "vgtray" => L.T("Riot Vanguard — античит игры"),
+        "sguard64" or "sguardsvc64" or "ace-guard client" => L.T("Tencent ACE — античит игры"),
+        "vbcscompiler" => L.T("Компилятор .NET (VBCSCompiler)"),
+        "runtimebroker" => L.T("Посредник приложений Windows (RuntimeBroker)"),
+        "filecoauth" => "OneDrive (FileCoAuth)",
+        "onedrivestandaloneupdater" or "onedrivelauncher" => L.T("OneDrive — обновление и запуск"),
         "mousocoreworker" or "usoclient" or "wuauclt" or "musnotification" => L.T("Центр обновления Windows"),
         "compattelrunner" or "devicecensus" => L.T("Сбор данных совместимости Windows"),
         "svchost" => L.T("Службы Windows (svchost)"),
@@ -415,7 +427,8 @@ public static class SessionCulprits
 
     /// <summary>Процессы, которые есть у всех и заняты самой игрой (драйверы, вывод кадров, звук): называть их «виновниками» нельзя.</summary>
     public static bool PartOfSystem(string name) =>
-        (name ?? "").ToLowerInvariant() is "system" or "dwm" or "audiodg" or "csrss" or "registry" or "memory compression" or "nvdisplay.container" or "amdfendrsr" or "pulsepc" or "presentmon";
+        (name ?? "").ToLowerInvariant() is "system" or "dwm" or "audiodg" or "csrss" or "registry" or "memory compression" or "nvdisplay.container" or "amdfendrsr" or "pulsepc" or "presentmon"
+            or "beservice" or "beservice_x64" or "easyanticheat" or "easyanticheat_eos" or "vgc" or "sguard64" or "sguardsvc64";      // античит — часть самой игры
 
     /// <summary>Текст про виновников: «OneDrive — диск 120 МБ/с; Защитник Windows — процессор 18 %».</summary>
     public static string Describe(IEnumerable<Culprit> list) =>
@@ -458,8 +471,34 @@ public static class SessionCulprits
                 PeakCpu = Math.Round(x.Value.PeakCpu, 1), PeakDiskMBs = Math.Round(x.Value.PeakIo, 1),
             })
             .Where(c => c.Cpu >= 0.5 || c.DiskMBs >= 0.5 || c.PeakCpu >= 15 || c.PeakDiskMBs >= 30)
-            .OrderByDescending(c => c.Cpu / 2 + c.DiskMBs / 4 + c.PeakCpu / 30 + c.PeakDiskMBs / 60).Take(6).ToList();
+            .OrderByDescending(c => c.Cpu / 2 + c.DiskMBs / 4 + c.PeakCpu / 30 + c.PeakDiskMBs / 60).Take(6).Select(c => { c.Title = TitleOf(c.Name); return c; }).ToList();
     }
+
+    /// <summary>Название программы из её файла — для процессов, которых нет в списке известных. Нет доступа или процесса уже нет — null.</summary>
+    internal static string TitleOf(string name)
+    {
+        if (string.IsNullOrEmpty(name) || Pretty(name) != name) return null;
+        Process[] found = Array.Empty<Process>();
+        try
+        {
+            found = Process.GetProcessesByName(name);
+            foreach (var p in found)
+            {
+                try
+                {
+                    string d = p.MainModule?.FileVersionInfo.FileDescription?.Trim();
+                    if (!string.IsNullOrEmpty(d) && d.Length <= 60 && !d.Equals(name, StringComparison.OrdinalIgnoreCase)) return d;
+                }
+                catch { }
+            }
+        }
+        catch { }
+        finally { foreach (var p in found) p.Dispose(); }
+        return null;
+    }
+
+    /// <summary>Как назвать программу в отчёте: известное имя, название из файла с именем процесса в скобках или имя процесса.</summary>
+    public static string NameOf(Culprit c) => string.IsNullOrEmpty(c.Title) ? Pretty(c.Name) : $"{c.Title} ({c.Name})";
 
     // ------------------------------------------------------------------ отметки
     /// <summary>Игра не на переднем плане (свёрнута, Alt+Tab) — от 3 секунд; паузы в кадрах, не совпавшие со сворачиванием, — отдельно.</summary>

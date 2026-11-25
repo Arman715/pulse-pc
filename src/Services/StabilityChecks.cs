@@ -758,7 +758,9 @@ public static class StabilityChecks
         return list;
     }
 
-    private static readonly string[] NotGameParts = { "crashreport", "crashhandler", "crashpad", "unitycrashhandler", "setup", "uninst", "installer", "updater", "launcher", "webhelper", "cefprocess" };
+    private static readonly string[] NotGameParts = { "crashreport", "crashhandler", "crashpad", "unitycrashhandler", "setup", "uninst", "installer", "updater", "launcher", "webhelper", "cefprocess",
+        // Помощники в папке игры: встроенный браузер, отчёты о сбоях, античит. Их сбой (чаще всего при выходе) — не вылет игры.
+        "webview", "subprocess", "cefsharp", "_browser", "browser_", "bugreport", "bugsplat", "crashsender", "anticheat", "beservice", "redist", "dxsetup", "epicwebhelper", "overlay" };
 
     /// <summary>Определитель «это игра?» по пути файла: магазины, найденные поиском, добавленные вручную.</summary>
     public static Func<string, string, string> GameMatcher()
@@ -1299,6 +1301,7 @@ public static class StabilityChecks
             var dirs = new List<(string, string)> { (@"D:\SteamLibrary\steamapps\common\PUBG\", "PUBG: BATTLEGROUNDS") };
             Check("игра по папке установки", MatchGame(@"D:\SteamLibrary\steamapps\common\PUBG\TslGame\Binaries\Win64\TslGame.exe", "TslGame.exe", dirs) == "PUBG: BATTLEGROUNDS");
             Check("отчёт о сбое и лаунчер — не игра", MatchGame(@"D:\SteamLibrary\steamapps\common\PUBG\CrashReportClient.exe", "CrashReportClient.exe", dirs) == null);
+            Check("помощник с браузером в папке игры — не вылет игры (FragPunk)", MatchGame(@"D:\SteamLibrary\steamapps\common\PUBG\Binaries\Win64\webviewsupport.cef904430\webview_support_browser.EXE", "webview_support_browser.EXE", dirs) == null);
             Check("браузер — не игра", MatchGame(@"C:\Program Files\Google\Chrome\Application\chrome.exe", "chrome.exe", dirs) == null);
             var crashes = new List<CrashEvent>
             {

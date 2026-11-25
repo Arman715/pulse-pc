@@ -378,7 +378,7 @@ public partial class MainWindow
         if (bg is not { Count: > 0 }) return;
         SessBg.ItemsSource = bg.Select(c => new BackgroundRow
         {
-            Name = SessionCulprits.Pretty(c.Name),
+            Name = SessionCulprits.NameOf(c),
             Text = L.F("в среднем: {0}; пик: {1}", SessionCulprits.Load(c.Cpu, c.DiskMBs), SessionCulprits.Load(c.PeakCpu, c.PeakDiskMBs)),
             // Один пик за игру (антивирус, обновление) — не проблема; выделяется то, что нагружало компьютер постоянно.
             Ink = Heavy(c) ? Palette.Warn : Palette.Ink1,
