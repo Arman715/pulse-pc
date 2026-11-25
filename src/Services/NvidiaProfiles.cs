@@ -595,6 +595,7 @@ public static class NvidiaProfiles
                     : L.F("Драйвер не принял настройки: {0}. Ничего не изменено.", Nv.Error(st));
             }
         }
+        Log.Info($"NVIDIA: профиль «{t.Key}» изменён: {string.Join(", ", writes.Select(w => w.Key.ToString("X8") + "=" + w.Value))}");
         string what = Fmt.Plural(rows.Count(r => r.CanChange), "значение", "значения", "значений");
         return L.F("Готово: в профиле драйвера изменено {0}.", what) + " " + (t.Global ? L.T("Подействует на программы, запущенные после этого.") : L.T("Подействует при следующем запуске игры."))
                + " " + L.T("Исходные значения сохранены — «Вернуть как было» восстановит их.");
@@ -651,10 +652,21 @@ public static class NvidiaProfiles
 
             backup.RemoveAll(mine.Contains);
             SaveBackup(backup);
-            return removed ? L.T("Настройки возвращены, созданный программой профиль игры удалён из драйвера.")
-                : L.T("Настройки профиля возвращены к тем, что были до изменения.");
+            // Лимит мог остаться: он был до программы или задан в общих настройках. Молча «возвращено» — человек ищет его часами.
+            IntPtr left = profile;
+            if (removed) drs.Base(out left);
+            var cap = drs.Get(left, FrameLimit);
+            uint capLeft = cap.Ok ? cap.Value : 0;
+            Log.Info($"NVIDIA: профиль «{t.Key}» возвращён{(removed ? ", удалён" : "")}; лимит FPS в драйвере теперь {capLeft}");
+            return (removed ? L.T("Настройки возвращены, созданный программой профиль игры удалён из драйвера.")
+                : L.T("Настройки профиля возвращены к тем, что были до изменения.")) + RestoreTail(t.Global, capLeft);
         }
     }
+
+    /// <summary>Что ещё сказать после возврата: когда подействует и не остался ли лимит FPS, поставленный не программой.</summary>
+    internal static string RestoreTail(bool global, uint capLeft) =>
+        " " + (global ? L.T("Подействует на программы, запущенные после этого.") : L.T("Подействует при следующем запуске игры."))
+        + (capLeft > 0 ? " " + L.F("Лимит {0} FPS в драйвере остался: он стоял до программы или задан в общих настройках NVIDIA.", capLeft) : "");
 
     /// <summary>Задано ли значение в самом профиле (а не унаследовано и не заводское) и чему оно равно.</summary>
     private static (bool Own, uint Value) OwnValue(Drs drs, IntPtr profile, bool isBase, uint id, Dictionary<uint, (uint Value, bool Predefined)> present)

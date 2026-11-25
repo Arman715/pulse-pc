@@ -398,6 +398,7 @@ public static class SelfTest
             Check("«предел 59 °C» в игре, где карта доходила до 78,6 °C, — не причина и не вывод", mixed.GpuTempSignalPct == null && mixed.Dips.All(d => !d.Cause.StartsWith("gpu-temp") && d.Cause != "gpu-heat" && d.Cause != "gpu-power"));
             var brief = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 70; a[i].GpuClock = 2100; a[i].LimitThermal = true; }));
             Check("сигнал на три замера у негорячей карты — не вывод", brief.GpuThermalLimitPct == 0 && brief.Dips.All(d => d.Cause != "gpu-temp-limit"));
+            Check("возврат профиля NVIDIA: сказано про перезапуск игры и про оставшийся лимит", NvidiaProfiles.RestoreTail(false, 171).Contains("171") && !NvidiaProfiles.RestoreTail(false, 0).Contains("FPS") && NvidiaProfiles.RestoreTail(false, 0).Length > 10);
             Check("предел видеокарты из Windows: 46 °C — мусор, 95 °C — предел", double.IsNaN(Kmt.LimitFromDeci(460)) && Kmt.LimitFromDeci(950) == 95);
             GameSession Old(double t, double max, double pct) => new() { MaxTemp = max, GpuThermalTempC = t, GpuThermalLimitPct = pct, Dips = new List<FpsDip> { new() { FromFps = 140, ToFps = 60, Cause = "gpu-temp-limit", Detail = $"предел ({t} °C)" } } };
             var o59 = Old(59, 78.6, 0.6); var o74 = Old(74, 81.5, 40); var o70 = Old(70, 71, 40);
