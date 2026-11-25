@@ -1102,13 +1102,14 @@ public static class SessionStore
                 s.StutterKinds?.RemoveAll(k => k == null);
                 s.Events?.RemoveAll(e => e == null);
                 s.Notes?.RemoveAll(n => n == null);
-                SessionAnalysis.Reconsider(s);
+                // Пересмотр убрал лишние просадки — и вывод «4 просадки» должен совпасть со списком.
+                bool reconsidered = SessionAnalysis.Reconsider(s) && s.Dips != null;
                 bool notesWrong = s.Notes != null && (s.Notes.Any(n => n.Contains("файлу подкачки") || n.Contains("page file"))
                                   && !(s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.TightRamGb(SessionAnalysis.TotalRamGb())));
                 bool heatWrong = s.GpuThermalLimitPct >= 5 && (s.GpuThermalTempC ?? s.MaxTemp) is double t && t > 0 && t < SessionAnalysis.TempLimitHotC(LaptopCheck.Applies);
                 // Замечания — чистая функция сохранённых полей, поэтому у сессий с подробными замерами (MaxPagesIn есть с 1.2)
                 // они пересобираются всегда: так к старым отчётам применяются исправленные правила и язык интерфейса.
-                if (SessionAnalysis.RepairOld(s) || notesWrong || heatWrong || s.MaxPagesIn != null)
+                if (SessionAnalysis.RepairOld(s) || notesWrong || heatWrong || reconsidered || s.MaxPagesIn != null)
                     s.Notes = SessionRecorder.BuildNotes(s);
             }
             catch (Exception ex) { Log.Error("исправление старой сессии", ex); }

@@ -1,8 +1,8 @@
-import io, re, json, sys
+import io, os, re, json, sys
 root = sys.argv[1]
 md = io.open(root + '/promo/telegram/КАНАЛ.md', encoding='utf-8').read()
 blocks = re.findall(r"^### Пост (\d+) · ([^\n]+)\n```\n(.*?)```", md, re.S | re.M)
-assert len(blocks) == 9, len(blocks)
+assert len(blocks) == 14, len(blocks)
 def html(t):
     t = t.rstrip('\n').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
     return re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', t)
@@ -13,9 +13,14 @@ plan = {
  10: ('video', 'plany.mp4',   '2026-11-23T14:00:00Z'),
  11: ('photo', 'data-28.jpg',  '2026-11-24T12:00:00Z'),  # анонс даты: выходит сразу после вставки worker.js
  12: ('photo', 'stili.jpg',    '2026-11-25T16:00:00Z'),  # 25.11 19:00 МСК
- 13: ('text',  None,           '2026-11-26T10:00:00Z'),  # 26.11 13:00 МСК — по вашим просьбам
- 14: ('photo', 'razdely.jpg',  '2026-11-26T16:00:00Z'),  # 26.11 19:00 МСК — новый вид разделов
- 15: ('photo', 'podsvetka.jpg','2026-11-27T16:00:00Z'),  # 27.11 19:00 МСК — подсветка, «завтра выход»
+ 16: ('photo', 'data-01-12.jpg',  '2026-11-26T10:00:00Z'),  # 26.11 13:00 МСК — перенос на 1 декабря
+ 13: ('text',  None,              '2026-11-26T16:00:00Z'),  # 26.11 19:00 МСК — по вашим просьбам
+ 14: ('photo', 'razdely-16.jpg',  '2026-11-27T10:00:00Z'),  # 27.11 13:00 МСК — новый вид разделов
+ 15: ('photo', 'podsvetka-16.jpg','2026-11-27T16:00:00Z'),  # 27.11 19:00 МСК — подсветка
+ 17: ('photo', 'otchet-16.jpg',   '2026-11-28T10:00:00Z'),  # 28.11 13:00 МСК — отчёт после игры
+ 18: ('photo', 'overlay-16.jpg',  '2026-11-28T16:00:00Z'),  # 28.11 19:00 МСК — оверлей
+ 19: ('photo', 'zaryad-16.jpg',   '2026-11-29T10:00:00Z'),  # 29.11 13:00 МСК — заряд
+ 20: ('photo', 'drajvery.jpg',    '2026-11-29T16:00:00Z'),  # 29.11 19:00 МСК — драйверы
 }
 out = []
 # бот публикует строго по порядку и ждёт первый пост из будущего — поэтому список идёт по времени
@@ -29,13 +34,15 @@ for n, title, body in blocks:
 js = ('// ─── ПОСТЫ КАНАЛА: генерируются из promo/telegram/КАНАЛ.md (gen_posts.py), руками не править ───\n'
       '// Время — UTC (16:00 UTC = 19:00 по Москве). Уже вышедший пост повторно не публикуется (ключ post:<id> в KV).\n'
       'const POSTS = [\n' + '\n'.join(out) + '\n];\n// ─── /ПОСТЫ ───\n')
-p = root + '/bot/worker.js'
-s = io.open(p, encoding='utf-8').read()
-if '// ─── ПОСТЫ КАНАЛА' in s:
-    s = re.sub(r"// ─── ПОСТЫ КАНАЛА.*?// ─── /ПОСТЫ ───\n", lambda m: js, s, flags=re.S)
-else:
-    anchor = '// ─────────────────────────────── вход ───────────────────────────────'
-    assert s.count(anchor) == 1
-    s = s.replace(anchor, js + '\n' + anchor)
-io.open(p, 'w', encoding='utf-8').write(s)
+for name in ('worker.js', 'worker-сейчас.js'):  # «сейчас» — вставляется до выхода 1.6, worker.js — после
+    p = root + '/bot/' + name
+    if not os.path.exists(p): continue  # «сейчас» есть только на рабочем компьютере
+    s = io.open(p, encoding='utf-8').read()
+    if '// ─── ПОСТЫ КАНАЛА' in s:
+        s = re.sub(r"// ─── ПОСТЫ КАНАЛА.*?// ─── /ПОСТЫ ───\n", lambda m: js, s, flags=re.S)
+    else:
+        anchor = '// ─────────────────────────────── вход ───────────────────────────────'
+        assert s.count(anchor) == 1
+        s = s.replace(anchor, js + '\n' + anchor)
+    io.open(p, 'w', encoding='utf-8').write(s)
 for line in out: print(len(json.loads(line.strip().rstrip(','))['text']), line[:90])
