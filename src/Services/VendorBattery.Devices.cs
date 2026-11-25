@@ -515,6 +515,23 @@ internal static partial class VendorBattery
             Read = (p, _) => Sinowealth(p, true),
         },
 
+        // Darmoshark M3 и M3S через приёмник Telink (darmoshark-m3-configurator, PROTOCOL.md, MIT — проверено автором на M3; номера M3S —
+        // из BatteryHub). Интерфейс 1, страница 8C. Только две команды чтения в отчёте 51: 03 — какая мышь связана с приёмником и на
+        // связи ли она, 06 — сведения о мыши, в них заряд. На этой же коллекции есть обновление прошивки (отчёты B1/B2) — их программа не трогает.
+        // Буфер приёмника хранит прошлый ответ, поэтому сначала спрашивается связь: старый ответ о заряде за новый не примется.
+        new Protocol
+        {
+            Id = "darmoshark", Brand = "Darmoshark", Vid = 0x248A, Page = 0x008C, Usage = 0x0001, Mi = 1,
+            Models = new[] { M(0xFF30, "M3", Mouse), M(0xFF31, "M3S", Mouse) },
+            Read = (p, pid) =>
+            {
+                int mouse = pid == 0xFF31 ? 0xFF18 : 0xFF12;
+                p.Flush();
+                var bond = p.AskFeature(new byte[] { 0x51, 0x03 }, 0x51, x => Has(x, (0, 0x51), (1, 0x03)), 20, 20, 20);
+                if (!DarmosharkLinked(bond, mouse)) return Reading.NoAnswer;
+                return DarmosharkParse(p.AskFeature(new byte[] { 0x51, 0x06 }, 0x51, x => Has(x, (0, 0x51), (1, 0x06)), 20, 20, 25), mouse);
+            },
+        },
         // VAXEE (ryanlewis/mousebatt, MIT): FF05, feature-отчёт 0E. 0E A5 0B 01 01 → [5] × 5 = процент; 0E A5 10 01 01 → [5] ≠ 0 — заряжается.
         new Protocol
         {
@@ -558,6 +575,15 @@ internal static partial class VendorBattery
     internal static byte CompxSum(byte[] x) { int s = 0; for (int i = 0; i < 16; i++) s += x[i]; return (byte)(0x55 - s); }
 
     internal static bool CompxFits(byte[] x, byte cmd) => x != null && x.Length >= 17 && x[0] == 0x08 && x[1] == cmd && x[16] == CompxSum(x);
+
+    /// <summary>51 03 · производитель 248A · номер мыши · связь: эта мышь связана с приёмником и сейчас на связи.</summary>
+    internal static bool DarmosharkLinked(byte[] r, int mouse) =>
+        r != null && r.Length >= 12 && Has(r, (0, 0x51), (1, 0x03)) && Le16(r, 3) == 0x248A && Le16(r, 5) == mouse && r[7] != 0;
+
+    /// <summary>51 06 01 … производитель · номер мыши … [11] — процент. Зарядка в описании для этих моделей не проверена — не сообщается.</summary>
+    internal static Reading DarmosharkParse(byte[] r, int mouse) =>
+        r != null && r.Length >= 12 && Has(r, (0, 0x51), (1, 0x06), (2, 0x01)) && Le16(r, 4) == 0x248A && Le16(r, 6) == mouse && r[11] <= 100
+            ? Reading.Pct(r[11]) : Reading.NoAnswer;
 
     internal static Reading CompxParse(byte[] link, byte[] r)
     {
@@ -949,8 +975,9 @@ internal static partial class VendorBattery
         var vendorCol = new DeviceBattery.HidIface { Vid = 0x03F0, Pid = 0x028E, UsagePage = 0xFF00, Usage = 0x0001, InLen = 65, OutLen = 65, Path = @"\\?\hid#vid_03f0&pid_028e&mi_02#x" };
         yield return ("коллекция мыши не открывается, служебная — да", !P("hyperx-haste").Matches(mouseCol) && P("hyperx-haste").Matches(vendorCol));
         yield return ("номер интерфейса из пути: mi_02 → 2, без него → −1", InterfaceOf(vendorCol.Path) == 2 && InterfaceOf(@"\\?\hid#vid_1&pid_2#x") == -1);
-        yield return ("в таблице только служебные коллекции (кроме feature-отчёта Razer и геймпадов, которые только слушаются)",
-                      Protocols.All(x => x.FeatureOnly ? x.Id == "razer" : x.Passive || x.Page == 0 || x.Page >= 0xFF00));
+        yield return ("в таблице только служебные коллекции (кроме feature-отчёта Razer, страницы 8C Darmoshark и геймпадов, которые только слушаются)",
+                      Protocols.All(x => x.FeatureOnly ? x.Id == "razer" : x.Passive || x.Page == 0 || x.Page >= 0xFF00
+                                          || (x.Id == "darmoshark" && x.Page == 0x008C && x.Usage == 1 && x.Mi == 1 && x.Models != null)));
         yield return ("геймпады только слушаются: в протоколе нет отправки", Protocols.Where(x => x.Passive).All(x => x.Brand == "Sony"));
         yield return ("DualShock 4: уровень 6 от батареи → 60 %, 11 с кабелем — заряжен",
                       Ds4Battery(0x06) is { Percent: 60, Charging: false } && Ds4Battery(0x1B) is { Percent: 100, Charging: false });
@@ -1003,6 +1030,14 @@ internal static partial class VendorBattery
         var cOff = (byte[])cl.Clone(); cOff[6] = 0; cOff[16] = CompxSum(cOff);
         yield return ("Compx: 77 %, на проводе; мышь не на связи — спит; неверная сумма — не ответ",
                       CompxParse(cl, cr) is { Percent: 77, Charging: true } && CompxParse(cOff, cr).Asleep && !CompxFits(new byte[17] { 8, 4, 0, 0, 0, 0, 77, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 4));
+        byte[] Dm(params byte[] x) { var b = new byte[21]; x.CopyTo(b, 0); return b; }
+        var db = Dm(0x51, 0x03, 0x06, 0x8A, 0x24, 0x18, 0xFF, 0x01);
+        var di = Dm(0x51, 0x06, 0x01, 0x00, 0x8A, 0x24, 0x12, 0xFF, 0x09, 0x02, 0x00, 76);
+        yield return ("Darmoshark: связь — только своей мыши и только когда она не спит", DarmosharkLinked(db, 0xFF18) && !DarmosharkLinked(db, 0xFF12) && !DarmosharkLinked(null, 0xFF18)
+                      && !DarmosharkLinked(Dm(0x51, 0x03, 0x06, 0x8A, 0x24, 0x18, 0xFF, 0x00), 0xFF18));
+        yield return ("Darmoshark: 76 %; чужая мышь, прошлый ответ, 101 % — не показывается", DarmosharkParse(di, 0xFF12) is { Percent: 76, Charging: null }
+                      && DarmosharkParse(di, 0xFF18).Percent == null && DarmosharkParse(db, 0xFF18).Percent == null
+                      && DarmosharkParse(Dm(0x51, 0x06, 0x01, 0x00, 0x8A, 0x24, 0x12, 0xFF, 0x09, 0x02, 0x00, 101), 0xFF12).Percent == null);
         yield return ("Razer: пауза 400 мс у Atheris, 60 мс у остальных", RazerWait(0x0062) == 400 && RazerWait(0x00B6) == 60);
         yield return ("Jabra: [8] 45 %, бит зарядки; FE — отказ", Jabra(new byte[] { 5, 4, 0, 7, 0xC0, 0x46, 0, 1, 45 }) is { Percent: 45, Charging: true }
                       && Jabra(new byte[] { 5, 4, 0, 7, 0xC0, 0xFE, 0xF3, 0, 0 }).Asleep);
