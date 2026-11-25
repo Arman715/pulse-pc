@@ -33,7 +33,7 @@ public class GpuSample
 public struct ExtraSample
 {
     public double MaxCore;      // самый загруженный поток процессора, %
-    public double PagesIn;      // чтение подкачки с диска, страниц/с: память кончилась и Windows достаёт данные из файла подкачки
+    public double PagesIn;      // страницы, прочитанные с диска за секунду: и файл подкачки, и обычные файлы, которые читает игра
     public double DiskBusy;     // занятость дисков, %
 }
 
@@ -612,6 +612,17 @@ public sealed class Metrics : IDisposable
         if (!GlobalMemoryStatusEx(ref m)) return (0, 0);
         const double gb = 1024.0 * 1024 * 1024;
         return (m.ullTotalPhys / gb, m.ullAvailPhys / gb);
+    }
+
+    /// <summary>
+    /// Включён ли файл подкачки сейчас. Windows отводит программам физическую память плюс файл подкачки: если предел не больше самой
+    /// памяти, файла нет. null — Windows не ответила.
+    /// </summary>
+    public static bool? HasPagefile()
+    {
+        var m = new MEMORYSTATUSEX { dwLength = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+        if (!GlobalMemoryStatusEx(ref m) || m.ullTotalPhys == 0) return null;
+        return m.ullTotalPageFile > m.ullTotalPhys + (64UL << 20);
     }
 
     // --- Видеокарта NVIDIA: один долгоживущий nvidia-smi, который раз в 2 секунды печатает строку ---

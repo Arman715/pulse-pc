@@ -344,6 +344,7 @@ public static class SelfTest
         {
             // --- память
             SessionAnalysis.TestTotalRamGb = 32;
+            SessionAnalysis.TestPagefile = true;
             Check("32 ГБ, свободно 9 ГБ, подгрузка 2000 стр/с → памяти хватает", !SessionAnalysis.MemoryShort(9, 2000, 32));
             Check("32 ГБ, свободно 2 ГБ, подгрузка 3000 стр/с → хватает; свободно 1,2 ГБ → не хватает", !SessionAnalysis.MemoryShort(2, 3000, 32) && SessionAnalysis.MemoryShort(1.2, 3000, 32));
             Check("16 ГБ, свободно 0,5 ГБ → не хватает", SessionAnalysis.MemoryShort(0.5, 0, 16));
@@ -372,7 +373,7 @@ public static class SelfTest
             var streaming = Run(Make((i, a) => { a[i].Fps = 60; a[i].PagesIn = 2500; a[i].RamAvail = 9; }));
             Check("просадка при подгрузке 2500 стр/с и 9 ГБ свободных → «диск», не «память»",
                 streaming.Dips?.Count == 1 && streaming.Dips[0].Cause == "disk" && !streaming.Notes.Any(n => n.Contains("памят") && n.Contains("не хват")));
-            Check("в замечаниях нет «файла подкачки», когда памяти хватало", !streaming.Notes.Any(n => n.Contains("файлу подкачки")));
+            Check("в замечаниях нет «файла подкачки», когда памяти хватало", !streaming.Notes.Any(n => n.Contains("читала данные с диска")));
 
             // --- нагрев на ноутбуке: предел 70 °C и сигнал питания
             var tempLimit = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 70; a[i].GpuClock = 2100; a[i].LimitThermal = true; }));
@@ -406,7 +407,7 @@ public static class SelfTest
             Check("старая сессия: «память» при 9 ГБ → «диск», «нагрев» по сигналу питания → «питание видеокарты»",
                 repaired && old.Dips[0].Cause == "disk" && old.Dips[1].Cause == "gpu-power");
             old.Notes = SessionRecorder.BuildNotes(old);
-            Check("старая сессия: замечания пересобраны без ложной подкачки", !old.Notes.Any(n => n.Contains("файлу подкачки")));
+            Check("старая сессия: замечания пересобраны без ложной подкачки", !old.Notes.Any(n => n.Contains("читала данные с диска")));
             var fine = new GameSession { MinRamGb = 0.6, MaxTemp = 88, GpuThermalLimitPct = 20, Dips = new List<FpsDip> { new() { Cause = "ram" }, new() { Cause = "gpu-heat" } } };
             Check("настоящие нехватка памяти и перегрев не трогаются", !SessionAnalysis.RepairOld(fine) && fine.Dips[0].Cause == "ram" && fine.Dips[1].Cause == "gpu-heat");
 
@@ -415,13 +416,13 @@ public static class SelfTest
             // Карта грузится при 6 ГБ свободных (подгрузка 2500 стр/с), а 1,3 ГБ свободно — минутой позже, без подкачки.
             var apart = Run(Make((i, a) => { }).Select((x, i) => { if (i == 40) { x.PagesIn = 2500; x.RamAvail = 6; } if (i == 90) x.RamAvail = 1.3; return x; }).ToList());
             Check("подгрузка при 6 ГБ и 1,3 ГБ свободных в другой момент (16 ГБ) → без «файла подкачки»",
-                apart.PagingSamples == 0 && !apart.Notes.Any(n => n.Contains("файлу подкачки")));
+                apart.PagingSamples == 0 && !apart.Notes.Any(n => n.Contains("читала данные с диска")));
             var together = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 90 && i <= 94) { x.PagesIn = 2500; x.RamAvail = 1.3; } return x; }).ToList());
             Check("подгрузка 2500 стр/с при 1,3 ГБ свободных в те же секунды → «файл подкачки»",
-                together.PagingSamples == 5 && (L.Code != "ru" || together.Notes.Any(n => n.Contains("файлу подкачки"))));
+                together.PagingSamples == 5 && (L.Code != "ru" || together.Notes.Any(n => n.Contains("читала данные с диска"))));
             var oldApart = new GameSession { MinRamGb = 1.3, MaxPagesIn = 3000, Dips = new List<FpsDip> { new() { Cause = "disk" } } };
             Check("старая сессия без совпадения по времени (просадки не «память») → без «файла подкачки»",
-                !SessionAnalysis.PagingHurt(oldApart) && !SessionRecorder.BuildNotes(oldApart).Any(n => n.Contains("файлу подкачки")));
+                !SessionAnalysis.PagingHurt(oldApart) && !SessionRecorder.BuildNotes(oldApart).Any(n => n.Contains("читала данные с диска")));
 
             // hw_slowdown NVIDIA включается и от перегрева: при 86 °C это нагрев, а не «разъём питания».
             var hotBrake = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 30) { x.LimitThermal = true; x.LimitHardware = true; x.GpuTemp = 86; } return x; }).ToList());
@@ -462,6 +463,21 @@ public static class SelfTest
             Check("FPS гуляет, ядро занято, видеокарта нет → «ограничивает процессор»", free.BoundCpuPct > 90);
             var oneCore = Run(Make((i, a) => { }).Select((x, i) => { x.Cpu = 30; x.MaxCore = 98; x.Ghz = 1.8; return x; }).ToList());
             Check("занято одно ядро, остальные спят на низкой частоте → не «процессор ниже базовой»", (oneCore.CpuSlowPct ?? 0) == 0);
+            // Жалоба: «файл подкачки выключен, а программа пишет, что игра его использует».
+            SessionAnalysis.TestPagefile = false;
+            Check("файл подкачки выключен: 1,2 ГБ свободных и чтение 3000 стр/с → не «нехватка памяти»; 0,5 ГБ → нехватка",
+                !SessionAnalysis.MemoryShort(1.2, 3000, 16) && SessionAnalysis.MemoryShort(0.5, 0, 16));
+            var noFile = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 90 && i <= 94) { x.PagesIn = 2500; x.RamAvail = 1.3; x.Fps = 50; } return x; }).ToList());
+            Check("файл подкачки выключен: просадка при чтении файлов → «диск», о подкачке ни слова",
+                noFile.Dips?.Count == 1 && noFile.Dips[0].Cause == "disk" && !noFile.Notes.Any(n => n.Contains("подкачк") || n.Contains("читала данные с диска")));
+            var was = new GameSession { MinRamGb = 0.5, PagingSamples = 50, AvgFps = 120, Dips = new()
+                { new() { FromFps = 140, ToFps = 50, Seconds = 3, Cause = "ram", Detail = "Свободной памяти оставалось 1,3 ГБ, Windows доставала данные из файла подкачки." },
+                  new() { FromFps = 140, ToFps = 50, Seconds = 3, Cause = "ram", Detail = "Свободной памяти оставалось 0,5 ГБ, Windows доставала данные из файла подкачки. Больше всего занимали: Chrome 2,0 ГБ." } },
+                StutterKinds = new() { new() { Kind = "memory", Count = 9, Value = 1.1 } } };
+            SessionAnalysis.Reconsider(was);
+            Check("запись 1.5.0 без файла подкачки: 1,3 ГБ → «диск»; 0,5 ГБ → «память», но без слов о подкачке",
+                was.Dips[0].Cause == "disk" && was.Dips[1].Cause == "ram" && !was.Dips[1].Detail.Contains("подкачк") && was.Dips[1].Detail.Contains("0") && was.StutterKinds[0].Kind == "disk");
+            SessionAnalysis.TestPagefile = null;
             GameSession Net(Action<GameSession> set) { var g = new GameSession { Start = start, End = start.AddMinutes(60), Seconds = 3600 }; set(g); return g; }
             Check("3 паузы по 0,3 с за час — не «обрывы»; 12 пауз до 2 с — обрывы",
                 !SessionAnalysis.NetTrouble(Net(g => { g.NetGaps = 3; g.NetMaxGapSec = 0.3; })) && SessionAnalysis.NetTrouble(Net(g => { g.NetGaps = 12; g.NetMaxGapSec = 2; })));
@@ -487,7 +503,7 @@ public static class SelfTest
             Check($"запись 1.5.0 пересмотрена один раз: рывков {v15.Stutters}, плавность {v15.Smoothness}, процессор {v15.BoundCpuPct:0} %, просадок {v15.Dips.Count}",
                 v15.Stutters == 20 && v15.Smoothness == 92 && once == 92 && bound < 10 && v15.BoundCpuPct == bound && v15.Dips.Count == 1 && v15.StutterKinds[0].Count == 20);
         }
-        finally { SessionAnalysis.TestTotalRamGb = savedTotal; }
+        finally { SessionAnalysis.TestTotalRamGb = savedTotal; SessionAnalysis.TestPagefile = null; }
         bad = fails;
         lines.Insert(1, fails == 0 ? "  итог: все проверки пройдены" : $"  итог: не пройдено {fails}");
         return string.Join(Environment.NewLine, lines);

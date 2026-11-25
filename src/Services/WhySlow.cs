@@ -372,12 +372,12 @@ public static class WhySlow
         if (ramBad || ramWarn)
         {
             var top = procs.Where(p => p.MemBytes > 0 && !p.IsGame).OrderByDescending(p => p.MemBytes).FirstOrDefault();
-            bool paging = s.PagesIn >= 300;
+            bool paging = s.PagesIn >= 300 && s.RamAvailGb < SessionAnalysis.TightRamGb(s.RamTotalGb);
             var c = new SlowCause
             {
                 Kind = "ram", Level = ramBad || paging ? Severity.Bad : Severity.Warn,
                 Title = L.F("Мало свободной памяти — {0} из {1}", Gb(s.RamAvailGb), Gb(s.RamTotalGb)),
-                Text = (paging ? L.T("Windows уже достаёт данные из файла подкачки на диске — это и есть подтормаживания.") + " " : "")
+                Text = (paging ? L.T("Windows уже читает данные с диска вместо памяти — это и есть подтормаживания.") + " " : "")
                        + (top != null ? L.F("Больше всех занимает {0} — {1}.", top.Pretty, Fmt.Size(top.MemBytes)) + " " : "")
                        + L.T("Закройте то, что сейчас не нужно (браузер с множеством вкладок — частый случай)."),
             };

@@ -4,5 +4,14 @@
   "Похоже, игра шла с генерацией кадров, а запись её не распознала: худший 1 % и плавность по такой записи посчитать нельзя, поэтому их нет.": "The game seems to have run with frame generation that the recording did not recognize: the 1% low and smoothness cannot be calculated from it, so they are not shown.",
   "В среднем {0:0} FPS, но в худшем 1 % кадров — {1:0}: местами FPS заметно падал.": "{0:0} FPS on average, but {1:0} in the worst 1% of frames: FPS dropped noticeably at times.",
   "Были редкие короткие паузы в данных от сервера: так бывает при смене карты и в лобби.": "There were a few short pauses in the data from the server: this happens on map changes and in the lobby.",
-  "В этот момент работали: {0}.": "Also running at that moment: {0}."
+  "В этот момент работали: {0}.": "Also running at that moment: {0}.",
+  "Свободной памяти оставалось {0:0.0} ГБ, и Windows читала данные с диска. Больше всего занимали: {1}.": "Free memory was down to {0:0.0} GB, and Windows was reading data from the disk. Using the most: {1}.",
+  "Свободной памяти оставалось {0:0.0} ГБ, и Windows читала данные с диска.": "Free memory was down to {0:0.0} GB, and Windows was reading data from the disk.",
+  "Не хватало памяти: свободно оставалось {0:0.0} ГБ. Перед игрой закройте браузер и тяжёлые программы.": "There was not enough memory: {0:0.0} GB was left free. Before playing, close the browser and other heavy apps.",
+  "Свободной памяти было мало, и Windows часто читала данные с диска: отсюда могли быть рывки.": "Little memory was free, and Windows often read data from the disk: this may have caused stutters.",
+  "Windows уже читает данные с диска вместо памяти — это и есть подтормаживания.": "Windows is already reading data from the disk instead of memory — that is what feels slow.",
+  "Когда памяти не хватает, в игре бывают рывки.": "When memory runs short, the game stutters.",
+  "Современным играм вместе с Windows и браузером нужно от 12–16 ГБ; при нехватке бывают рывки и вылеты.": "Modern games together with Windows and a browser need 12–16 GB; when memory runs short, there are stutters and crashes.",
+  "Современным играм нужно от 16 ГБ. С таким объёмом памяти не хватает почти всегда — это рывки и долгие загрузки.": "Modern games need 16 GB or more. With this much, memory runs short almost all the time — that means stutters and long loading.",
+  "Меньше 2 ГБ оставалось в {0} из {1}.": "Less than 2 GB was left in {0} of {1}."
 }

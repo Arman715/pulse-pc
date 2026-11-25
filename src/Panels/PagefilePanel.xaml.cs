@@ -124,7 +124,8 @@ public partial class PagefilePanel : UserControl, ISystemPanel
                 {
                     Title = L.T("Меньше всего свободной памяти"),
                     Hint = g.Tight == 0 ? L.F("За {0} свободной памяти ни разу не оставалось меньше 2 ГБ.", Fmt.Plural(g.Sessions, "последнюю игру", "последние игры", "последних игр"))
-                        : L.F("Меньше 2 ГБ оставалось в {0} из {1}. В такие минуты Windows убирает данные в файл подкачки.", g.Tight, Fmt.Plural(g.Sessions, "последней игры", "последних игр", "последних игр")),
+                        : L.F(SessionAnalysis.HasPagefile() ? "Меньше 2 ГБ оставалось в {0} из {1}. В такие минуты Windows убирает данные в файл подкачки."
+                                                            : "Меньше 2 ГБ оставалось в {0} из {1}.", g.Tight, Fmt.Plural(g.Sessions, "последней игры", "последних игр", "последних игр")),
                     Value = Fmt.Gb(g.MinFreeGb),
                 },
             };

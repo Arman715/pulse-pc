@@ -312,6 +312,8 @@ public class GameSession
     public double? MaxPagesIn { get; set; }
     /// <summary>Замеров, где подгрузка страниц (от 1000/с) и нехватка свободной памяти совпали по времени — настоящая подкачка (у старых — null).</summary>
     public int? PagingSamples { get; set; }
+    /// <summary>Был ли включён файл подкачки во время записи (null — сессия записана до 1.6).</summary>
+    public bool? Pagefile { get; set; }
     /// <summary>По какой версии правил собраны выводы (SessionAnalysis.RulesVersion); 0 — сессия записана до 1.6.</summary>
     public int Rules { get; set; }
     // Сервер игры
@@ -741,6 +743,7 @@ public sealed class SessionRecorder
             StartFreeRamGb = double.IsNaN(startFreeRam) ? null : Math.Round(startFreeRam, 2),
             AppCpuPct = selfCpuN > 0 ? Math.Round(selfCpuSum / selfCpuN, 2) : null,
             Cautious = cautious?.Cautious, CautiousBy = cautious?.By, FramesFrom = framesFrom,
+            Pagefile = SessionAnalysis.HasPagefile(),
             AntiCheat = cautious?.AntiCheat?.Name, AntiCheatKernel = cautious?.AntiCheat?.Kernel,
         };
         bool wasCautious = cautious?.Cautious == true;
@@ -938,7 +941,7 @@ public sealed class SessionRecorder
         // Подкачка — только если в те же моменты и свободной памяти было мало: много подгружаемых страниц при достатке памяти — это игра
         // читает свои файлы (SessionAnalysis.PagingHurt). Меньше 1 ГБ — уже сказано выше «не хватало памяти».
         if (s.MinRamGb >= SessionAnalysis.LowRamGb && SessionAnalysis.PagingHurt(s))
-            notes.Add(L.T("Windows часто обращалась к файлу подкачки: игре не хватало памяти, отсюда рывки."));
+            notes.Add(L.T("Свободной памяти было мало, и Windows часто читала данные с диска: отсюда могли быть рывки."));
         if (SessionAnalysis.NetTrouble(s))
             notes.Add(L.F("Связь с сервером игры прерывалась {0} (самый долгий обрыв — {1:0.0} с). Отсюда «телепорты» и запоздалые действия.", SessionAnalysis.Times(s.NetGaps.Value), s.NetMaxGapSec));
         // Горячо — если так было заметную часть игры (от 10 % графика), а не один короткий пик, и о нагреве ещё не сказано выше.

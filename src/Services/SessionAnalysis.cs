@@ -309,9 +309,9 @@ public static class SessionAnalysis
             dip.Cause = "ram";
             bool paged = pages >= 1500;
             dip.Detail = who != ""
-                ? (paged ? L.F("Свободной памяти оставалось {0:0.0} ГБ, Windows доставала данные из файла подкачки. Больше всего занимали: {1}.", ram, who)
+                ? (paged ? L.F("Свободной памяти оставалось {0:0.0} ГБ, и Windows читала данные с диска. Больше всего занимали: {1}.", ram, who)
                          : L.F("Свободной памяти оставалось {0:0.0} ГБ. Больше всего занимали: {1}.", ram, who))
-                : (paged ? L.F("Свободной памяти оставалось {0:0.0} ГБ, Windows доставала данные из файла подкачки.", ram)
+                : (paged ? L.F("Свободной памяти оставалось {0:0.0} ГБ, и Windows читала данные с диска.", ram)
                          : L.F("Свободной памяти оставалось {0:0.0} ГБ.", ram));
         }
         else if (heat)
@@ -381,6 +381,15 @@ public static class SessionAnalysis
         return totalRamGb;
     }
 
+    /// <summary>Подмена для самопроверки.</summary>
+    internal static bool? TestPagefile;
+    private static bool? pagefile;
+
+    /// <summary>
+    /// Включён ли файл подкачки (меняется только после перезагрузки, поэтому читается один раз). Неизвестно — считаем, что включён.
+    /// </summary>
+    public static bool HasPagefile() => TestPagefile ?? (pagefile ??= Metrics.HasPagefile() ?? true);
+
     /// <summary>Порог «свободной памяти мало, пока идёт подкачка»: 10 % объёма в пределах 1–1,5 ГБ. 2 ГБ свободных — это ещё достаточно.</summary>
     public static double TightRamGb(double totalGb) => Math.Clamp(0.1 * (totalGb > 0 ? totalGb : 16), 1.0, 1.5);
 
@@ -393,17 +402,19 @@ public static class SessionAnalysis
     {
         if (double.IsNaN(availGb) || availGb <= 0) return false;
         if (availGb < LowRamGb) return true;
-        return !double.IsNaN(pagesIn) && pagesIn >= pagesMin && availGb < TightRamGb(totalGb);
+        // Без файла подкачки Windows доставать из него нечего: прочитанные страницы — это файлы игры, и о нехватке памяти они не говорят.
+        return HasPagefile() && !double.IsNaN(pagesIn) && pagesIn >= pagesMin && availGb < TightRamGb(totalGb);
     }
 
     /// <summary>
     /// Windows действительно подкачивала память во время игры (замечание к сессии и «Файл подкачки»). Новые сессии — по замерам,
-    /// где подгрузка страниц и нехватка памяти совпали по времени (хотя бы два замера, 3 с). У старых сессий таких замеров нет —
+    /// где подгрузка страниц и нехватка памяти совпали по времени (хотя бы четыре замера, 6 с). У старых сессий таких замеров нет —
     /// тогда нужно подтверждение: просадка FPS или рывки, разобранные как нехватка памяти (там совпадение проверялось).
     /// </summary>
     public static bool PagingHurt(GameSession s)
     {
         if (s == null || !(s.MinRamGb > 0) || s.MinRamGb >= TightRamGb(TotalRamGb())) return false;
+        if (!(s.Pagefile ?? HasPagefile())) return false;          // файл подкачки выключен
         if (s.PagingSamples is int n) return n >= 4;
         return s.MaxPagesIn >= 1000 && (s.Dips?.Any(d => d?.Cause == "ram") == true || s.StutterKinds?.Any(k => k?.Kind == "memory") == true);
     }
@@ -452,6 +463,43 @@ public static class SessionAnalysis
     /// <summary>Версия правил, по которым собраны просадки, рывки и узкое место (2 — с 1.6).</summary>
     public const int RulesVersion = 2;
 
+    /// <summary>Сколько памяти оставалось — из самого текста просадки (другого места в старых записях нет). NaN — не сказано.</summary>
+    private static double FreeGbIn(string detail)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(detail ?? "", @"(\d+)[.,](\d+)\s*(ГБ|GB)");
+        return m.Success ? double.Parse(m.Groups[1].Value + "." + m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture) : double.NaN;
+    }
+
+    /// <summary>
+    /// Старые записи: «нехватка памяти», которую 1.5.0 вывела из чтения с диска (в том числе при выключенном файле подкачки), становится
+    /// «диском», а из настоящей убираются слова о файле подкачки.
+    /// </summary>
+    private static void ReconsiderMemory(GameSession s)
+    {
+        bool file = s.Pagefile ?? HasPagefile();
+        double enough = file ? TightRamGb(TotalRamGb()) : LowRamGb;
+        foreach (var d in s.Dips ?? new List<FpsDip>())
+        {
+            if (d.Cause != "ram") continue;
+            double free = FreeGbIn(d.Detail);
+            if (double.IsNaN(free)) free = s.MinRamGb;
+            if (free >= enough)
+            {
+                d.Cause = "disk";
+                d.Detail = L.F("Игра подгружала данные с диска (карту, текстуры). Памяти при этом хватало: свободно было {0:0.0} ГБ.", free);
+            }
+            else if (d.Detail != null && (d.Detail.Contains("файла подкачки") || d.Detail.Contains("page file")))
+                d.Detail = L.F("Свободной памяти оставалось {0:0.0} ГБ, и Windows читала данные с диска.", free);
+        }
+        var mem = s.StutterKinds?.FirstOrDefault(g => g.Kind == "memory");
+        if (mem != null && mem.Value >= enough)
+        {
+            var disk = s.StutterKinds.FirstOrDefault(g => g.Kind == "disk");
+            if (disk != null) { disk.Count += mem.Count; s.StutterKinds.Remove(mem); }
+            else { mem.Kind = "disk"; mem.Value = 0; }
+        }
+    }
+
     /// <summary>
     /// Пересмотреть выводы сессии, записанной по прежним правилам (до 1.6): просадки, которых не видно, «ограничивает процессор» при
     /// лимите FPS, рывки короче 20 мс, испорченные генерацией кадров плавность и худший 1 %. Повторный вызов ничего не меняет.
@@ -460,6 +508,7 @@ public static class SessionAnalysis
     {
         if (s == null || s.Rules >= RulesVersion) return false;
         s.Dips?.RemoveAll(d => !Noticeable(d));
+        ReconsiderMemory(s);
         if (s.BoundCpuPct > 0 && s.FpsSeries?.Length >= 40)
         {
             double cap = FpsCap(s.FpsSeries);
@@ -760,7 +809,7 @@ public static class SessionAnalysis
         "disk" when g.Value < 1 => L.T("В эти моменты диск был занят полностью: игра подгружала данные или диск читала другая программа. Если игра стоит на жёстком диске (HDD), перенесите её на SSD; закройте программы, которые пишут на диск во время игры (облако, торренты)."),
         "disk" => L.F("В эти моменты игра читала диск (до {0:0} МБ/с) или диск был занят полностью: игра подгружала данные. Если игра стоит на жёстком диске (HDD), перенесите её на SSD; закройте программы, которые пишут на диск во время игры (облако, торренты).", g.Value),
         "cpu" => L.F("Рывки совпали с пиками нагрузки процессора (до {0:0} %): одно ядро или весь процессор были заняты полностью. Закройте фоновые программы (кто мешал — ниже), снизьте настройки, которые нагружают процессор: дальность прорисовки, толпы, физику.", g.Value),
-        "memory" => L.F("Не хватало памяти: свободно оставалось {0:0.0} ГБ, Windows доставала данные из файла подкачки. Перед игрой закройте браузер и тяжёлые программы.", g.Value),
+        "memory" => L.F("Не хватало памяти: свободно оставалось {0:0.0} ГБ. Перед игрой закройте браузер и тяжёлые программы.", g.Value),
         "vram" => L.F("Видеопамять была заполнена ({0:0.0} ГБ): видеокарта подгружала текстуры через память компьютера. Снизьте качество текстур на одну ступень.", g.Value),
         _ => L.T("Датчики в эти моменты ничего необычного не показали: так бывает из-за самой игры или сервера."),
     };
