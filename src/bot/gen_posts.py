@@ -2,7 +2,7 @@ import io, os, re, json, sys
 root = sys.argv[1]
 md = io.open(root + '/promo/telegram/КАНАЛ.md', encoding='utf-8').read()
 blocks = re.findall(r"^### Пост (\d+) · ([^\n]+)\n```\n(.*?)```", md, re.S | re.M)
-assert len(blocks) == 14, len(blocks)
+assert len(blocks) == 22, len(blocks)
 def html(t):
     t = t.rstrip('\n').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
     return re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', t)
@@ -21,6 +21,14 @@ plan = {
  18: ('photo', 'overlay-16.jpg',  '2026-11-28T16:00:00Z'),  # 28.11 19:00 МСК — оверлей
  19: ('photo', 'zaryad-16.jpg',   '2026-11-29T10:00:00Z'),  # 29.11 13:00 МСК — заряд
  20: ('photo', 'drajvery.jpg',    '2026-11-29T16:00:00Z'),  # 29.11 19:00 МСК — драйверы
+ 21: ('photo', 'detali.jpg', '2026-11-30T10:00:00Z'),  # 30.11, 13:00 МСК
+ 22: ('text', None, '2026-11-30T16:00:00Z'),  # 30.11, 19:00 МСК
+ 23: ('photo', 'temperatura.jpg', '2026-12-01T10:00:00Z'),  # 01.12, 13:00 МСК
+ 24: ('text', None, '2026-12-01T16:00:00Z'),  # 01.12, 19:00 МСК
+ 25: ('photo', 'elektrichestvo.jpg', '2026-12-02T10:00:00Z'),  # 02.12, 13:00 МСК
+ 26: ('text', None, '2026-12-02T16:00:00Z'),  # 02.12, 19:00 МСК
+ 27: ('text', None, '2026-12-03T10:00:00Z'),  # 03.12, 13:00 МСК
+ 28: ('text', None, '2026-12-03T16:00:00Z'),  # 03.12, 19:00 МСК
 }
 out = []
 # бот публикует строго по порядку и ждёт первый пост из будущего — поэтому список идёт по времени

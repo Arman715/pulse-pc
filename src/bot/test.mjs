@@ -330,7 +330,7 @@ console.log("Посты канала по расписанию");
   const { POSTS, MEDIA } = _test;
   const fs = await import("node:fs");
   const strip = (t) => t.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-  ok(POSTS.length === 14, "14 постов в расписании (4–9 сняты 24.11; 13–20 — до выхода)");
+  ok(POSTS.length === 22, "22 поста в расписании (4–9 сняты 24.11; 13–28 — до выхода)");
   ok(POSTS.every((p, i) => i === 0 || Date.parse(p.at) >= Date.parse(POSTS[i - 1].at)), "посты идут по времени");
   ok(POSTS.every((p) => !p.media || (MEDIA[p.media] && fs.existsSync(new URL("./media/" + p.media, import.meta.url)))), "у каждого поста есть свой файл в media/");
   ok(POSTS.every((p) => validHtml(p.text)), "разметка всех постов корректна");
@@ -395,11 +395,11 @@ console.log("Посты канала по расписанию");
   ok(rest.map((c) => c.method).join() === "sendPhoto,sendPhoto", "после сбоя: «Новый вид всех разделов», затем «Подсветка»");
   ok(rest[0].body.photo.endsWith("/media/razdely-16.jpg") && rest[1].body.photo.endsWith("/media/podsvetka-16.jpg"), "картинки разделов и подсветки — новые");
   ok(!/ASUS, Gigabyte, ASRock, NZXT и Corsair пока нет/.test(rest[1].body.caption), "подсветка других марок описана как есть: добавлена, не проверена");
-  for (const [at, file] of [["2026-11-28T10:00:00Z", "otchet-16"], ["2026-11-28T16:00:00Z", "overlay-16"], ["2026-11-29T10:00:00Z", "zaryad-16"], ["2026-11-29T16:00:00Z", "drajvery"]]) {
+  for (const [at, file] of [["2026-11-28T10:00:00Z", "otchet-16"], ["2026-11-28T16:00:00Z", "overlay-16"], ["2026-11-29T10:00:00Z", "zaryad-16"], ["2026-11-29T16:00:00Z", "drajvery"], ["2026-11-30T10:00:00Z", "detali"], ["2026-11-30T16:00:00Z", null], ["2026-12-01T10:00:00Z", "temperatura"], ["2026-12-01T16:00:00Z", null], ["2026-12-02T10:00:00Z", "elektrichestvo"], ["2026-12-02T16:00:00Z", null], ["2026-12-03T10:00:00Z", null], ["2026-12-03T16:00:00Z", null]]) {
     calls = [];
     await worker.scheduled({ scheduledTime: Date.parse(at) }, e, {});
     const one = toChannel();
-    ok(one.length === 1 && one[0].method === "sendPhoto" && one[0].body.photo.endsWith(`/media/${file}.jpg`), `${at} — один пост с картинкой ${file}`);
+    ok(one.length === 1 && (file ? one[0].method === "sendPhoto" && one[0].body.photo.endsWith(`/media/${file}.jpg`) : one[0].method === "sendMessage"), `${at} — один пост${file ? " с картинкой " + file : ""}`);
   }
   ok(POSTS.filter((p) => Date.parse(p.at) >= Date.parse("2026-11-26T00:00:00Z")).every((p) => !p.text.includes("28 ноября") || p.id === "p16"), "28 ноября названо только в посте о переносе");
   ok(POSTS.every((p) => !/1 декабря/.test(p.text)), "новая дата нигде не названа");
