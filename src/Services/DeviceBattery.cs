@@ -27,6 +27,8 @@ public sealed class DeviceCharge
     public string Source { get; init; } = "";
     public string Note { get; init; } = "";
     public bool Known => Percent != null;
+    /// <summary>Читается по описанию протокола, на настоящем устройстве не проверено: рядом — «Сообщить».</summary>
+    public bool Untested { get; init; }
     /// <summary>VID:PID («046D:C547») и адрес Bluetooth — чтобы одно устройство из двух источников не показывалось дважды.</summary>
     internal string Hw { get; set; } = "";
     internal string Mac { get; set; } = "";
@@ -284,7 +286,8 @@ public static class DeviceBattery
         new() { Key = "demo:headset", Name = FriendlyName(DeviceKind.Headset, "HyperX Cloud III Wireless", ""), Kind = DeviceKind.Headset, Percent = 64, Charging = false, Source = L.F("протокол {0}", "HyperX") },
         new() { Key = "demo:mouse", Name = FriendlyName(DeviceKind.Mouse, "Logitech G Pro X Superlight", ""), Kind = DeviceKind.Mouse, Percent = 12, Charging = false, Source = "Logitech HID++" },
         new() { Key = "demo:pad", Name = FriendlyName(DeviceKind.Gamepad, "Xbox", ""), Kind = DeviceKind.Gamepad, Percent = 60, Approx = true, Charging = true, Source = L.T("Xbox (XInput)") },
-        new() { Key = "demo:razer", Name = FriendlyName(DeviceKind.Mouse, "Razer DeathAdder V3 Pro", ""), Kind = DeviceKind.Mouse, Percent = 81, Charging = false, Source = L.F("протокол {0}", "Razer") },
+        new() { Key = "demo:razer", Name = FriendlyName(DeviceKind.Mouse, "Razer DeathAdder V3 Pro", ""), Kind = DeviceKind.Mouse, Percent = 81, Charging = false, Source = L.F("протокол {0}", "Razer"), Hw = "1532:00B6", Untested = true, Note = VendorBattery.UntestedNote },
+        new() { Key = "demo:kb", Name = FriendlyName(DeviceKind.Keyboard, "AULA F87 Pro", ""), Kind = DeviceKind.Keyboard, Source = L.F("протокол {0}", "AULA"), Hw = "3554:FA09", Untested = true, Note = L.T("Устройство не ответило — наверное, спит или выключено. Включите его — заряд появится при следующем опросе.") + " " + VendorBattery.UntestedSilent },
     };
 
     /// <summary>Для оверлея: заряд гарнитуры, мыши и геймпада (заряжается).</summary>
@@ -411,6 +414,7 @@ public static class DeviceBattery
     public static string SuggestHwOf(DeviceCharge d)
     {
         string hw = HwOf(d);
+        if (d?.Untested == true) return hw;                        // читается по описанию — пригодится и «верно», и «неверно»
         if (hw == null || !int.TryParse(hw[..4], System.Globalization.NumberStyles.HexNumber, null, out int vid)
             || !int.TryParse(hw[5..], System.Globalization.NumberStyles.HexNumber, null, out int pid)) return null;
         if (KnownModels.ContainsKey((vid, pid))) return hw;        // протокол на этой модели не проверен (Lunacy) — данные всё ещё нужны
@@ -429,6 +433,24 @@ public static class DeviceBattery
             string.IsNullOrEmpty(cols) ? null : "HID: " + cols,
             L.T("Подключено: приёмник 2.4 ГГц / Bluetooth / провод — оставьте нужное"),
             L.T("Видно ли заряд в фирменной программе: да / нет"),
+            $"Pulse PC {Installer.Version}",
+        }.Where(x => x != null));
+    }
+
+    /// <summary>Текст для бота о непроверенной модели: что показала программа и верно ли это.</summary>
+    public static string ReportText(DeviceCharge d)
+    {
+        string hw = HwOf(d) ?? "";
+        collectionsByHw.TryGetValue(hw, out var cols);
+        return string.Join("\n", new[]
+        {
+            L.T("Заряд непроверенной модели:"),
+            d.Name,
+            "VID:PID " + hw,
+            d.Known ? L.F("Пульс ПК показывает: {0}", PercentText(d)) : L.T("Пульс ПК заряд не показывает"),
+            L.T("В фирменной программе: "),
+            string.IsNullOrEmpty(cols) ? null : "HID: " + cols,
+            L.T("Подключено: приёмник 2.4 ГГц / Bluetooth / провод — оставьте нужное"),
             $"Pulse PC {Installer.Version}",
         }.Where(x => x != null));
     }
@@ -1514,7 +1536,7 @@ public static class DeviceBattery
         }
         var fakeUnknown = new List<HidIface>
         {
-            H(0x1D57, 0xFA60, 1, 2, "2.4G Wireless Receiver"), H(0x1D57, 0xFA60, 0xFF02, 1, "2.4G Wireless Receiver"),   // приёмник неизвестной мыши
+            H(0x1D57, 0xFB61, 1, 2, "2.4G Wireless Receiver"), H(0x1D57, 0xFB61, 0xFF02, 1, "2.4G Wireless Receiver"),   // приёмник неизвестной мыши
             H(0x258A, 0x0049, 1, 6, "Gaming Keyboard"), H(0x258A, 0x0049, 0x0C, 1, "Gaming Keyboard"),                     // проводная клавиатура без служебного канала
             H(0x03F0, 0x028E, 1, 2, "HyperX Pulsefire Haste Wireless"), H(0x03F0, 0x028E, 0xFF00, 1),                       // марка известна — своя запись
             H(0x2F96, 0x0100, 1, 2, "BT Mouse", battery: true),                                                              // стандартный заряд — читается и так
@@ -1524,7 +1546,7 @@ public static class DeviceBattery
         };
         var unk = PickUnknown(fakeUnknown, new List<DeviceCharge> { new() { Key = "hid:03F0:028E", Name = "HyperX" } });
         Check($"незнакомые: {string.Join(", ", unk.Select(u => u.Hw + " " + u.Kind))}",
-              unk.Any(u => u.Hw == "1D57:FA60" && u.Kind == DeviceKind.Mouse) && unk.Any(u => u.Hw == "3434:0D10" && u.Kind == DeviceKind.Mouse)
+              unk.Any(u => u.Hw == "1D57:FB61" && u.Kind == DeviceKind.Mouse) && unk.Any(u => u.Hw == "3434:0D10" && u.Kind == DeviceKind.Mouse)
               && unk.Any(u => u.Hw == "0C45:8009" && u.Kind == DeviceKind.Other)
               && !unk.Any(u => u.Hw is "258A:0049" or "03F0:028E" or "2F96:0100" or "1462:7D98"));
         // Lunacy (отчёт из бота): приёмник мыши с кодом 3554:F53C — «Мышь Lunacy» с пояснением, даже без признаков беспроводного.
@@ -1536,8 +1558,12 @@ public static class DeviceBattery
               HwOf(new DeviceCharge { Key = "hid:03F0:028E" }) == "03F0:028E" && HwOf(new DeviceCharge { Key = "hid-bt:054c:0ce6" }) == "054C:0CE6"
               && HwOf(new DeviceCharge { Key = "logi:c547" }) == null);
         Check("«Предложить» — только если протокол не известен: HyperX Haste Wireless (протокол есть) — нет, неизвестный VID — да",
-              SuggestHwOf(new DeviceCharge { Key = "hid:03F0:028E" }) == null && SuggestHwOf(new DeviceCharge { Key = "hid:1D57:FA60" }) == "1D57:FA60"
+              SuggestHwOf(new DeviceCharge { Key = "hid:03F0:028E" }) == null && SuggestHwOf(new DeviceCharge { Key = "hid:1D57:FB61" }) == "1D57:FB61"
               && SuggestHwOf(new DeviceCharge { Key = "hid:046D:C547" }) == null);
+        var untested = new DeviceCharge { Key = "hid:1D57:FA60:123", Hw = "1D57:FA60", Name = "Attack Shark", Percent = 61, Untested = true };
+        Check("непроверенная модель: «Сообщить» есть и с зарядом, и без; в тексте — что показала программа",
+              SuggestHwOf(untested) == "1D57:FA60" && ReportText(untested) is var rt && rt.Contains("VID:PID 1D57:FA60") && rt.Contains("61")
+              && ReportText(new DeviceCharge { Hw = "1D57:FA60", Name = "Attack Shark", Untested = true }).Contains(L.T("Пульс ПК заряд не показывает")));
         Check("текст для бота: название, VID:PID, версия", SuggestText("Мышь R5 Ultra", "1D57:FA60") is var st && st.Contains("Мышь R5 Ultra") && st.Contains("VID:PID 1D57:FA60") && st.Contains("Pulse PC "));
 
         // issue #2: отключённые Bluetooth-устройства с последним известным зарядом в оверлей не попадают.

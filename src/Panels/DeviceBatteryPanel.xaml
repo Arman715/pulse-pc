@@ -21,6 +21,10 @@
                     </DockPanel>
                     <p:BatteryCell Percent="{Binding Percent}" Charging="{Binding Charging}" WarnPct="{Binding WarnPct}" CritPct="{Binding CritPct}" Margin="0,16,0,0"/>
                     <p:StateWord Text="{Binding State}" Kind="{Binding StateKind}" Margin="0,4,0,0" MinHeight="18" Visibility="{Binding StateVisibility}"/>
+                    <!-- Пояснение к заряду — во всю ширину карточки; у непроверенной модели рядом «Сообщить». -->
+                    <TextBlock Text="{Binding Note}" Style="{StaticResource Caption}" FontSize="12.5" Margin="0,6,0,0" Visibility="{Binding NoteVisibility}"/>
+                    <Button Style="{StaticResource Link}" Content="{Binding SuggestWord}" ToolTip="{Binding SuggestTip}" Click="Suggest_Click" HorizontalAlignment="Left"
+                            Margin="0,4,0,0" Visibility="{Binding SuggestVisibility}"/>
                 </StackPanel>
             </Border>
         </DataTemplate>
@@ -30,8 +34,8 @@
                 <DockPanel>
                     <!-- 1.6: «Предложить» — описание устройства разработчику через бота -->
                     <StackPanel DockPanel.Dock="Right" VerticalAlignment="Top" Margin="16,0,0,0" Visibility="{Binding SuggestVisibility}">
-                        <Button Content="Предложить" Click="Suggest_Click" ToolTip="Попросить добавить заряд этого устройства: откроется бот в Telegram"/>
-                        <Button Style="{StaticResource Link}" Content="как помочь" HorizontalAlignment="Right" Margin="0,6,0,0" Click="HowToHelp_Click"
+                        <Button Content="{Binding SuggestWord}" Click="Suggest_Click" ToolTip="{Binding SuggestTip}"/>
+                        <Button Style="{StaticResource Link}" Content="как помочь" HorizontalAlignment="Right" Margin="0,6,0,0" Click="HowToHelp_Click" Visibility="{Binding HowVisibility}"
                                 ToolTip="Справка: как записать, что фирменная программа отправляет устройству"/>
                     </StackPanel>
                     <p:GameIcon Geometry="{Binding Icon}" Tone="Neutral" DockPanel.Dock="Left" Margin="0,0,12,0"/>
@@ -106,8 +110,8 @@
                        Text="Причина — у каждого устройства в строке. Устройствам, протокол которых программа не знает, она запросов не отправляет: неизвестная команда могла бы сбить их настройки. Их заряд показывает фирменная программа."/>
             <TextBlock Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap"
                        Text="Хотите видеть заряд такого устройства здесь — нажмите «Предложить»: откроется наш бот в Telegram, а описание устройства уже будет в буфере обмена. По этим сообщениям мы добавляем новые модели."/>
-            <TextBlock x:Name="SuggestResult" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{DynamicResource Ink1}"/>
         </StackPanel>
+        <TextBlock x:Name="SuggestResult" Style="{StaticResource Caption}" Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{DynamicResource Ink1}"/>
 
         <local:SectionHead Title="Уведомления"/>
         <UniformGrid x:Name="NotifyGrid" Columns="2">

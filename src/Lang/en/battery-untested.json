@@ -1,0 +1,12 @@
+{
+  "Эта модель не проверена на настоящем устройстве. Если она включена, а заряд так и не появился — нажмите «Сообщить», исправим.": "This model has not been tested on a real device. If it is on and the level still does not appear, press Report and we will fix it.",
+  "Заряд непроверенной модели:": "Charge of an untested model:",
+  "Пульс ПК показывает: {0}": "Pulse PC shows: {0}",
+  "Пульс ПК заряд не показывает": "Pulse PC shows no charge",
+  "В фирменной программе: ": "In the vendor app: ",
+  "Сообщить": "Report",
+  "Написать нам, верно ли показан заряд: откроется бот в Telegram": "Tell us whether the level is right: a Telegram bot will open",
+  "Открываю бота в Telegram. Описание «{0}» уже в буфере обмена — вставьте его в чат (Ctrl+V), допишите, сколько показывает фирменная программа, и отправьте.": "Opening the Telegram bot. The description of “{0}” is on the clipboard: paste it into the chat (Ctrl+V), add what the vendor app shows, and send.",
+  "Часть моделей мы не могли проверить сами: заряд у них читается по описанию протокола. У таких устройств стоит пометка «Не проверено на настоящем устройстве» и ссылка «Сообщить». Если заряд неверный или не появился — нажмите её: описание скопируется, останется отправить его нашему боту в Telegram.": "Some models we could not test ourselves: their level is read by the protocol description. Such devices carry a “Not tested on a real device” note and a “Report” link. If the level is wrong or never appears, press it: the description is copied, and all that is left is to send it to our Telegram bot.",
+  "Не проверено на настоящем устройстве. Если заряд неверный — напишите нам.": "Not tested on a real device. If the level is wrong, let us know."
+}

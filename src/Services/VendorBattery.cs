@@ -58,6 +58,13 @@ internal static partial class VendorBattery
         public int MinMinutes;
         /// <summary>Не опрашивать, пока идёт игра (опрос прерывает звук).</summary>
         public bool NotInGame;
+        /// <summary>Ответ приходит в соседнюю коллекцию того же интерфейса (запрос — feature-отчётом в основную).</summary>
+        public ushort ReplyPage;
+        public int ReplyUsage = -1;
+        /// <summary>Номер устройства делят разные марки: спрашивать только при таком названии изделия.</summary>
+        public Func<string, bool> ProductOk;
+        /// <summary>Не служебная страница (меньше FF00), названная в описании протокола поимённо: не мышь, не клавиатура и не кнопки звука.</summary>
+        public bool NamedPage;
         /// <summary>Проверено этой программой на настоящем устройстве.</summary>
         public bool Tested;
         /// <summary>Марка уже в названии модели (общий протокол разных марок, Compx): к названию не добавляется.</summary>
@@ -75,6 +82,9 @@ internal static partial class VendorBattery
             return (InLen == 0 || d.InLen == InLen) && (OutLen == 0 || d.OutLen == OutLen) && (FeatLen == 0 || d.FeatLen == FeatLen);
         }
     }
+
+    internal static string UntestedNote => L.T("Не проверено на настоящем устройстве. Если заряд неверный — напишите нам.");
+    internal static string UntestedSilent => L.T("Эта модель не проверена на настоящем устройстве. Если она включена, а заряд так и не появился — нажмите «Сообщить», исправим.");
 
     /// <summary>Номер интерфейса USB из пути коллекции («…&amp;mi_03…»); −1 — в пути его нет (устройство с одним интерфейсом, Bluetooth).</summary>
     internal static int InterfaceOf(string path)
@@ -98,6 +108,8 @@ internal static partial class VendorBattery
         public string Problem { get; private set; }
 
         public bool Bluetooth { get; private init; }
+        /// <summary>Соседняя коллекция, куда приходит ответ (только чтение); null — ответ в этой же.</summary>
+        public Port Side { get; set; }
 
         private Port(SafeFileHandle h, bool io, bool readOnly, int inLen, int outLen, int featLen)
         {
@@ -188,6 +200,14 @@ internal static partial class VendorBattery
             return HidD_GetFeature(handle, buf, FeatLen) ? buf : null;
         }
 
+        /// <summary>Запрос (feature- или выходной отчёт) в эту коллекцию, ответ — входным отчётом соседней.</summary>
+        public byte[] AskSide(byte[] request, Func<byte[], bool> match, int timeoutMs = 1000, bool output = false)
+        {
+            if (Side == null) { Problem = "нет коллекции ответа"; return null; }
+            Side.Flush();
+            return (output ? Send(request) : SetFeature(request)) ? Side.Receive(match, timeoutMs) : null;
+        }
+
         /// <summary>Feature-запрос и ответ: отправить, подождать, читать, пока ответ не подойдёт (или не выйдет время).</summary>
         public byte[] AskFeature(byte[] request, byte replyId, Func<byte[], bool> match, int firstWaitMs, int stepMs, int tries)
         {
@@ -259,10 +279,10 @@ internal static partial class VendorBattery
     internal const int GameStartReadSec = 90;
 
     /// <summary>Марки, у которых программа знает свой протокол заряда.</summary>
-    internal static string BrandsText => string.Join(", ", Protocols.Select(p => p.Brand).Distinct());
+    internal static string BrandsText => string.Join(", ", Protocols.SelectMany(p => p.Brand.Split(" / ")).Where(b => b is not ("Compx" or "Rongyuan" or "IPI")).Distinct().OrderBy(b => b, StringComparer.OrdinalIgnoreCase));
 
     /// <summary>Устройство с таким VID:PID есть в известных протоколах (тогда оно не «незнакомое»).</summary>
-    internal static bool Knows(int vid, int pid) => Protocols.Any(p => p.Vid == vid && (p.Models == null || p.Models.Any(m => m.Pid == pid)));
+    internal static bool Knows(int vid, int pid) => Protocols.Any(p => p.Vid == vid && p.ProductOk == null && (p.Models == null || p.Models.Any(m => m.Pid == pid)));
 
     /// <summary>Один опрос всех известных устройств. inGame — идёт игра; quiet — проверка тишины в звуковом устройстве (для проверок — подставная).</summary>
     internal static List<DeviceCharge> Read(List<DeviceBattery.HidIface> hid, bool inGame, List<string> log, Func<string, bool?> quiet = null)
@@ -282,7 +302,8 @@ internal static partial class VendorBattery
                 var model = proto.Models?.First(m => m.Pid == iface.Pid);
                 var all = hid.Where(x => x.Group == iface.Group || (x.Vid == iface.Vid && x.Pid == iface.Pid)).ToList();
                 string product = all.Select(x => x.Product).FirstOrDefault(p => p.Length > 0) ?? "";
-                var kind = model?.Kind ?? DeviceBattery.KindFromCollections(all.Select(x => (x.UsagePage, x.Usage)), product);
+                if (proto.ProductOk != null && !proto.ProductOk(product.Trim())) { done.Remove(iface.Group); continue; }
+                var kind = model != null && model.Kind != DeviceKind.Other ? model.Kind : DeviceBattery.KindFromCollections(all.Select(x => (x.UsagePage, x.Usage)), product);
                 string hw = $"{proto.Vid:X4}:{iface.Pid:X4}";
                 // Геймпадов одной модели может быть два (вдвоём, по кабелю и по Bluetooth) — у каждого подключения своя строка.
                 string key = "hid:" + hw + (proto.Passive ? ":" + (uint)iface.Group.GetHashCode() : "");
@@ -291,7 +312,7 @@ internal static partial class VendorBattery
                 DeviceCharge Make(Reading r, string note) => new()
                 {
                     Key = key, Name = name, Kind = kind, Percent = r.Percent, Charging = r.Percent != null ? r.Charging : null, Approx = r.Approx,
-                    Source = L.F("протокол {0}", proto.Brand), Hw = hw,
+                    Source = L.F("протокол {0}", proto.Brand), Hw = hw, Untested = !proto.Tested,
                     // Заряд по напряжению (G435, Cloud Flight, Cloud Stinger Core) — пояснение, почему «≈», если другого пояснения нет.
                     Note = !string.IsNullOrEmpty(note) ? note : r.Approx && r.Percent != null ? DeviceBattery.VoltageNote : "",
                 };
@@ -322,6 +343,9 @@ internal static partial class VendorBattery
                         try
                         {
                             using var port = Port.Open(c, proto.FeatureOnly, proto.Passive);
+                            var side = proto.ReplyPage == 0 ? null : all.FirstOrDefault(x => x.UsagePage == proto.ReplyPage && (proto.ReplyUsage < 0 || x.Usage == proto.ReplyUsage) && InterfaceOf(x.Path) == InterfaceOf(c.Path));
+                            using var sidePort = side == null ? null : Port.Open(side, false, passive: true);
+                            port.Side = sidePort;
                             reading = proto.Read(port, c.Pid);
                             problem = port.Problem;
                         }
@@ -339,7 +363,7 @@ internal static partial class VendorBattery
                     lock (lastGood) lastGood.TryGetValue(key, out before);
                     reading = Smooth(reading, before?.Value, before == null ? 0 : (DateTime.Now - before.At).TotalHours);
                     lock (lastGood) lastGood[key] = new Last(reading, DateTime.Now);
-                    res.Add(Make(reading, proto.Tested ? null : L.T("Эта модель читается по описанию протокола — если заряд расходится с фирменной программой, напишите нам.")));
+                    res.Add(Make(reading, proto.Tested ? null : UntestedNote));
                     continue;
                 }
                 Last last;
@@ -354,7 +378,7 @@ internal static partial class VendorBattery
                     res.Add(Make(last.Value,
                         gameBlock ? L.F("Во время игры заряд этой гарнитуры не читается — показан на {0}, обновится после игры.", at)
                         : quietBlock ? L.F("Показан заряд на {0}: обновится в паузе, когда в гарнитуре стихнет звук (при чтении он прерывается на долю секунды).", at)
-                        : skip ? null : L.F("Устройство сейчас не отвечает (спит или выключено) — показан заряд {0} мин назад.", ago)));
+                        : skip ? proto.Tested ? null : UntestedNote : L.F("Устройство сейчас не отвечает (спит или выключено) — показан заряд {0} мин назад.", ago)));
                 }
                 else if (reading.Charging == true)
                     res.Add(Make(default, L.T("Заряжается — пока устройство на зарядке, процент оно не сообщает.")));
@@ -363,11 +387,11 @@ internal static partial class VendorBattery
                 else if (quietBlock)
                     res.Add(Make(default, L.T("Заряд прочитается в паузе, когда в гарнитуре стихнет звук: при чтении он прерывается на долю секунды.")));
                 else if (reading.Asleep)
-                    res.Add(Make(default, kind == DeviceKind.Mouse
+                    res.Add(Make(default, (kind == DeviceKind.Mouse
                         ? L.T("Мышь не ответила — наверное, спит. Пошевелите ею — заряд появится при следующем опросе.")
-                        : L.T("Устройство не ответило — наверное, спит или выключено. Включите его — заряд появится при следующем опросе.")));
+                        : L.T("Устройство не ответило — наверное, спит или выключено. Включите его — заряд появится при следующем опросе.")) + (proto.Tested ? "" : " " + UntestedSilent)));
                 else
-                    res.Add(Make(default, L.T("Устройство ответило, но заряд в ответе не указан.")));
+                    res.Add(Make(default, L.T("Устройство ответило, но заряд в ответе не указан.") + (proto.Tested ? "" : " " + UntestedSilent)));
             }
         }
         return res;

@@ -19,6 +19,9 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
         public Visibility BoltVisibility { get; init; } = Visibility.Collapsed;
         public string Name { get; init; } = "";
         public string Detail { get; init; } = "";
+        /// <summary>Пояснение под шкалой (напряжение, «не проверено»); пусто — строки нет.</summary>
+        public string Note { get; init; } = "";
+        public Visibility NoteVisibility => string.IsNullOrEmpty(Note) ? Visibility.Collapsed : Visibility.Visible;
         public string Value { get; init; } = "";
         public string State { get; init; } = "";
         public double Fill { get; init; }
@@ -31,9 +34,14 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
         public int WarnPct { get; init; } = DeviceBattery.WarnPct;
         public int CritPct { get; init; } = DeviceBattery.CriticalPct;
         public PkKind StateKind { get; init; }
-        public Visibility StateVisibility => string.IsNullOrEmpty(State) ? Visibility.Hidden : Visibility.Visible;
+        public Visibility StateVisibility => !string.IsNullOrEmpty(State) ? Visibility.Visible : string.IsNullOrEmpty(Note) ? Visibility.Hidden : Visibility.Collapsed;
         /// <summary>VID:PID для «Предложить» (заряд не читается); null — кнопки нет.</summary>
         public string SuggestHw { get; init; }
+        /// <summary>Непроверенная модель: вместо «Предложить» — «Сообщить», в буфер — что показала программа.</summary>
+        public DeviceCharge Report { get; init; }
+        public string SuggestWord => Report != null ? L.T("Сообщить") : L.T("Предложить");
+        public string SuggestTip => Report != null ? L.T("Написать нам, верно ли показан заряд: откроется бот в Telegram") : L.T("Попросить добавить заряд этого устройства: откроется бот в Telegram");
+        public Visibility HowVisibility => Report == null ? Visibility.Visible : Visibility.Collapsed;
         public Visibility SuggestVisibility => SuggestHw != null ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -151,7 +159,7 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
         {
             Icon = DeviceBattery.Icon(d.Kind),
             Name = d.Name,
-            Detail = string.Join(" · ", new[] { d.Source, d.Note }.Where(x => !string.IsNullOrEmpty(x))),
+            Detail = d.Source, Note = d.Note,
             Value = DeviceBattery.PercentText(d),
             Number = (d.Approx ? "≈\u00A0" : "") + (d.Percent ?? 0).ToString(L.Culture),
             Unit = "%",
@@ -161,6 +169,7 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
             Brush = (Brush)FindResource(d.Charging == true ? "Ink1" : d.Percent <= DeviceBattery.CriticalPct ? "Bad" : d.Percent <= DeviceBattery.WarnPct ? "Warn" : "Ink1"),
             BoltVisibility = d.Charging == true ? Visibility.Visible : Visibility.Collapsed,
             State = d.Charging == true ? L.T("заряжается") : DeviceBattery.IsLow(d) ? L.T("пора зарядить") : d.Approx ? L.T("примерно") : "",
+            Report = d.Untested ? d : null, SuggestHw = d.Untested ? DeviceBattery.SuggestHwOf(d) : null,
             StateKind = d.Charging == true ? PkKind.Good : DeviceBattery.IsLow(d) ? PkKind.Warn : PkKind.Neutral,
         }).ToList();
         NoneKnown.Visibility = scanned && known.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -169,7 +178,7 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
         {
             Icon = DeviceBattery.Icon(d.Kind), Name = d.Name,
             Detail = d.Note.Length > 0 ? d.Note : d.Source,
-            SuggestHw = DeviceBattery.SuggestHwOf(d),
+            SuggestHw = DeviceBattery.SuggestHwOf(d), Report = d.Untested ? d : null,
         })
         // Незнакомые устройства (1.6): марка не известна — программа видит устройство, но не знает, как спросить заряд.
         .Concat(DeviceBattery.Unrecognized.Select(u => new RowVm
@@ -211,7 +220,7 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
     {
         if ((sender as FrameworkElement)?.DataContext is not RowVm r || r.SuggestHw == null) return;
         bool copied = false;
-        try { Clipboard.SetText(DeviceBattery.SuggestText(r.Name, r.SuggestHw)); copied = true; } catch { }
+        try { Clipboard.SetText(r.Report != null ? DeviceBattery.ReportText(r.Report) : DeviceBattery.SuggestText(r.Name, r.SuggestHw)); copied = true; } catch { }
         try { Feedback.OpenTelegram(); }
         catch (Exception ex)
         {
@@ -220,7 +229,9 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
             SuggestResult.Visibility = Visibility.Visible;
             return;
         }
-        SuggestResult.Text = copied
+        SuggestResult.Text = copied && r.Report != null
+            ? L.F("Открываю бота в Telegram. Описание «{0}» уже в буфере обмена — вставьте его в чат (Ctrl+V), допишите, сколько показывает фирменная программа, и отправьте.", r.Name)
+            : copied
             ? L.F("Открываю бота в Telegram. Описание «{0}» уже в буфере обмена — вставьте его в чат (Ctrl+V), допишите, как подключено устройство, и отправьте.", r.Name)
             : L.T("Открываю бота в Telegram. Напишите там модель устройства и как оно подключено.");
         SuggestResult.Visibility = Visibility.Visible;
