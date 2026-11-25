@@ -74,8 +74,8 @@ public partial class MainWindow
         // считается рывком. «Просадок не было» при рывках читалось как «программа фризов не видит» (вопрос пользователя, 1.6).
         int stutters = s.Frames?.Median?.Length >= 2 ? s.Stutters ?? 0 : 0;
         SessDipsNone.Text = stutters > 0
-            ? L.F("Долгих просадок не было: FPS за секунду держался ровно. Но были короткие рывки — {0}: замирание на долю секунды почти не меняет FPS за секунду, поэтому их видно выше, на графике «Время кадра» (отметки рывков).", stutters)
-            : L.T("Резких просадок не было: FPS держался ровно.");
+            ? L.F("Заметных просадок FPS не было. Но были короткие рывки — {0}: замирание на долю секунды почти не меняет FPS за секунду, поэтому их видно выше, на графике «Время кадра» (отметки рывков).", stutters)
+            : L.T("Заметных просадок FPS не было.");
         // График кадров растянут на всю запись от начала до конца по часам (точки идут подряд, без вырезанного сна), и время
         // просадки (d.At) тоже по часам — доля считается от End − Start, а не от Duration (там только реально записанное время).
         double total = Math.Max(1, (s.End - s.Start).TotalSeconds);
@@ -88,7 +88,7 @@ public partial class MainWindow
             Length = L.F("{0:0.#} с", d.Seconds),
             Cause = CauseName(d.Cause),
             Detail = L.T(d.Detail),      // у старых сессий разбор записан по-русски
-            Culprits = d.Culprits is { Count: > 0 } ? L.F("В этот момент работали: {0}.", SessionCulprits.Describe(d.Culprits)) : "",
+            Culprits = d.Culprits?.Where(c => !SessionCulprits.PartOfSystem(c.Name)).ToList() is { Count: > 0 } who ? L.F("В этот момент работали: {0}.", SessionCulprits.Describe(who)) : "",
             CauseInk = d.Cause is "ram" or "gpu-heat" or "gpu-power" ? Palette.Warn : d.Cause == "unknown" ? Palette.Ink3 : Palette.Ink1,
         }).ToList();
     }
@@ -191,7 +191,7 @@ public partial class MainWindow
         bool heat = s.GpuThermalLimitPct >= SessionAnalysis.ThrottleNotePct || s.GpuHardLimitPct >= SessionAnalysis.ThrottleNotePct || s.CpuSlowPct >= SessionAnalysis.CpuSlowNotePct;
         SessClockSummary.Text = head + (heat
             ? L.T("Частоты сбрасывались — это стоит проверить, подробности в выводах ниже.")
-            : L.T("Частоты не сбрасывались. Упор в лимит питания — нормальная работа видеокарты: она разгоняется, пока хватает питания."));
+            : L.T("Заметных снижений частоты не было. Упор в лимит питания — нормальная работа видеокарты: она разгоняется, пока хватает питания."));
 
         var bars = new List<BarVm>();
         void Add(string label, double? pct, double warnFrom, Brush warnInk)
@@ -227,7 +227,7 @@ public partial class MainWindow
         SessSrvPing.Value = s.ServerPingMs ?? double.NaN;
         SessSrvJitter.Value = s.ServerJitterMs ?? double.NaN;
         SessSrvLoss.Value = s.ServerLossPct ?? double.NaN;
-        SessSrvLoss.Foreground = s.ServerLossPct >= 2 ? Palette.Warn : Palette.Ink1;
+        SessSrvLoss.Foreground = SessionAnalysis.LossTrouble(s) ? Palette.Warn : Palette.Ink1;
         SessSrvGaps.Value = s.NetGaps ?? double.NaN;
         SessSrvGaps.Foreground = SessionAnalysis.NetTrouble(s) ? Palette.Warn : Palette.Ink1;
         SessSrvMaxGap.Value = s.NetMaxGapSec ?? double.NaN;
@@ -236,18 +236,20 @@ public partial class MainWindow
         if (s.ServerPingBlocked)
             notes.Add(L.T("Сервер не отвечает на пинг — многие игровые серверы так настроены, это нормально. Качество связи оценено по обрывам в потоке данных от него."));
         else if (s.ServerPingMs > 0 && s.AvgPingMs > 0 && s.ServerPingMs - s.AvgPingMs >= 30)
-            notes.Add(L.F("До сервера на {0:0} мс дольше, чем до ближайшего узла интернета: сервер далеко. Если в игре можно выбрать регион — выберите ближайший.", s.ServerPingMs - s.AvgPingMs));
+            notes.Add(L.F("До сервера на {0:0} мс дольше, чем до ближайшего узла интернета: похоже, сервер далеко. Если в игре можно выбрать регион — выберите ближайший.", s.ServerPingMs - s.AvgPingMs));
         if (SessionAnalysis.NetTrouble(s))
-            notes.Add(s.LossPct >= 2 || s.JitterMs >= 20
-                ? L.T("Обрывы совпали с перебоями вашего подключения — подробности на вкладке «Сеть».")
-                : L.T("Ваше подключение в это время работало нормально — обрывы на стороне сервера или по пути до него."));
+            notes.Add(SessionAnalysis.LossTrouble(s) || SessionAnalysis.JitterTrouble(s)
+                ? L.T("За игру были перебои и в вашем подключении к интернету — подробности на вкладке «Сеть».")
+                : L.T("Ваше подключение к интернету за игру в среднем работало нормально — вероятнее, дело в сервере или в пути до него."));
         else if (s.NetGaps > 0)
-            notes.Add(L.T("Были редкие короткие паузы в данных от сервера: так бывает при смене карты и в лобби."));
+            notes.Add(s.NetMaxGapSec >= 2
+                ? L.F("Были паузы в данных от сервера, самая долгая — {0:0.0} с. Так бывает при смене карты; если игра в этот момент замирала, дело в сервере или связи с ним.", s.NetMaxGapSec)
+                : L.T("Были редкие короткие паузы в данных от сервера: так бывает при смене карты и в лобби."));
         else if (s.NetGaps != null)
-            notes.Add(L.T("Поток данных от сервера шёл ровно, без обрывов."));
+            notes.Add(L.T("Пауз в данных от сервера не было."));
         SessServerNote.Text = string.Join(" ", notes);
         // Точка у вывода: связь ровная — зелёная, обрывы — охрой; без оценки обрывов — серая.
-        SessServerDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, SessionAnalysis.NetTrouble(s) ? "Warn" : s.NetGaps != null ? "Good" : "Ink3");
+        SessServerDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, SessionAnalysis.NetTrouble(s) ? "Warn" : s.NetGaps != null && !(s.NetMaxGapSec >= 2) ? "Good" : "Ink3");
         SessServerDot.Visibility = notes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -276,11 +278,11 @@ public partial class MainWindow
             WeekSessions.Value = w.Sessions;
             WeekDips.Value = w.Dips;
             WeekTemp.Value = w.MaxTemp;
-            WeekTemp.Foreground = w.MaxTemp >= SessionAnalysis.HotMaxTempC(LaptopCheck.Applies) ? Palette.Warn : Palette.Ink1;
+            WeekTemp.Foreground = w.Hot ? Palette.Warn : Palette.Ink1;
             double hot = SessionAnalysis.HotMaxTempC(LaptopCheck.Applies);
             WeekTempBar.Value = w.MaxTemp / 100;
             WeekTempBar.Marker = hot / 100;
-            WeekTempBar.Kind = w.MaxTemp >= hot ? PkKind.Warn : PkKind.Neutral;
+            WeekTempBar.Kind = w.Hot ? PkKind.Warn : PkKind.Neutral;
         }
         // Доля времени каждой игры — полосой (по тем же дням недели, что и в сводке).
         var hours = sessions.Where(x => x.Start >= w.From.Date && x.Start < w.To.Date.AddDays(1))

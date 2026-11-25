@@ -24,6 +24,43 @@ public class FpsResult
     public double GenFactor = 1;
     /// <summary>FPS самой игры без сгенерированных кадров (NaN — генерации не было или её не видно).</summary>
     public double AppAvg = double.NaN;
+    /// <summary>Время каждого кадра в десятых долях миллисекунды, по секундам (FrameSecond.First); null — запись слишком длинная.</summary>
+    public ushort[] FrameLog;
+    /// <summary>То же по времени на экране (нужно при генерации кадров).</summary>
+    public ushort[] DisplayLog;
+    /// <summary>Была генерация кадров: 1 % и обычный кадр считаются по экрану.</summary>
+    public bool ByDisplay;
+    /// <summary>Секунды самой игры: без меню, загрузок и свёрнутого окна (заполняет SessionAnalysis.ApplyFrames).</summary>
+    public List<FrameSecond> Play;
+    public List<FrameSpike> PlaySpikes;
+    public bool PlaySoft;
+
+    /// <summary>Средний FPS, худший 1 % и 0,1 %, обычный и худший кадр — по кадрам выбранных секунд. null — кадров мало.</summary>
+    public (double Avg, double Low1, double Low01, double MedianMs, double P99Ms, long Stutters, double Minutes, double GenFactor)? Summarize(List<FrameSecond> seconds, bool soft = false)
+    {
+        var FrameLog = ByDisplay && DisplayLog != null ? DisplayLog : this.FrameLog;
+        if (FrameLog == null || seconds == null) return null;
+        var hist = new int[65536];
+        long n = 0, stutters = 0, app = 0;
+        double sum = 0;
+        foreach (var s in seconds)
+        {
+            if (s.First < 0 || s.First + s.Frames > FrameLog.Length) return null;
+            for (int i = s.First; i < s.First + s.Frames; i++) { hist[FrameLog[i]]++; sum += FrameLog[i] / 10.0; n++; }
+            stutters += s.Stutters + (soft ? s.Soft : 0);
+            app += s.AppFrames;
+        }
+        if (n < 300 || sum <= 0) return null;
+        double Ms(double p)
+        {
+            long target = (long)Math.Ceiling(n * p), seen = 0;
+            for (int i = 0; i < hist.Length; i++) { seen += hist[i]; if (seen >= target) return Math.Max(0.1, i / 10.0); }
+            return 0;
+        }
+        double p99 = Ms(0.99);
+        return (1000.0 * n / sum, 1000 / p99, 1000 / Ms(0.999), Ms(0.5), p99, stutters, seconds.Count / 60.0, ByDisplay && app > 0 ? Math.Round((double)n / app, 1) : 1);
+    }
+
     /// <summary>Итог без первых N минут записи (N — номер по порядку, с единицы): для «Не учитывать начало».</summary>
     public List<FpsHead> Heads = new();
 }
@@ -44,6 +81,14 @@ public struct FrameSecond
     public DateTime At;
     public int Frames, Stutters;
     public float P50, P99, Max;
+    /// <summary>Где в FpsResult.FrameLog лежат кадры этой секунды (−1 — не сохранены).</summary>
+    public int First;
+    /// <summary>В эту секунду игра была не на переднем плане.</summary>
+    public bool Away;
+    /// <summary>Рывки, пока игра была не на переднем плане или в неё только что вернулись: считаются, только если признак ненадёжен.</summary>
+    public int Soft;
+    /// <summary>Кадров нарисовала сама игра (без сгенерированных).</summary>
+    public int AppFrames;
 }
 
 /// <summary>Рывок: кадр, который шёл заметно дольше обычного.</summary>
@@ -51,6 +96,8 @@ public struct FrameSpike
 {
     public DateTime At;
     public float Ms, NormalMs;
+    /// <summary>Игра была не на переднем плане (или в неё только что вернулись).</summary>
+    public bool Soft;
 }
 
 /// <summary>Кадры за последние секунды (для оверлея): сколько кадров в окне, худший 1 % и обычный FPS, время кадра по отрезкам, мс.</summary>
@@ -157,7 +204,7 @@ public sealed class FpsCapture
     private int secStutters;
     private long stutters;
     /// <summary>Больше рывков поштучно не хранится (дальше они только считаются).</summary>
-    public const int MaxSpikes = 4000;
+    public const int MaxSpikes = 20000;
 
     // Скользящее окно для оверлея (1.5): время последних кадров в кольце. На итог записи не влияет.
     // 32 768 кадров — это 30 с даже при 1000 FPS; памяти — около 400 КБ на запись.
@@ -175,6 +222,9 @@ public sealed class FpsCapture
     public static bool IsStutter(double ms, double normalMs) => normalMs > 0 && ms >= MinStutterMs && ms >= 2 * normalMs && ms - normalMs >= 8;
     public const double MinStutterMs = 20;
 
+    private double runFrom = -1, runAt;
+    private float runMs, runNormal;
+
     /// <summary>До этого времени кадров рывки не считаются: игра свёрнута или в неё только что вернулись, либо кадров долго не было (загрузка).</summary>
     private double calmUntil = double.NegativeInfinity;
 
@@ -184,7 +234,7 @@ public sealed class FpsCapture
     /// <summary>Единицы времени оказались другими: все отсчёты начинаются заново со следующего кадра (под замком gate).</summary>
     private void RestartClock()
     {
-        calmUntil = double.NegativeInfinity;
+        calmUntil = double.NegativeInfinity; runFrom = -1; frameLog.Clear(); displayLog.Clear(); secDisplay.Clear(); secAway = false; secSoft = secApp = 0; awayUntil = double.NegativeInfinity; softStutters = 0;
         tBase = statSecStart = bucketStart = secondStart = double.NaN;
         bucketFrames = secondFrames = secondAppFrames = 0;
         recentCount = recentPos = 0;
@@ -195,16 +245,59 @@ public sealed class FpsCapture
     private DateTime Wall(double t) => wallBase.AddSeconds(t - tBase);
 
     /// <summary>Свернуть накопленную секунду в обычное, худшее и максимальное время кадра.</summary>
+    // Кадры целиком (по 2 байта): после игры меню, загрузки и свёрнутое окно вычитаются точно. 8 млн кадров — 32 МБ, это 9 часов при 240 FPS.
+    private const int MaxLog = 8_000_000;
+    private readonly List<ushort> frameLog = new(), displayLog = new();
+    private readonly List<float> secDisplay = new(512);
+    private bool secAway;
+    private int secSoft, secApp;
+    private long softStutters;
+    /// <summary>До этого времени рывки помечаются: игра свёрнута или в неё только что вернулись.</summary>
+    private double awayUntil = double.NegativeInfinity;
+    private double runSum;
+    private int runCount;
+    private bool runSoft;
+    private long winFrames, winGen, winSim;
+
+    private void AddSpike(double at, float ms, float normal, bool soft)
+    {
+        if (soft) { softStutters++; secSoft++; } else { stutters++; secStutters++; }
+        if (spikes.Count < MaxSpikes) spikes.Add(new FrameSpike { At = Wall(at), Ms = ms, NormalMs = normal, Soft = soft });
+    }
+
+    /// <summary>
+    /// Закончилась череда долгих кадров. Замирание из нескольких кадров — один рывок. Если кадры оставались одинаково долгими дольше
+    /// полусекунды, это переход на другой FPS (меню с лимитом, тяжёлая сцена), а не рывок; но когда один кадр заметно длиннее остальных,
+    /// это замирание, после которого игра догоняла, — оно считается.
+    /// </summary>
+    private void EndRun(double until)
+    {
+        if (runFrom < 0) return;
+        double others = runCount > 1 ? (runSum - runMs) / (runCount - 1) : 0;
+        if (until - runFrom <= Math.Max(0.5, runMs / 1000 + 0.2) || (runMs >= 100 && runMs >= 3 * others))
+            AddSpike(runAt, runMs, runNormal, runSoft);
+        runFrom = -1;
+    }
+    private static ushort Tenths(float ms) => (ushort)Math.Clamp(Math.Round(ms * 10), 1, 65535);
+
     private void FlushSecond()
     {
         int n = secFrames.Count;
-        if (n == 0 || double.IsNaN(statSecStart)) { secFrames.Clear(); secStutters = 0; return; }
+        if (n == 0 || double.IsNaN(statSecStart)) { secFrames.Clear(); secDisplay.Clear(); secStutters = secSoft = secApp = 0; return; }
         secFrames.Sort();
         float p50 = secFrames[n / 2], p99 = secFrames[Math.Clamp((int)Math.Ceiling(n * 0.99) - 1, 0, n - 1)], max = secFrames[n - 1];
-        perSecond.Add(new FrameSecond { At = Wall(statSecStart), Frames = n, Stutters = secStutters, P50 = p50, P99 = p99, Max = max });
+        int first = frameLog.Count + n <= MaxLog ? frameLog.Count : -1;
+        secDisplay.Sort();
+        if (first >= 0)
+        {
+            foreach (float f in secFrames) frameLog.Add(Tenths(f));
+            foreach (float f in secDisplay) displayLog.Add(Tenths(f));
+        }
+        perSecond.Add(new FrameSecond { At = Wall(statSecStart), Frames = n, Stutters = secStutters, P50 = p50, P99 = p99, Max = max, First = first, Away = secAway, Soft = secSoft, AppFrames = secApp });
+        secAway = false;
         // Обычное время кадра — по секундам, где кадров достаточно: секунда загрузки с двумя кадрами меркой не служит.
         if (n >= 10) refMedian = p50;
-        secFrames.Clear(); secStutters = 0;
+        secFrames.Clear(); secDisplay.Clear(); secStutters = secSoft = secApp = 0;
     }
 
     /// <summary>FPS за последнюю секунду (NaN, пока данных нет).</summary>
@@ -413,6 +506,13 @@ public sealed class FpsCapture
             // Генерация — когда кадров на экране хотя бы в 1,6 раза больше, чем нарисовала игра (×2, ×3, ×4).
             bool byType = genRows >= 0.25 * frames;
             bool byReflex = simRows >= 30 && frames >= 1.6 * simRows;
+            // И по последней тысяче кадров: после долгого меню без генерации доля за всю запись узнавала бы её на много минут позже.
+            if (frames - winFrames >= 1200)
+            {
+                long df = frames - winFrames, dg = genRows - winGen, ds = simRows - winSim;
+                if (dg >= 0.25 * df || (ds >= 30 && df >= 1.6 * ds)) byType = true;
+                winFrames = frames; winGen = genRows; winSim = simRows;
+            }
             if (byType || byReflex) genMode = true;
         }
         double dms = double.NaN;
@@ -431,6 +531,7 @@ public sealed class FpsCapture
                 bucketFrames = secondFrames = 0;
                 // Пауза в кадрах (игра свёрнута, загрузка) — отдельной отметкой; секунда до неё закрывается, после — начинается заново.
                 double tp = !double.IsNaN(stamp) ? stamp : clock + ms / 1000.0;
+                if (!double.IsNaN(tBase)) EndRun(tp - ms / 1000.0);
                 FlushSecond();
                 statSecStart = double.NaN;
                 if (!double.IsNaN(tBase) && pauses.Count < 500) pauses.Add((Wall(tp - ms / 1000.0), Wall(tp)));
@@ -465,15 +566,26 @@ public sealed class FpsCapture
             if (double.IsNaN(tBase)) { tBase = t; wallBase = Clock(); }
             if (double.IsNaN(statSecStart)) statSecStart = t;
             if (t - statSecStart >= 1) { FlushSecond(); statSecStart = t; }
-            if (ms >= 2000) calmUntil = t + 2;          // кадра не было дольше 2 с — загрузка уровня
             secFrames.Add((float)ms);
-            // Свёрнутая игра сама режет FPS, а первые секунды после возврата и после загрузки рваные у любой игры — это не рывки.
-            if (Away) calmUntil = t + 2;
-            if (t >= calmUntil && ms < 2000 && IsStutter(ms, refMedian))
+            secDisplay.Add((float)(double.IsNaN(dms) ? ms : dms));
+            if (app) secApp++;
+            if (Away) { secAway = true; awayUntil = t + 2; }
+            bool soft = t < awayUntil;
+            if (ms >= 2000 && refMedian > 0)
             {
-                stutters++; secStutters++;
-                if (spikes.Count < MaxSpikes) spikes.Add(new FrameSpike { At = Wall(t), Ms = (float)ms, NormalMs = refMedian });
+                // Кадров не было дольше 2 с: отметка на графике и один рывок (если это загрузка, он отпадёт при разборе). Рваные кадры
+                // сразу после — игра догоняет, отдельными рывками не считаются.
+                EndRun(t - ms / 1000);
+                AddSpike(t, (float)ms, refMedian, soft);
+                if (pauses.Count < 500) pauses.Add((Wall(t - ms / 1000), Wall(t)));
+                calmUntil = t + 2;
             }
+            else if (t >= calmUntil && IsStutter(ms, refMedian))
+            {
+                if (runFrom < 0) { runFrom = t - ms / 1000; runAt = t; runMs = 0; runSum = 0; runCount = 0; runNormal = refMedian; runSoft = soft; }
+                runMs = Math.Max(runMs, (float)ms); runSum += ms; runCount++;
+            }
+            else EndRun(t - ms / 1000);
 
             if (double.IsNaN(bucketStart)) bucketStart = t;
             if (t - bucketStart >= 5)
@@ -574,13 +686,17 @@ public sealed class FpsCapture
         {
             if (frames < 300 || sumMs <= 0) return null;
             var seconds = perSecond.ToList();
+            var log = frameLog;
+            List<ushort> tail = new(), tailDisplay = new();
             if (secFrames.Count > 0 && !double.IsNaN(statSecStart))
             {
                 // Незаконченная секунда — копией, без изменения состояния: Result() вызывается и посреди записи (выход из программы).
                 var copy = secFrames.ToList();
                 copy.Sort();
                 int n = copy.Count;
-                seconds.Add(new FrameSecond { At = Wall(statSecStart), Frames = n, Stutters = secStutters, P50 = copy[n / 2],
+                foreach (float f in copy) tail.Add(Tenths(f));
+                foreach (float f in secDisplay.OrderBy(x => x)) tailDisplay.Add(Tenths(f));
+                seconds.Add(new FrameSecond { At = Wall(statSecStart), Frames = n, Stutters = secStutters, P50 = copy[n / 2], First = log.Count, Away = secAway, Soft = secSoft, AppFrames = secApp,
                                               P99 = copy[Math.Clamp((int)Math.Ceiling(n * 0.99) - 1, 0, n - 1)], Max = copy[n - 1] });
             }
             // Только кадры «в игре», если их большинство (признак переднего плана надёжен) и были кадры в фоне.
@@ -618,6 +734,9 @@ public sealed class FpsCapture
             return new FpsResult
             {
                 Heads = withoutHead,
+                FrameLog = perSecond.Any(x => x.First < 0) ? null : log.Concat(tail).ToArray(),
+                DisplayLog = perSecond.Any(x => x.First < 0) ? null : displayLog.Concat(tailDisplay).ToArray(),
+                ByDisplay = disp,
                 Frames = frames,
                 Avg = 1000.0 * count / (focus ? sumMsFocus : sumMs),
                 Low1 = FpsAtPercentile(lowHist, lowCount, 0.99),
@@ -625,7 +744,7 @@ public sealed class FpsCapture
                 Series = series.ToArray(),
                 PerSecond = seconds,
                 Spikes = spikes.ToList(),
-                Stutters = stutters,
+                Stutters = stutters + (focus || framesFocus == frames ? 0 : softStutters),
                 MedianMs = MsAtPercentile(lowHist, lowCount, 0.5),
                 P99Ms = MsAtPercentile(lowHist, lowCount, 0.99),
                 Pauses = pauses.ToList(),

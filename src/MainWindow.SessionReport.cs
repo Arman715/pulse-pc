@@ -147,7 +147,7 @@ public partial class MainWindow
         SessIgpuBlock.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show) return;
         SessIgpuTitle.Text = L.F("Игра шла на встроенной графике — {0}", s.GpuUsed);
-        SessIgpuText.Text = L.F("В компьютере есть видеокарта {0}, но эту игру рисовала встроенная графика процессора. Она в разы слабее — отсюда низкий FPS и рывки.", s.GpuIdle);
+        SessIgpuText.Text = L.F("В компьютере есть видеокарта {0}, но эту игру рисовала встроенная графика процессора. Обычно она слабее, и FPS с ней ниже.", s.GpuIdle);
         SessIgpuHow.Text = s.GpuHybrid == true
             ? L.T("Как переключить: Параметры Windows → Система → Дисплей → Графика → выберите игру (или «Добавить» и её файл .exe) → «Высокая производительность». То же можно в панели видеокарты: NVIDIA — «Управление параметрами 3D» → «Программные настройки» → «Высокопроизводительный процессор NVIDIA»; AMD — AMD Software → «Игры». Затем перезапустите игру.")
             : L.T("Скорее всего, кабель монитора включён в разъём материнской платы, а не видеокарты: тогда игры идут на встроенной графике. Переключите кабель в разъём видеокарты — он ниже, в горизонтальной планке на задней стенке. Если кабель уже в видеокарте: Параметры Windows → Система → Дисплей → Графика → игра → «Высокая производительность».");
@@ -198,7 +198,7 @@ public partial class MainWindow
         SessFrameShade.Set(share);
         SkipNote.Text = minutes == 0 ? L.T("Заставки, загрузка и сборка шейдеров портят средний FPS и худший 1 %. Запись не меняется: вернуть всё можно кнопкой «Нет».")
             : !applied ? L.F("Если не учитывать {0}, осталось бы меньше двух минут — учтена вся запись.", Fmt.Plural(minutes, "минута", "минуты", "минут"))
-            : (estimate ? L.F("Не учтено в начале: {0}. Это оценка: сессия записана до версии 1.6, точного худшего 1 % по частям в ней нет.", Fmt.Plural(minutes, "минута", "минуты", "минут"))
+            : (estimate ? L.F("Не учтено в начале: {0}. Это оценка: точного худшего 1 % по частям в этой записи нет.", Fmt.Plural(minutes, "минута", "минуты", "минут"))
                         : L.F("Не учтено в начале: {0}. FPS, худший 1 %, плавность, рывки и просадки — без них.", Fmt.Plural(minutes, "минута", "минуты", "минут")))
               + " " + L.T("Температура, память и сеть — за всю запись.");
     }
@@ -277,8 +277,9 @@ public partial class MainWindow
         int n = s.Stutters ?? 0;
         string head = s.Smoothness is double sm ? L.F("Плавность {0:0} из 100.", sm) + " " : "";
         SessSmoothText.Text = head + L.F("Обычный кадр — {0:0.0} мс, худший 1 % кадров — {1:0.0} мс (в {2:0.0} раза дольше).", f.MedianMs, f.P99Ms, ratio) + " "
-            + (n == 0 ? L.T("Рывков не было.")
-                      : L.F("Рывков — {0} за {1}, это {2:0.#} в минуту.", n, Fmt.Duration(TimeSpan.FromMinutes(f.PlayMinutes)), s.StutterPerMin ?? 0));
+            + (s.Stutters == null ? "" : n == 0 ? L.T("Рывков не было.")
+                      : L.F("Рывков — {0} за {1}, это {2:0.#} в минуту.", n, Fmt.Duration(TimeSpan.FromMinutes(f.PlayMinutes)), s.StutterPerMin ?? 0))
+            + (s.IdleMinutes >= 0.5 ? " " + L.F("Меню, загрузки и свёрнутая игра ({0}) в FPS, худший 1 % и плавность не входят.", Fmt.Duration(TimeSpan.FromMinutes(s.IdleMinutes.Value))) : "");
         SessSmoothRule.Text = SessionAnalysis.SmoothnessRule();
     }
 
@@ -290,16 +291,16 @@ public partial class MainWindow
         switch (e.Kind)
         {
             case "minimized": return L.F("Игра была свёрнута или в фокусе было другое окно — {0}.", dur);
-            case "pause": return L.F("Кадров не было {0}: загрузка или пауза в игре.", dur);
+            case "pause": return L.F("Кадров не было {0}: загрузка, пауза или замирание игры.", dur);
             case "driver": return L.T("Сброс драйвера видеокарты (событие Windows 4101): экран на миг гас, драйвер перезапустился.");
-            case "ping": return L.F("Скачок пинга до {0:0} мс ({1}).", e.Value, dur);
+            case "ping": return L.F("Скачок пинга до интернета: {0:0} мс ({1}).", e.Value, dur);
             default:
                 string who = SessionCulprits.Pretty(e.Name);
                 bool disk = e.DiskMBs >= 30, cpu = e.Cpu >= 15 || !disk;
                 // Защитник Windows называется только по имени процесса: его настройки программа не читает.
-                string what = SessionCulprits.IsDefender(e.Name) && disk ? L.F("Защитник Windows проверял файлы ({0})", SessionCulprits.Load(e.Cpu, e.DiskMBs))
-                    : disk && cpu ? L.F("Процессор и диск занимал {0} ({1}, {2})", who, SessionCulprits.Pct(e.Cpu), SessionCulprits.MBs(e.DiskMBs))
-                    : disk ? L.F("Диск занимал {0} ({1})", who, SessionCulprits.MBs(e.DiskMBs))
+                string what = SessionCulprits.IsDefender(e.Name) && disk ? L.F("Защитник Windows читал файлы ({0})", SessionCulprits.Load(e.Cpu, e.DiskMBs))
+                    : disk && cpu ? L.F("{0}: процессор {1}, чтение и запись {2}", who, SessionCulprits.Pct(e.Cpu), SessionCulprits.MBs(e.DiskMBs))
+                    : disk ? L.F("{0}: чтение и запись файлов {1}", who, SessionCulprits.MBs(e.DiskMBs))
                     : L.F("Процессор занимал {0} ({1})", who, SessionCulprits.Pct(e.Cpu));
                 return what + (inDip ? L.T(" — в момент просадки FPS.") : ".");
         }
@@ -307,7 +308,11 @@ public partial class MainWindow
 
     private void ShowEvents(GameSession s)
     {
-        var events = s.Events ?? new List<SessionEvent>();
+        // Скачки пинга — только там, где игра и правда обменивалась данными с сервером: в одиночной игре они ни на что не влияют.
+        var events = (s.Events ?? new List<SessionEvent>()).Where(e => e.Kind != "ping" || !string.IsNullOrEmpty(s.Server)).ToList();
+        // Что работало, пока игра была свёрнута, на неё не влияло; драйвер, вывод кадров и ядро системы работают на саму игру.
+        bool Minimized(SessionEvent c) => events.Any(m => m.Kind == "minimized" && c.At >= m.At.AddSeconds(-2) && c.At <= m.At.AddSeconds(m.Seconds + 2));
+        events = events.Where(e => e.Kind != "culprit" || (!SessionCulprits.PartOfSystem(e.Name) && !Minimized(e))).ToList();
         double total = Math.Max(1, (s.End - s.Start).TotalSeconds);
         double U(DateTime t) => Math.Clamp((t - s.Start).TotalSeconds / total, 0, 1);
         bool strip = events.Count > 0 && SessFpsChartBlock.Visibility == Visibility.Visible;
@@ -364,7 +369,7 @@ public partial class MainWindow
     }
 
     // ================================================================== фоновые программы
-    private static bool Heavy(Culprit c) => c.Cpu >= 5 || c.DiskMBs >= 10;
+    private static bool Heavy(Culprit c) => (c.Cpu >= 5 || c.DiskMBs >= 10) && !SessionCulprits.PartOfSystem(c.Name);
 
     private void ShowBackground(GameSession s)
     {
@@ -534,7 +539,7 @@ public partial class MainWindow
         double hot = SessionAnalysis.HotMaxTempC(LaptopCheck.Applies);
         SessMaxTempBar.Value = s.MaxTemp / 100;
         SessMaxTempBar.Marker = hot / 100;
-        SessMaxTempBar.Kind = s.MaxTemp >= hot ? PkKind.Warn : PkKind.Neutral;
+        SessMaxTempBar.Kind = SessionAnalysis.HotGame(s) ? PkKind.Warn : PkKind.Neutral;
         SessAvgGpuBar.Value = s.AvgGpu / 100;
         SessAvgCpuBar.Value = s.AvgCpu / 100;
         double ram = total > 0 ? total : 16;
@@ -542,7 +547,8 @@ public partial class MainWindow
         SessMinRamBar.Kind = s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb ? PkKind.Warn : PkKind.Neutral;
         bool vramKnown = s.VramTotalGb > 0;
         SessMaxVramBar.Value = vramKnown ? s.MaxVramGb / s.VramTotalGb : 0;
-        SessMaxVramBar.Kind = vramKnown && s.MaxVramGb / s.VramTotalGb >= 0.9 ? PkKind.Warn : PkKind.Neutral;
+        // Игры нарочно занимают почти всю видеопамять: полная шкала — не проблема, пока из-за неё не было рывков.
+        SessMaxVramBar.Kind = vramKnown && SessionRecorder.VramHurt(s) ? PkKind.Warn : PkKind.Neutral;
         SessMaxVramCap.Text = vramKnown ? L.F("макс. видеопамять · из {0:0.#} ГБ", s.VramTotalGb) : L.T("макс. видеопамять");
 
         SessNotesBlock.Visibility = v.Notes is { Count: > 0 } ? Visibility.Visible : Visibility.Collapsed;
@@ -635,10 +641,10 @@ public partial class MainWindow
         if (hasTemp)
         {
             HistPill.Text = L.F("видеокарта до {0:0} °C", maxTemp);
-            HistPill.Kind = maxTemp >= 83 ? PkKind.Warn : PkKind.Good;
+            HistPill.Kind = maxTemp >= SessionAnalysis.HotMaxTempC(LaptopCheck.Applies) ? PkKind.Warn : PkKind.Good;
         }
         HistMaxTempBar.Value = hasTemp ? maxTemp / 100 : 0;
-        HistMaxTempBar.Kind = maxTemp >= 83 ? PkKind.Warn : PkKind.Neutral;
+        HistMaxTempBar.Kind = maxTemp >= SessionAnalysis.HotMaxTempC(LaptopCheck.Applies) ? PkKind.Warn : PkKind.Neutral;
         HistAvgCpuBar.Value = double.IsNaN(avgCpu) ? 0 : avgCpu / 100;
         HistAvgGpuBar.Value = double.IsNaN(avgGpu) ? 0 : avgGpu / 100;
         HistMaxRamBar.Value = double.IsNaN(maxRam) || total <= 0 ? 0 : maxRam / total;

@@ -230,7 +230,7 @@ public partial class UpgradePanel : UserControl, ISystemPanel
         rows.Add((L.T("Видеокарта ждала процессор"), Pct(f.CpuBound), PctText(f.CpuBound),
             f.TopCpuGame.Length > 0 && f.CpuBound >= 10 ? L.Pick("больше всего — ", "most in ") + f.TopCpuGame : "", false));
         rows.Add((L.T("Видеопамять занята почти вся"), f.VramN > 0 ? (double)f.VramFull / f.VramN : double.NaN, Of(f.VramFull, f.VramN),
-            f.VramN > 0 ? L.F("до {0:0.0} из {1:0} ГБ", f.VramMax, f.VramTotal) : "", f.VramN > 0 && f.VramFull * 2 >= f.VramN && f.VramFull > 0));
+            f.VramN > 0 ? L.F("до {0:0.0} из {1:0} ГБ", f.VramMax, f.VramTotal) : "", f.VramHurt > 0));
         rows.Add((L.T("Доступной памяти меньше 1 ГБ"), f.RamMeasured > 0 ? (double)f.RamShort / f.RamMeasured : double.NaN, Of(f.RamShort, f.RamMeasured),
             f.RamMeasured > 0 ? L.Pick("меньше всего ", "lowest ") + Fmt.Gb(f.RamWorst) : "", f.RamMeasured > 0 && f.RamShort * 4 >= f.RamMeasured && f.RamShort > 0));
         rows.Add((L.T("Процессор ниже базовой частоты"), Pct(f.CpuSlow), PctText(f.CpuSlow), "", !double.IsNaN(f.CpuSlow) && f.CpuSlow >= 15));

@@ -17,6 +17,7 @@ public class GameNetStats
     public int Gaps;                 // паузы входящего потока от сервера дольше 250 мс, пока игра была активна (за всю сессию)
     public double MaxGapSec;         // самая длинная такая пауза
     public double InPps, OutPps;     // среднее число пакетов в секунду от сервера и к серверу (за время обмена с ним)
+    public List<double> GapSecs = new();         // длина каждой из этих пауз, с
     public List<DateTime> GapTimes = new();  // местное время начала каждой паузы (для сопоставления с просадками FPS), не больше 200
 }
 
@@ -67,7 +68,7 @@ public sealed class GameNetMonitor : IDisposable
         public readonly int[] Window = new int[Buckets];
         public int Gaps;
         public long MaxGap;
-        public readonly List<long> GapStarts = new();
+        public readonly List<long> GapStarts = new(), GapLens = new();
         public bool WasServer;
         public IPAddress Ip;
         public PingTarget Ping;
@@ -224,6 +225,7 @@ public sealed class GameNetMonitor : IDisposable
                 s.Gaps = r.Gaps;
                 s.MaxGapSec = r.MaxGap / (double)Second;
                 foreach (long ft in r.GapStarts) s.GapTimes.Add(DateTime.FromFileTimeUtc(ft).ToLocalTime());
+                foreach (long len in r.GapLens) s.GapSecs.Add(len / (double)Second);
 
                 var c = r.Ping?.Counters ?? default;
                 if (c.Received > 0)
@@ -346,7 +348,7 @@ public sealed class GameNetMonitor : IDisposable
                 {
                     r.Gaps++;
                     r.MaxGap = Math.Max(r.MaxGap, time - prev);
-                    if (r.GapStarts.Count < MaxGapTimes) r.GapStarts.Add(prev);
+                    if (r.GapStarts.Count < MaxGapTimes) { r.GapStarts.Add(prev); r.GapLens.Add(time - prev); }
                 }
             }
             r.LastIn = time;

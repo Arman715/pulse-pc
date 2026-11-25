@@ -301,6 +301,15 @@ public class GameSession
     public double? BoundGpuPct { get; set; }
     public double? BoundCpuPct { get; set; }
     public double? BoundOtherPct { get; set; }
+    /// <summary>Рывков от 150 мс до полусекунды и остановок дольше полусекунды (без загрузок).</summary>
+    public int LongStutters { get; set; }
+    public int Freezes { get; set; }
+    /// <summary>Сколько минут кадров (меню, загрузки, свёрнутая игра) не вошло в FPS и плавность.</summary>
+    public double? IdleMinutes { get; set; }
+    /// <summary>Старая запись: худший 1 % пришёлся на меню и загрузки, а не на игру — замечания по нему нет.</summary>
+    public bool LowInMenus { get; set; }
+    /// <summary>Цифра, у которой FPS стоял почти всю игру (лимит); null — лимита не видно.</summary>
+    public double? FpsCap { get; set; }
     public double? GpuPowerLimitPct { get; set; }
     public double? GpuThermalLimitPct { get; set; }
     /// <summary>Самая высокая температура видеокарты, при которой срабатывал предел температуры (с 1.5.1; у старых — null).</summary>
@@ -588,6 +597,7 @@ public sealed class SessionRecorder
         extraCost.Reset();
         // Осторожный режим (античит уровня ядра или выбор человека): решение — до запуска любой трассировки.
         gamePath = game.Path;
+        Metrics.GameDrive = gamePath is { Length: > 2 } && gamePath[1] == ':' ? char.ToUpperInvariant(gamePath[0]) : '\0';
         cautious = CautiousMode.For(game.Name, game.Path);
         CautiousMode.SetCurrent(cautious, game.Pid);
         // «GPU Engine» по процессу игры — только вне осторожного режима.
@@ -789,12 +799,25 @@ public sealed class SessionRecorder
                 if (result.GenFactor >= 1.6 && result.AppAvg > 0) { session.GenFactor = result.GenFactor; session.AppFps = result.AppAvg; }
                 session.FpsSeries = Downsample(result.Series.ToList(), 240);
             }
-            if (netStats?.Server != null)
+            // Много данных приходит, а в ответ почти ничего — это загрузка файлов (обновление, карты), а не сервер игры.
+            bool download = netStats != null && netStats.InPps >= 20 && netStats.OutPps < 2 && netStats.OutPps < 0.1 * netStats.InPps;
+            if (netStats?.Server != null && !download)
             {
                 session.Server = netStats.Server;
                 session.ServerPingMs = netStats.AvgPingMs; session.ServerJitterMs = netStats.JitterMs; session.ServerLossPct = netStats.LossPct;
                 session.ServerPingBlocked = netStats.PingBlocked;
-                session.NetGaps = netStats.Gaps; session.NetMaxGapSec = netStats.MaxGapSec;
+                // Паузы видны, только если сервер шлёт данные часто (от 10 пакетов в секунду): у пошаговых игр их отсутствие ничего не значит.
+                if (netStats.InPps >= 10 || netStats.Gaps > 0) 
+                {
+                    session.NetGaps = netStats.Gaps; session.NetMaxGapSec = netStats.MaxGapSec;
+                    // Паузы в меню, на загрузке карты и у свёрнутой игры — не перебои связи.
+                    if (netStats.GapTimes.Count == netStats.Gaps && netStats.GapSecs.Count == netStats.Gaps)
+                    {
+                        var inGame = SessionAnalysis.GapsInGame(recorded, netStats.GapTimes);
+                        session.NetGaps = inGame.Count;
+                        session.NetMaxGapSec = inGame.Count > 0 ? inGame.Max(i => netStats.GapSecs[i]) : 0;
+                    }
+                }
             }
             try { SessionAnalysis.Apply(session, recorded, baseGhz, memory, netStats?.GapTimes); }
             catch (Exception ex) { Log.Error("разбор сессии " + session.Game, ex); }
@@ -878,8 +901,8 @@ public sealed class SessionRecorder
     {
         var notes = new List<string>();
         if (s.GpuUsedIntegrated == true && !string.IsNullOrEmpty(s.GpuIdle))
-            notes.Add(L.F("Игра шла на встроенной графике ({0}), хотя в компьютере есть {1}. Отсюда низкий FPS — как переключить, написано вверху отчёта.", s.GpuUsed, s.GpuIdle));
-        if (s.Smoothness is double sm && sm < 70 && s.StutterPerMin >= 3 && s.StutterKinds is { Count: > 0 })
+            notes.Add(L.F("Игра шла на встроенной графике ({0}), хотя в компьютере есть {1}. Как переключить — написано вверху отчёта.", s.GpuUsed, s.GpuIdle));
+        if (s.Smoothness is double sm && sm < 70 && s.StutterPerMin >= 3 && !(s.Frames?.PlayMinutes < 3) && s.StutterKinds is { Count: > 0 })
         {
             var main = s.StutterKinds.FirstOrDefault(g => g.Kind != "other") ?? s.StutterKinds[0];
             // «Чаще всего — …» только если этот вид и правда самый частый: 10 рывков из-за диска при 190 «без видимой причины» — не «чаще всего».
@@ -889,13 +912,15 @@ public sealed class SessionRecorder
                 ? L.F("Плавность {0:0} из 100 (рывков в минуту: {1:0.#}). Подробности — в «Виде рывков».", sm, s.StutterPerMin)
                 : L.F("Плавность {0:0} из 100 (рывков в минуту: {1:0.#}), чаще всего — {2}. Подробности — в «Виде рывков».", sm, s.StutterPerMin, SessionAnalysis.StutterTitle(main.Kind)));
         }
+        if (s.Freezes >= 3)
+            notes.Add(L.F("Кадры останавливались дольше чем на полсекунды — {0} (сюда могли попасть и загрузки). Когда именно — на графике «Время кадра».", SessionAnalysis.Times(s.Freezes)));
         int resets = s.Events?.Count(e => e.Kind == "driver") ?? 0;
         if (resets > 0)
             notes.Add(L.F("Драйвер видеокарты сбрасывался во время игры ({0}): экран на секунду гас, игра могла вылететь. Если это повторяется — смотрите раздел «Сбои драйвера» на вкладке «Система».", SessionAnalysis.Times(resets)));
         if (SessionAnalysis.LooksGenerated(s.StutterPerMin, s.AvgFps))
             notes.Add(L.T("Похоже, игра шла с генерацией кадров, а запись её не распознала: худший 1 % и плавность по такой записи посчитать нельзя, поэтому их нет."));
-        if (SessionAnalysis.RoughLow(s.AvgFps, s.Low1Fps))
-            notes.Add(L.F("В среднем {0:0} FPS, но в худшем 1 % кадров — {1:0}: местами FPS заметно падал.", s.AvgFps, s.Low1Fps));
+        if (SessionAnalysis.RoughLow(s))
+            notes.Add(L.F("В среднем {0:0} FPS, а самые долгие кадры (худший 1 %) — как при {1:0} FPS.", s.AvgFps, s.Low1Fps));
         if (s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb)
             notes.Add(L.F("Не хватало памяти: в худший момент свободно было {0:0.0} ГБ. Перед игрой закрывайте тяжёлые программы.", s.MinRamGb));
         if (s.Dips is { Count: > 0 })
@@ -904,7 +929,7 @@ public sealed class SessionRecorder
             string count = Fmt.Plural(s.Dips.Count, "резкая просадка", "резкие просадки", "резких просадок");
             notes.Add(main.Key == "unknown" || main.Count() * 2 <= s.Dips.Count
                 ? L.F("{0} FPS. Разбор каждой — ниже, в «Просадках».", count)
-                : L.F("{0} FPS. Чаще всего причина — {1} ({2} из {3}). Разбор каждой — ниже, в «Просадках».",
+                : L.F("{0} FPS. Вероятная причина чаще всего — {1} ({2} из {3}). Разбор каждой — ниже, в «Просадках».",
                       count, SessionAnalysis.CauseTitle(main.Key), main.Count(), s.Dips.Count));
         }
         if (s.BoundGpuPct == null)
@@ -912,8 +937,6 @@ public sealed class SessionRecorder
             // Старый способ: по средней загрузке, если подробных замеров нет.
             if (s.AvgGpu >= 93)
                 notes.Add(L.F("Игра упиралась в видеокарту (в среднем {0:0} %). Поднять FPS можно настройками графики или {1}.", s.AvgGpu, GameTuning.IsNvidia ? "DLSS" : "FSR / XeSS"));
-            else if (s.AvgGpu > 0 && s.AvgGpu < 75 && s.AvgCpu >= 40)
-                notes.Add(L.F("Игра упиралась в процессор: видеокарта была загружена в среднем на {0:0} %. Настройки графики на FPS почти не влияют.", s.AvgGpu));
         }
         bool coolingTipShown = false;
         bool heatSaid = s.GpuThermalLimitPct >= SessionAnalysis.ThrottleNotePct;
@@ -943,7 +966,7 @@ public sealed class SessionRecorder
         if (s.MinRamGb >= SessionAnalysis.LowRamGb && SessionAnalysis.PagingHurt(s))
             notes.Add(L.T("Свободной памяти было мало, и Windows часто читала данные с диска: отсюда могли быть рывки."));
         if (SessionAnalysis.NetTrouble(s))
-            notes.Add(L.F("Связь с сервером игры прерывалась {0} (самый долгий обрыв — {1:0.0} с). Отсюда «телепорты» и запоздалые действия.", SessionAnalysis.Times(s.NetGaps.Value), s.NetMaxGapSec));
+            notes.Add(L.F("Данные от сервера игры прерывались {0} (самая долгая пауза — {1:0.0} с). В игре это может выглядеть как «телепорты» и запоздалые действия.", SessionAnalysis.Times(s.NetGaps.Value), s.NetMaxGapSec));
         // Горячо — если так было заметную часть игры (от 10 % графика), а не один короткий пик, и о нагреве ещё не сказано выше.
         if (!heatSaid && s.MaxTemp >= SessionAnalysis.HotMaxTempC(IsLaptop()) && SessionAnalysis.HotLong(s.TempSeries, SessionAnalysis.HotMaxTempC(IsLaptop())))   // у ноутбуков видеокарта рассчитана на 87 °C
             notes.Add(IsLaptop()
@@ -952,7 +975,7 @@ public sealed class SessionRecorder
         if (s.VramTotalGb > 0 && s.MaxVramGb >= 0.92 * s.VramTotalGb && VramHurt(s))
             notes.Add(L.F("Видеопамять была заполнена почти полностью ({0:0.0} из {1:0.0} ГБ). Снизьте качество текстур.", s.MaxVramGb, s.VramTotalGb));
         if (SessionAnalysis.LossTrouble(s))
-            notes.Add(L.F("Терялось {0:0.0} % пакетов — в сетевой игре это «телепорты» и рывки.", s.LossPct));
+            notes.Add(L.F("Терялось {0:0.0} % пакетов на пути в интернет — в сетевой игре это могут быть «телепорты» и рывки.", s.LossPct));
         if (SessionAnalysis.JitterTrouble(s))
             notes.Add(L.F("Пинг «гулял»: разброс {0:0} мс при среднем {1:0} мс.", s.JitterMs, s.AvgPingMs));
         if (notes.Count == 0)
@@ -968,7 +991,7 @@ public sealed class SessionRecorder
     /// Видеопамять мешала — только если рывки разобраны как нехватка видеопамяти. Без записи кадров (нет прав, осторожный режим)
     /// доказательств нет: игры занимают почти всю видеопамять нарочно, а замер — по всей видеокарте, а не по игре.
     /// </summary>
-    private static bool VramHurt(GameSession s) => s.StutterKinds != null && s.Smoothness < 75
+    internal static bool VramHurt(GameSession s) => s.StutterKinds != null && s.Smoothness < 75
         && s.StutterKinds.Where(k => k.Kind == "vram").Sum(k => k.Count) is int n && n >= 5 && n >= 0.3 * s.StutterKinds.Sum(k => k.Count);
 
     /// <summary>Совет по охлаждению ноутбука — один раз на отчёт.</summary>
@@ -1051,6 +1074,7 @@ public static class SessionStore
                     if (salvaged.Count > 0)
                     {
                         Log.Info($"sessions.json испорчен: по одной восстановлено {salvaged.Count} сессий из {Path.GetFileName(path)}");
+                        RepairOld(salvaged);
                         return salvaged;
                     }
                 }

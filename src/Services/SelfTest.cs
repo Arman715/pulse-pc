@@ -187,6 +187,12 @@ public static class SelfTest
             failed += bad;
         }
         catch (Exception ex) { log.AppendLine("Правдивость отчёта: EXCEPTION " + ex.Message); failed++; }
+        // Отчёт на выдуманных играх: здоровые — без замечаний, настоящие неполадки — находятся. Влияет на итог.
+        {
+            string truth = ReportTruthTest.SelfTest();
+            log.AppendLine().AppendLine("Отчёт на выдуманных играх: " + truth);
+            if (!truth.StartsWith("OK")) failed++;
+        }
         // Чужое железо на выдуманных данных: видеокарты AMD/Intel/NVIDIA, драйверы, процессоры, память, батарея — влияет на итог.
         try
         {
@@ -370,7 +376,7 @@ public static class SelfTest
                 return g;
             }
 
-            var streaming = Run(Make((i, a) => { a[i].Fps = 60; a[i].PagesIn = 2500; a[i].RamAvail = 9; }));
+            var streaming = Run(Make((i, a) => { a[i].Fps = 60; a[i].PagesIn = 8000; a[i].RamAvail = 9; a[i].Gpu = 60; }));
             Check("просадка при подгрузке 2500 стр/с и 9 ГБ свободных → «диск», не «память»",
                 streaming.Dips?.Count == 1 && streaming.Dips[0].Cause == "disk" && !streaming.Notes.Any(n => n.Contains("памят") && n.Contains("не хват")));
             Check("в замечаниях нет «файла подкачки», когда памяти хватало", !streaming.Notes.Any(n => n.Contains("читала данные с диска")));
@@ -381,14 +387,14 @@ public static class SelfTest
                 tempLimit.Dips?.Count == 1 && tempLimit.Dips[0].Cause == "gpu-temp-limit" && tempLimit.GpuThermalTempC == 70);
             var hot = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 86; a[i].GpuClock = 2100; a[i].LimitThermal = true; }));
             Check("предел температуры при 86 °C → «нагрев видеокарты»", hot.Dips?.Count == 1 && hot.Dips[0].Cause == "gpu-heat");
-            Check("ноутбук: предел при 84 °C — «предел температуры», при 88 °C — «нагрев»; ПК: 84 °C — «нагрев»",
-                SessionAnalysis.GpuTempLimit(84, true).Cause == "gpu-temp-limit" && SessionAnalysis.GpuTempLimit(88, true).Cause == "gpu-heat" && SessionAnalysis.GpuTempLimit(84, false).Cause == "gpu-heat");
+            Check("ноутбук: предел при 87 °C — «предел температуры», при 90 °C — «нагрев»; ПК: 84 °C — «предел», 87 °C — «нагрев»",
+                SessionAnalysis.GpuTempLimit(87, true).Cause == "gpu-temp-limit" && SessionAnalysis.GpuTempLimit(90, true).Cause == "gpu-heat" && SessionAnalysis.GpuTempLimit(84, false).Cause == "gpu-temp-limit" && SessionAnalysis.GpuTempLimit(87, false).Cause == "gpu-heat");
             var brake = Run(Make((i, a) => { a[i].Fps = 60; a[i].GpuTemp = 68; a[i].GpuClock = 900; a[i].LimitHardware = true; }));
             Check("аварийный сигнал питания при 68 °C → «питание видеокарты», не «нагрев»",
                 brake.Dips?.Count == 1 && brake.Dips[0].Cause == "gpu-power" && !brake.Dips[0].Detail.Contains("нагрев"));
 
             // Длительный предел 70 °C — замечание без «почистите радиатор».
-            var longLimit = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 30) { x.LimitThermal = true; x.GpuTemp = 70; } return x; }).ToList());
+            var longLimit = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 60) { x.LimitThermal = true; x.GpuTemp = 70; x.GpuClock = 2200; } return x; }).ToList());
             Check("замечание о пределе 70 °C — «это не перегрев», без «почистите радиатор»",
                 (L.Code != "ru" || longLimit.Notes.Any(n => n.Contains("не перегрев"))) && !longLimit.Notes.Any(n => n.Contains("Почистите радиатор")));
 
@@ -417,15 +423,15 @@ public static class SelfTest
             var apart = Run(Make((i, a) => { }).Select((x, i) => { if (i == 40) { x.PagesIn = 2500; x.RamAvail = 6; } if (i == 90) x.RamAvail = 1.3; return x; }).ToList());
             Check("подгрузка при 6 ГБ и 1,3 ГБ свободных в другой момент (16 ГБ) → без «файла подкачки»",
                 apart.PagingSamples == 0 && !apart.Notes.Any(n => n.Contains("читала данные с диска")));
-            var together = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 90 && i <= 94) { x.PagesIn = 2500; x.RamAvail = 1.3; } return x; }).ToList());
+            var together = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 90 && i <= 139) { x.PagesIn = 2500; x.RamAvail = 1.3; } return x; }).ToList());
             Check("подгрузка 2500 стр/с при 1,3 ГБ свободных в те же секунды → «файл подкачки»",
-                together.PagingSamples == 5 && (L.Code != "ru" || together.Notes.Any(n => n.Contains("читала данные с диска"))));
+                together.PagingSamples == 50 && (L.Code != "ru" || together.Notes.Any(n => n.Contains("читала данные с диска"))));
             var oldApart = new GameSession { MinRamGb = 1.3, MaxPagesIn = 3000, Dips = new List<FpsDip> { new() { Cause = "disk" } } };
             Check("старая сессия без совпадения по времени (просадки не «память») → без «файла подкачки»",
                 !SessionAnalysis.PagingHurt(oldApart) && !SessionRecorder.BuildNotes(oldApart).Any(n => n.Contains("читала данные с диска")));
 
             // hw_slowdown NVIDIA включается и от перегрева: при 86 °C это нагрев, а не «разъём питания».
-            var hotBrake = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 30) { x.LimitThermal = true; x.LimitHardware = true; x.GpuTemp = 86; } return x; }).ToList());
+            var hotBrake = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 60) { x.LimitThermal = true; x.LimitHardware = true; x.GpuTemp = 86; x.GpuClock = 2200; } return x; }).ToList());
             Check("перегрев с hw_slowdown → один вывод о нагреве, без «разъёма питания»",
                 hotBrake.GpuHardLimitPct == 0 && (L.Code != "ru" || hotBrake.Notes.Any(n => n.Contains("из-за нагрева"))) && !hotBrake.Notes.Any(n => n.Contains("разъём питания") || n.Contains("по сигналу")));
 
@@ -445,7 +451,7 @@ public static class SelfTest
             var lnch = Run(Make((i, a) => { a[i].Fps = 60; }).Select(x => { x.Unfocused = true; return x; }).ToList());
             Check("FPS упал, пока игра была свёрнута, → не просадка; окно у лаунчера всю игру → просадки ищутся как обычно",
                 alt.Dips?.Count == 0 && lnch.Dips?.Count == 1);
-            Check("порог «нагревалась до …» — 87 °C: 84 °C — рабочая цель видеокарты", SessionAnalysis.HotMaxTempC(false) == 87 && SessionAnalysis.HotMaxTempC(true) == 87);
+            Check("порог «нагревалась до …» — 87 °C: 84 °C — рабочая цель видеокарты", SessionAnalysis.HotMaxTempC(false) == 87 && SessionAnalysis.HotMaxTempC(true) == 90);
 
             // --- необоснованные выводы 1.5.0 (25.11)
             Check("300 → 140 FPS в худшем 1 % — не замечание; 140 → 45 — замечание", !SessionAnalysis.RoughLow(300, 140) && SessionAnalysis.RoughLow(140, 45));
@@ -467,7 +473,7 @@ public static class SelfTest
             SessionAnalysis.TestPagefile = false;
             Check("файл подкачки выключен: 1,2 ГБ свободных и чтение 3000 стр/с → не «нехватка памяти»; 0,5 ГБ → нехватка",
                 !SessionAnalysis.MemoryShort(1.2, 3000, 16) && SessionAnalysis.MemoryShort(0.5, 0, 16));
-            var noFile = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 90 && i <= 94) { x.PagesIn = 2500; x.RamAvail = 1.3; x.Fps = 50; } return x; }).ToList());
+            var noFile = Run(Make((i, a) => { }).Select((x, i) => { if (i >= 90 && i <= 94) { x.PagesIn = 8000; x.RamAvail = 1.3; x.Fps = 50; x.Gpu = 70; } return x; }).ToList());
             Check("файл подкачки выключен: просадка при чтении файлов → «диск», о подкачке ни слова",
                 noFile.Dips?.Count == 1 && noFile.Dips[0].Cause == "disk" && !noFile.Notes.Any(n => n.Contains("подкачк") || n.Contains("читала данные с диска")));
             var was = new GameSession { MinRamGb = 0.5, PagingSamples = 50, AvgFps = 120, Dips = new()

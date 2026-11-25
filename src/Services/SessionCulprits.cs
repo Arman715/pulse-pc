@@ -414,7 +414,7 @@ public static class SessionCulprits
     }
 
     /// <summary>Процессы, которые есть у всех и заняты самой игрой (драйверы, вывод кадров, звук): называть их «виновниками» нельзя.</summary>
-    private static bool PartOfSystem(string name) =>
+    public static bool PartOfSystem(string name) =>
         (name ?? "").ToLowerInvariant() is "system" or "dwm" or "audiodg" or "csrss" or "registry" or "memory compression" or "nvdisplay.container" or "amdfendrsr" or "pulsepc" or "presentmon";
 
     /// <summary>Текст про виновников: «OneDrive — диск 120 МБ/с; Защитник Windows — процессор 18 %».</summary>
@@ -426,8 +426,8 @@ public static class SessionCulprits
     {
         var parts = new List<string>();
         if (cpu >= 5) parts.Add(L.F("процессор {0}", Pct(cpu)));
-        if (disk >= 5) parts.Add(L.F("диск {0}", MBs(disk)));
-        if (parts.Count == 0) parts.Add(cpu >= disk / 4 ? L.F("процессор {0}", Pct(cpu)) : L.F("диск {0}", MBs(disk)));
+        if (disk >= 5) parts.Add(L.F("чтение и запись {0}", MBs(disk)));
+        if (parts.Count == 0) parts.Add(cpu >= disk / 4 ? L.F("процессор {0}", Pct(cpu)) : L.F("чтение и запись {0}", MBs(disk)));
         return string.Join(", ", parts);
     }
 
@@ -437,6 +437,8 @@ public static class SessionCulprits
     // ------------------------------------------------------------------ фоновые программы за всю сессию
     public static List<Culprit> Background(List<SessionSample> samples)
     {
+        // Пока игра свёрнута, работать может что угодно — к игре это не относится.
+        if (samples.Count(x => x.Unfocused) < 0.8 * samples.Count) samples = samples.Where(x => !x.Unfocused).ToList();
         int n = samples.Count(x => x.Top != null);
         if (n < 4) return null;
         var acc = new Dictionary<string, (double Cpu, double Io, double PeakCpu, double PeakIo)>(StringComparer.OrdinalIgnoreCase);
@@ -484,7 +486,7 @@ public static class SessionCulprits
         if (frames?.Pauses != null)
             foreach (var (from, to) in frames.Pauses)
             {
-                if ((to - from).TotalSeconds < 10) continue;
+                if ((to - from).TotalSeconds < 2) continue;
                 if (list.Any(m => m.Kind == "minimized" && from < m.At.AddSeconds(m.Seconds + 3) && to > m.At.AddSeconds(-3))) continue;
                 list.Add(new SessionEvent { Kind = "pause", At = from, Seconds = Math.Round((to - from).TotalSeconds, 1) });
             }

@@ -95,31 +95,99 @@ public static class SessionAnalysis
         // а при возврате подгружает обратно — это не нехватка памяти в игре. Если окно игры почти всегда «не впереди» (лаунчер,
         // другой процесс окна) — признак ненадёжен, считаются все замеры.
         bool focusKnown = samples.Count(x => x.Unfocused) < 0.8 * samples.Count;
-        bool InGame(int i) => !focusKnown || !(samples[i].Unfocused || (i > 0 && samples[i - 1].Unfocused));
+        var idle = Idle(samples);
+        bool InGame(int i) => !idle[i] && (!focusKnown || !(samples[i].Unfocused || (i > 0 && samples[i - 1].Unfocused)));
         s.PagingSamples = Enumerable.Range(0, samples.Count)
             .Count(i => InGame(i) && !double.IsNaN(samples[i].PagesIn) && samples[i].PagesIn >= 1500 && samples[i].RamAvail > 0 && samples[i].RamAvail < tight);
         var focusedRam = Enumerable.Range(0, samples.Count).Where(i => InGame(i) && samples[i].RamAvail > 0).Select(i => samples[i].RamAvail).ToList();
         // Минимум — который держался хотя бы три замера (4,5 с): один провал на загрузке уровня игре не мешает.
-        if (focusedRam.Count > 0) s.MinRamGb = focusedRam.OrderBy(x => x).ElementAt(focusedRam.Count >= 30 ? 2 : 0);
+        // Средняя загрузка — тоже только в самой игре: рабочий стол и браузер во время Alt+Tab к ней не относятся (FPS считается так же).
+        var played = Enumerable.Range(0, samples.Count).Where(InGame).Select(i => samples[i]).ToList();
+        if (played.Count >= 40)
+        {
+            var g = played.Where(x => !double.IsNaN(x.Gpu)).Select(x => x.Gpu).ToList();
+            var c = played.Where(x => !double.IsNaN(x.Cpu)).Select(x => x.Cpu).ToList();
+            if (g.Count >= 40) s.AvgGpu = g.Average();
+            if (c.Count >= 40) s.AvgCpu = c.Average();
+        }
+        if (focusedRam.Count >= 30)
+            s.MinRamGb = Enumerable.Range(0, focusedRam.Count - 2).Min(i => Math.Max(focusedRam[i], Math.Max(focusedRam[i + 1], focusedRam[i + 2])));
+        else if (focusedRam.Count > 0) s.MinRamGb = focusedRam.Min();
         s.Dips = FindDips(samples, memoryAtSample, netGaps ?? new List<DateTime>());
-        s.Rules = RulesVersion;
+        s.Rules = RecordedRules;
+    }
+
+    // ------------------------------------------------------------------ меню и загрузки
+    /// <summary>
+    /// Где игра не шла: меню и лобби (видеокарта и процессор заметно отдыхают, FPS ниже обычного — его держит лимит меню) и загрузки
+    /// (видеокарта стоит, игра читает файлы или кадров нет), дольше 6 секунд. Такие места не входят ни в FPS, ни в просадки, ни в выводы:
+    /// 60 FPS в меню при 200 в бою — не «худший 1 %». Короткие остановки остаются: это могут быть настоящие рывки.
+    /// </summary>
+    public static bool[] Idle(List<SessionSample> samples)
+    {
+        int n = samples?.Count ?? 0;
+        var idle = new bool[n];
+        if (n < 40) return idle;
+        bool focusKnown = samples.Count(x => x.Unfocused) < 0.8 * n;
+        bool Away(SessionSample x) => focusKnown && x.Unfocused;
+        var act = samples.Skip(20).Where(x => !Away(x) && !double.IsNaN(x.Gpu) && !double.IsNaN(x.Cpu)).ToList();
+        var fps = act.Where(x => x.Fps > 0).Select(x => x.Fps).ToList();
+        if (act.Count < 40) return idle;
+        // Обычная нагрузка — по верхней четверти: если в лобби прошло больше половины времени, медиана сама была бы «меню».
+        double Top(IEnumerable<double> v) { var l = v.OrderBy(x => x).ToList(); return l[(int)(0.75 * (l.Count - 1))]; }
+        double gpu = Top(act.Select(x => x.Gpu)), cpu = Top(act.Select(x => x.Cpu)), usual = fps.Count >= 40 ? Top(fps) : double.NaN, total = TotalRamGb();
+        if (gpu < 30) return idle;                    // лёгкая игра: по загрузке видеокарты меню не отличить
+        bool framesKnown = !double.IsNaN(usual);
+        // Нехватка памяти, предел температуры, сигнал питания — это не меню, а неполадка: такие места остаются в разборе.
+        // Один мелькнувший признак не в счёт — он должен держаться хотя бы два замера подряд.
+        bool Bad(SessionSample x) => x.LimitHardware || x.LimitThermal || MemoryShort(x.RamAvail > 0 ? x.RamAvail : double.NaN, x.PagesIn, total);
+        bool Trouble(int k) => Bad(samples[k]) && ((k > 0 && Bad(samples[k - 1])) || (k + 1 < n && Bad(samples[k + 1])));
+        bool Menu(SessionSample x) => framesKnown && x.Gpu <= 0.6 * gpu && x.Cpu <= 0.8 * cpu && !(x.MaxCore >= 85) && x.Fps >= 25 && x.Fps < 0.85 * usual;
+        bool Loading(SessionSample x) => x.Gpu <= 0.35 * gpu && (x.GameIoMBs >= 15 || (framesKnown && double.IsNaN(x.Fps)));
+        for (int i = 0; i < n;)
+        {
+            bool In(int k) => Away(samples[k]) || (samples[k].GameIoMBs >= 15 && Loading(samples[k])) || (!Trouble(k) && (Menu(samples[k]) || Loading(samples[k]) || (framesKnown && double.IsNaN(samples[k].Fps) && samples[k].Gpu <= 0.5 * gpu)));
+            if (!In(i)) { i++; continue; }
+            int from = i, loads = 0;
+            var menu = new List<double>();
+            while (i < n && In(i))
+            {
+                if (Loading(samples[i])) loads++;
+                else if (Menu(samples[i])) menu.Add(samples[i].Fps);
+                i++;
+            }
+            if (i - from < 4 || loads + menu.Count < 2) continue;
+            // В меню FPS ровный (его держит лимит). Скачет — значит, игра не отдыхает, а спотыкается: это остаётся в разборе.
+            if (menu.Count >= 4 && loads < menu.Count)
+            {
+                int even = Enumerable.Range(1, menu.Count - 1).Count(k => Math.Abs(menu[k] - menu[k - 1]) <= 0.15 * menu[k - 1]);
+                if (even < 0.7 * (menu.Count - 1)) continue;
+            }
+            // По два замера с краёв: вход и выход рваные (FPS за секунду ещё смешанный, кадры догоняют).
+            for (int k = Math.Max(0, from - 2); k < Math.Min(n, i + 2); k++) idle[k] = true;
+        }
+        return idle;
     }
 
     // ------------------------------------------------------------------ узкое место
     internal static void Bottleneck(GameSession s, List<SessionSample> samples)
     {
         // Первые полминуты — загрузка игры и меню: в вывод не берём.
-        var busy = samples.Skip(20).Where(x => !double.IsNaN(x.Gpu) && !double.IsNaN(x.Cpu)).ToList();
-        if (busy.Count < 20) return;
+        // Свёрнутая игра и рабочий стол — тоже (окно почти всегда чужое — признак ненадёжен, берутся все замеры).
+        bool focusKnown = samples.Count(x => x.Unfocused) < 0.8 * samples.Count;
+        var idle = Idle(samples);
+        var busy = samples.Where((x, i) => i >= 20 && !idle[i] && !double.IsNaN(x.Gpu) && !double.IsNaN(x.Cpu) && !(focusKnown && x.Unfocused)).ToList();
+        if (busy.Count < 40) return;                  // меньше минуты игры — вывода нет
         int gpu = 0, cpu = 0, other = 0;
         // FPS стоит у одной и той же цифры — его держит ограничитель (лимит в игре или драйвере, V-Sync). Одно ядро при этом часто
         // занято на 90–100 %, и раньше отчёт писал «ограничивает процессор», хотя поднимать было нечего.
         double cap = FpsCap(busy.Select(x => x.Fps));
+        s.FpsCap = double.IsNaN(cap) ? null : Math.Round(cap);
         foreach (var x in busy)
         {
             double core = double.IsNaN(x.MaxCore) ? x.Cpu : x.MaxCore;
-            if (x.Gpu >= 95) gpu++;
-            else if (!double.IsNaN(cap) && x.Fps >= cap * 0.97) other++;
+            if (x.Gpu >= 92) gpu++;
+            else if (!double.IsNaN(cap) && Math.Abs(x.Fps - cap) <= 0.03 * cap) other++;
             else if (x.Gpu < 85 && (core >= 90 || x.Cpu >= 85)) cpu++;
             else other++;
         }
@@ -141,20 +209,22 @@ public static class SessionAnalysis
     private static void Throttling(GameSession s, List<SessionSample> samples, double cpuBaseGhz)
     {
         var gpuBusy = samples.Where(x => x.Gpu >= 50).ToList();
-        if (gpuBusy.Count >= 10)
+        if (gpuBusy.Count >= 40)
         {
             s.GpuPowerLimitPct = 100.0 * gpuBusy.Count(x => x.LimitPower) / gpuBusy.Count;
-            s.GpuThermalLimitPct = 100.0 * gpuBusy.Count(x => x.LimitThermal) / gpuBusy.Count;
             // hw_slowdown у NVIDIA включается и от перегрева (вместе с hw_thermal_slowdown): такой замер — уже нагрев, а не
             // «сигнал питания». Иначе одно событие давало бы два вывода, и второй («проверьте разъём питания») — ложный.
             // Сигнал питания засчитывается, только если частота при нём и правда упала: кратковременный флаг без потери частоты — не проблема.
             var busyClocks = gpuBusy.Where(x => x.GpuClock > 0).Select(x => x.GpuClock).ToList();
             double usualClock = busyClocks.Count >= 10 ? Median(busyClocks) : double.NaN;
             s.GpuHardLimitPct = 100.0 * gpuBusy.Count(x => x.LimitHardware && !x.LimitThermal
-                && (double.IsNaN(usualClock) || !(x.GpuClock > 0) || x.GpuClock < 0.9 * usualClock || busyClocks.Max() > 1.1 * usualClock)) / gpuBusy.Count;
+                && (double.IsNaN(usualClock) || !(x.GpuClock > 0) || x.GpuClock < 0.9 * usualClock)) / gpuBusy.Count;
+            // Предел температуры засчитывается, если частота при нём ниже той, которую карта держит в этой игре (верхние 10 % замеров).
+            double topClock = busyClocks.Count >= 10 ? busyClocks.OrderBy(c => c).ElementAt((int)(0.9 * (busyClocks.Count - 1))) : double.NaN;
+            s.GpuThermalLimitPct = 100.0 * gpuBusy.Count(x => x.LimitThermal && (double.IsNaN(topClock) || !(x.GpuClock > 0) || x.GpuClock < 0.96 * topClock)) / gpuBusy.Count;
             // При какой температуре срабатывал предел: 85 °C — перегрев, 70 °C — предел, заданный ноутбуком или программой.
             var thermalTemps = gpuBusy.Where(x => x.LimitThermal && !double.IsNaN(x.GpuTemp) && x.GpuTemp > 0).Select(x => x.GpuTemp).ToList();
-            s.GpuThermalTempC = thermalTemps.Count > 0 ? Math.Round(thermalTemps.Max()) : null;
+            s.GpuThermalTempC = thermalTemps.Count > 0 ? Math.Round(Median(thermalTemps)) : null;
             var clocks = gpuBusy.Where(x => !double.IsNaN(x.GpuClock)).Select(x => x.GpuClock).ToList();
             if (clocks.Count > 0) s.AvgGpuClock = clocks.Average();
         }
@@ -168,7 +238,7 @@ public static class SessionAnalysis
             // Одного занятого ядра мало: средняя частота остальных (простаивающих) ядер и у здорового процессора ниже базовой, а у
             // процессоров с «экономными» ядрами — почти всегда. Поэтому нужен занятый процессор целиком.
             var hard = cpuBusy.Where(x => x.Cpu >= 70).ToList();
-            if (cpuBaseGhz > 0 && hard.Count >= 10 && hard.Count >= 0.1 * samples.Count) s.CpuSlowPct = 100.0 * hard.Count(x => x.Ghz < cpuBaseGhz * 0.75) / hard.Count;
+            if (cpuBaseGhz > 0 && hard.Count >= 40 && hard.Count >= 0.1 * samples.Count) s.CpuSlowPct = 100.0 * hard.Count(x => x.Ghz < cpuBaseGhz * 0.75) / hard.Count;
             else if (cpuBaseGhz > 0) s.CpuSlowPct = 0;
         }
     }
@@ -193,7 +263,10 @@ public static class SessionAnalysis
             };
             Explain(dip, samples, Math.Max(0, start - 1), last, memoryAtSample, netGaps);
             int len = last - start + 1;
-            if (Noticeable(dip) && !GameWasIdle(dip, samples, start, last)) dips.Add(dip);
+            // Долгая просадка — не смена сцены, если в это время процессор занимала другая программа.
+            var zone = samples.Skip(start).Take(len).ToList();
+            bool busyBy = zone.Count(x => x.Top != null && x.Top.Any(p => p.Cpu >= 15 && !SessionCulprits.PartOfSystem(p.Name))) * 2 >= zone.Count;
+            if (Noticeable(dip, busyBy)) dips.Add(dip);
             // Долгое «падение» без причины — другая сцена: меню, катсцена, новая карта. Её FPS теперь и есть норма.
             if (len > LongDipSec / Step)
             {
@@ -206,17 +279,18 @@ public static class SessionAnalysis
         // Игра свёрнута или окно другой программы впереди (Alt+Tab, второй монитор): многие игры тогда сами режут FPS до 30–60 —
         // это не просадка. Если «не на переднем плане» почти всю сессию, окно принадлежит другому процессу (лаунчер) — тогда не учитываем.
         bool focusKnown = samples.Count(x => x.Unfocused) < 0.8 * samples.Count;
+        var idle = Idle(samples);
         for (int i = 0; i < samples.Count; i++)
         {
             double f = samples[i].Fps;
             // Замер сразу после возврата в игру тоже не в счёт: FPS за последнюю секунду ещё включает кадры свёрнутой игры.
-            bool away = focusKnown && (samples[i].Unfocused || (i > 0 && samples[i - 1].Unfocused));
+            bool away = idle[i] || (focusKnown && (samples[i].Unfocused || (i > 0 && samples[i - 1].Unfocused) || (i > 1 && samples[i - 2].Unfocused)));
             if (double.IsNaN(f) || away) { if (start >= 0 && i - last > 2) Close(); continue; }
 
             double baseline = window.Count >= 10 ? Median(window) : double.NaN;
             // Загрузка игры, выход из неё и первые замеры после паузы в кадрах (загрузка уровня) — не в счёт.
             bool skip = i < 20 || i >= samples.Count - 7 || double.IsNaN(samples[i - 1].Fps) || double.IsNaN(samples[i - 2].Fps);
-            bool isDip = !skip && !double.IsNaN(baseline) && baseline >= 40 && f < 0.65 * baseline && baseline - f >= 15;
+            bool isDip = !skip && !double.IsNaN(baseline) && (baseline >= 40 ? f < 0.65 * baseline && baseline - f >= 15 : baseline >= 20 && f < 0.5 * baseline);
 
             if (isDip)
             {
@@ -244,21 +318,11 @@ public static class SessionAnalysis
     /// Просадка, которую видно: FPS опустился ниже 80 (или упал в 2,5 раза и больше). 240 → 150 и 144 → 90 — обычный разброс между
     /// сценами, в 1.5.0 он попадал в «резкие просадки». Короткая (один замер, 1,5 с) — только если FPS упал почти вдвое.
     /// </summary>
-    public static bool Noticeable(FpsDip d)
+    public static bool Noticeable(FpsDip d, bool keepLong = false)
     {
         if (!(d.ToFps < 80 || d.ToFps <= 0.4 * d.FromFps)) return false;
         if (d.Seconds < 2 && d.ToFps > 0.55 * d.FromFps) return false;
-        return !(d.Seconds >= LongDipSec && (d.Cause is "unknown" or "cpu" or "gpu"));
-    }
-
-    /// <summary>Видеокарта и процессор в эти секунды почти отдыхали, и долго: меню, лобби, заставка со своим лимитом FPS, а не просадка.</summary>
-    private static bool GameWasIdle(FpsDip dip, List<SessionSample> samples, int start, int last)
-    {
-        if (dip.Cause != "unknown" || last - start + 1 < 4) return false;
-        var now = samples.Skip(start).Take(last - start + 1).ToList();
-        var before = samples.Skip(Math.Max(0, start - 21)).Take(Math.Min(20, start)).ToList();
-        double G(List<SessionSample> l) => l.Where(x => !double.IsNaN(x.Gpu)).Select(x => x.Gpu).DefaultIfEmpty(double.NaN).Average();
-        return G(now) <= 0.6 * G(before);
+        return keepLong || !(d.Seconds >= LongDipSec && (d.Cause is "unknown" or "cpu" or "gpu"));
     }
 
     /// <summary>
@@ -284,15 +348,22 @@ public static class SessionAnalysis
         double ram = Min(x => x.RamAvail > 0 ? x.RamAvail : double.NaN), pages = Max(x => x.PagesIn), disk = Max(x => x.DiskBusy);
         double core = Max(x => x.MaxCore), cpu = Max(x => x.Cpu), temp = Max(x => x.GpuTemp);
         // Загрузка видеокарты — только внутри просадки: замер перед ней (там игра ещё шла на полной) делал «тяжёлой сценой» любое меню.
-        double gpu = range.Skip(range.Count > 1 ? 1 : 0).Select(x => x.Gpu).Where(v => !double.IsNaN(v)).DefaultIfEmpty(double.NaN).Max();
+        // Показания видеокарты приходят раз в 2 с, поэтому у короткой просадки смотрится и следующий замер: полной она должна быть во всех.
+        var inside = range.Skip(range.Count > 1 ? 1 : 0).ToList();
+        var gpuZone = inside.Concat(samples.Skip(to + 1).Take(inside.Count == 1 ? 1 : 0)).Select(x => x.Gpu).Where(v => !double.IsNaN(v)).ToList();
+        double gpu = gpuZone.DefaultIfEmpty(double.NaN).Min(), gpuMean = gpuZone.DefaultIfEmpty(double.NaN).Average();
+        // Причина должна держаться большую часть просадки (у короткой — быть хотя бы рядом), а не мелькнуть раз за 30 секунд.
+        bool Most(Func<SessionSample, bool> f) => inside.Count <= 2 ? range.Any(f) : inside.Count(f) * 2 >= inside.Count;
+        var prior = samples.Skip(Math.Max(0, from - 40)).Take(Math.Min(40, from)).ToList();
+        bool Before(Func<SessionSample, bool> f) => prior.Count >= 10 && prior.Count(f) * 2 > prior.Count;
         // Предел температуры и аварийный сигнал питания — разные причины: второе у ноутбуков бывает от батареи или слабого адаптера
         // при любой температуре, и называть его «нагревом» нельзя.
         // И причина ли это: видеокарта, которая всю игру держится у предела температуры, просадку этим не объясняет. Нужно, чтобы в эти
         // секунды упала частота (если она измерена).
         double usual = ClockBefore(samples, from), clock = Min(x => x.GpuClock > 0 ? x.GpuClock : double.NaN);
         bool slowed = double.IsNaN(usual) || double.IsNaN(clock) || clock < 0.93 * usual;
-        bool heat = slowed && range.Any(x => x.LimitThermal);
-        bool brake = slowed && range.Any(x => x.LimitHardware);
+        bool heat = slowed && Most(x => x.LimitThermal);
+        bool brake = slowed && Most(x => x.LimitHardware);
         var end = dip.At.AddSeconds(dip.Seconds);
         var gap = netGaps.FirstOrDefault(g => g >= dip.At.AddSeconds(-2) && g <= end.AddSeconds(2));
 
@@ -323,46 +394,46 @@ public static class SessionAnalysis
             dip.Cause = "gpu-power";
             dip.Detail = PowerBrakeText(LaptopCheck.Applies);
         }
-        else if (disk >= 90 && DiskRead(range))
+        else if (Most(x => x.DiskBusy >= 90) && !Before(x => x.DiskBusy >= 90) && DiskRead(range))
         {
             dip.Cause = "disk";
-            dip.Detail = L.F("Диск был занят на {0:0} %: игра подгружала данные или фоновая программа читала диск.", disk);
+            dip.Detail = L.F("Диск был занят на {0:0} %: данные читала игра или фоновая программа.", disk);
         }
-        else if (pages >= 2000)
-        {
-            // Много подгружаемых страниц при достатке свободной памяти — это игра читает свои файлы (карту, текстуры), а не подкачка.
-            dip.Cause = "disk";
-            dip.Detail = double.IsNaN(ram)
-                ? L.T("Игра подгружала данные с диска (карту, текстуры).")
-                : L.F("Игра подгружала данные с диска (карту, текстуры). Памяти при этом хватало: свободно было {0:0.0} ГБ.", ram);
-        }
-        else if (core >= 95 || cpu >= 90)
+        else if (Most(x => x.MaxCore >= 95 || x.Cpu >= 90) && !(gpuMean >= 90))
         {
             dip.Cause = "cpu";
             // Счётчик ядер недоступен (NaN) — без «ядро — NaN %» в отчёте.
             dip.Detail = double.IsNaN(core) ? L.F("Процессор был загружен на {0:0} %.", cpu)
                                             : L.F("Самое загруженное ядро — {0:0} %, весь процессор — {1:0} %.", core, cpu);
         }
-        else if (gpu >= 97)
+        else if (Most(x => x.PagesIn >= 5000) && !Before(x => x.PagesIn >= 5000))
+        {
+            // Много подгружаемых страниц при достатке свободной памяти — это игра читает свои файлы (карту, текстуры), а не подкачка.
+            dip.Cause = "disk";
+            dip.Detail = double.IsNaN(ram)
+                ? L.T("С диска читалось много данных — похоже на подгрузку карты или текстур.")
+                : L.F("С диска читалось много данных — похоже на подгрузку карты или текстур. Памяти при этом хватало: свободно было {0:0.0} ГБ.", ram);
+        }
+        else if (gpu >= 95)
         {
             dip.Cause = "gpu";
-            dip.Detail = L.T("Тяжёлая сцена — дым, взрывы, много игроков на экране: видеокарта работала на полную.");
+            dip.Detail = L.T("Видеокарта была занята полностью — похоже на тяжёлую сцену.");
         }
         else if (gap != default)
         {
             dip.Cause = "net";
-            dip.Detail = L.T("В этот момент от сервера игры не приходили данные — игра ждала сеть.");
+            dip.Detail = L.T("В этот момент от сервера игры не приходили данные.");
         }
         else
         {
             dip.Cause = "unknown";
-            dip.Detail = L.T("Датчики ничего не показали. Так бывает при подгрузке участка карты, из-за событий на сервере или особенностей самой игры.");
+            dip.Detail = L.T("Причину по датчикам не видно: ничего необычного они в эти секунды не показали.");
         }
     }
 
     // ------------------------------------------------------------------ общие правила выводов (с версии 1.5.1)
     /// <summary>Нагрев видеокарты с этой температуры — перегрев; ниже — она дошла до предела, заданного ноутбуком или программой.</summary>
-    public const double HotGpuC = 83;
+    public const double HotGpuC = 85;
 
     /// <summary>Подмена объёма памяти для самопроверки (NaN — настоящий).</summary>
     internal static double TestTotalRamGb = double.NaN;
@@ -415,7 +486,9 @@ public static class SessionAnalysis
     {
         if (s == null || !(s.MinRamGb > 0) || s.MinRamGb >= TightRamGb(TotalRamGb())) return false;
         if (!(s.Pagefile ?? HasPagefile())) return false;          // файл подкачки выключен
-        if (s.PagingSamples is int n) return n >= 4;
+        // И этому должно быть подтверждение в самой игре: просадки или рывки в те же секунды. Без записи кадров — хотя бы минута.
+        if (s.PagingSamples is int n)
+            return n >= 4 && (s.Dips?.Any(d => d?.Cause == "ram") == true || s.StutterKinds?.Any(k => k?.Kind == "memory" && k.Count >= 3) == true || (!(s.AvgFps > 0) && n >= 40));
         return s.MaxPagesIn >= 1000 && (s.Dips?.Any(d => d?.Cause == "ram") == true || s.StutterKinds?.Any(k => k?.Kind == "memory") == true);
     }
 
@@ -430,8 +503,15 @@ public static class SessionAnalysis
         return ok.Count(v => v >= limit) >= Math.Max(1, 0.1 * ok.Count);
     }
 
-    /// <summary>Видеокарта нагрелась заметно: от 87 °C. 83–84 °C — обычная рабочая цель NVIDIA, многие AMD штатно держат 85 °C.</summary>
-    public static double HotMaxTempC(bool laptop) => 87;
+    /// <summary>Видеокарта нагрелась заметно: от 87 °C (83–84 °C — обычная рабочая цель NVIDIA, многие AMD штатно держат 85 °C); у ноутбука — от 90 °C, 87 °C для него расчётные.</summary>
+    public static double HotMaxTempC(bool laptop) => laptop ? 90 : 87;
+
+    /// <summary>Видеокарта была горячей заметную часть игры, а не один короткий пик.</summary>
+    public static bool HotGame(GameSession s) => s.MaxTemp >= HotMaxTempC(LaptopCheck.Applies) && HotLong(s.TempSeries, HotMaxTempC(LaptopCheck.Applies));
+
+    /// <summary>Нехватка памяти, которая мешала: меньше 0,8 ГБ свободных либо просадки или рывки, разобранные как «память».</summary>
+    public static bool RamHurt(GameSession s) =>
+        s.MinRamGb > 0 && s.MinRamGb < TightRamGb(TotalRamGb()) && (s.MinRamGb < LowRamGb || s.Dips?.Any(d => d?.Cause == "ram") == true || s.StutterKinds?.Any(k => k?.Kind == "memory" && k.Count >= 5) == true);
 
     // Пороги замечаний — одни и те же в выводах, цветах отчёта и оценке состояния.
     /// <summary>Доля времени, с которой снижение частоты стоит упоминания: нагрев и сигнал питания — 10 %, процессор — 25 %.</summary>
@@ -440,10 +520,43 @@ public static class SessionAnalysis
     /// <summary>Худший 1 % заметно хуже среднего: вдвое и больше, и при этом ниже 60 FPS. 300 и 140 FPS — не «рывки».</summary>
     public static bool RoughLow(double? avg, double? low1) => avg > 0 && low1 > 0 && low1 < 60 && low1 < 0.5 * avg;
 
+    public static bool RoughLow(GameSession s) => !s.LowInMenus && RoughLow(s.AvgFps, s.Low1Fps);
+
+    /// <summary>
+    /// Старая запись (меню из неё уже не вычесть): встречались ли долгие кадры, пока видеокарта работала. Если нет — худший 1 % набран
+    /// в меню и на загрузках.
+    /// </summary>
+    private static bool LowOnlyInMenus(GameSession s)
+    {
+        var worst = s.Frames?.Worst; var g = s.GpuSeries;
+        if (worst == null || worst.Length < 60 || g == null || g.Length < 40) return false;
+        var load = g.Where(x => !double.IsNaN(x) && x > 0).ToList();
+        if (load.Count < 40) return false;
+        double usual = Median(load), limit = Math.Max(16.7, 2 * s.Frames.MedianMs);
+        int play = 0, bad = 0;
+        for (int i = 0; i < worst.Length; i++)
+        {
+            double x = g[(int)((long)i * g.Length / worst.Length)];
+            if (double.IsNaN(worst[i]) || double.IsNaN(x) || x < 0.6 * usual) continue;
+            play++;
+            if (worst[i] >= limit) bad++;
+        }
+        return play >= 60 && bad < 0.03 * play;
+    }
+
     /// <summary>Обрывы связи с сервером игры: не меньше пяти, не реже одного за 10 минут и хотя бы один дольше 0,5 с. Пара пауз
     /// по 0,3 с за вечер (смена карты, лобби) — обычное дело.</summary>
     public static bool NetTrouble(GameSession s) =>
-        s?.NetGaps is int n && n >= 5 && n >= s.Duration.TotalMinutes / 10 && !(s.NetMaxGapSec < 0.5);
+        s?.NetGaps is int n && n >= 5 && n >= Math.Min(10, s.Duration.TotalMinutes / 10) && !(s.NetMaxGapSec < 0.5);
+
+    /// <summary>Номера пауз сервера, которые пришлись на саму игру, а не на меню, загрузку или свёрнутое окно.</summary>
+    public static List<int> GapsInGame(List<SessionSample> samples, List<DateTime> gaps)
+    {
+        var idle = Idle(samples);
+        var times = samples.Select(x => x.At).ToList();
+        bool focusKnown = samples.Count(x => x.Unfocused) < 0.8 * samples.Count;
+        return Enumerable.Range(0, gaps.Count).Where(i => Nearest(times, gaps[i]) is var k && k >= 0 && !idle[k] && !(focusKnown && samples[k].Unfocused)).ToList();
+    }
 
     /// <summary>Потери: от 2 % до ближайшего узла в сетевой игре. Сервер игры отвечает на пинг без потерь — значит, терялся только сам
     /// пинг до узла (его часто отбрасывают нарочно), и игре это не мешало.</summary>
@@ -462,6 +575,23 @@ public static class SessionAnalysis
 
     /// <summary>Версия правил, по которым собраны просадки, рывки и узкое место (2 — с 1.6).</summary>
     public const int RulesVersion = 2;
+    /// <summary>Сессии, записанные с 1.6: FPS без меню и загрузок, лимит FPS найден по замерам (Rules у них не меньше этого).</summary>
+    public const int RecordedRules = 3;
+
+    /// <summary>FPS и плавность двух сессий посчитаны одинаково: обе с генерацией кадров или без неё, обе с вычетом меню или без него.</summary>
+    public static bool Comparable(GameSession a, GameSession b) =>
+        a != null && b != null && (a.GenFactor >= 1.6) == (b.GenFactor >= 1.6) && (a.Rules >= RecordedRules) == (b.Rules >= RecordedRules);
+
+    /// <summary>
+    /// Лимит FPS сессии. У записанных с 1.6 — найденный по замерам; у старых — по графику, но только если точка на нём не длиннее 5 с:
+    /// усреднение за полминуты выравнивает любой FPS и «находит» лимит, которого не было.
+    /// </summary>
+    public static double CapOf(GameSession s)
+    {
+        if (s.FpsCap is double c) return c;
+        if (s.Rules >= RecordedRules || s.FpsSeries is not { Length: >= 40 } f) return double.NaN;
+        return (s.End - s.Start).TotalSeconds / f.Length <= 5 ? FpsCap(f) : double.NaN;
+    }
 
     /// <summary>Сколько памяти оставалось — из самого текста просадки (другого места в старых записях нет). NaN — не сказано.</summary>
     private static double FreeGbIn(string detail)
@@ -486,7 +616,7 @@ public static class SessionAnalysis
             if (free >= enough)
             {
                 d.Cause = "disk";
-                d.Detail = L.F("Игра подгружала данные с диска (карту, текстуры). Памяти при этом хватало: свободно было {0:0.0} ГБ.", free);
+                d.Detail = L.F("С диска читалось много данных — похоже на подгрузку карты или текстур. Памяти при этом хватало: свободно было {0:0.0} ГБ.", free);
             }
             else if (d.Detail != null && (d.Detail.Contains("файла подкачки") || d.Detail.Contains("page file")))
                 d.Detail = L.F("Свободной памяти оставалось {0:0.0} ГБ, и Windows читала данные с диска.", free);
@@ -507,15 +637,32 @@ public static class SessionAnalysis
     public static bool Reconsider(GameSession s)
     {
         if (s == null || s.Rules >= RulesVersion) return false;
+        s.Rules = RulesVersion;                      // сразу: если дальше что-то не так, второй раз числа не пересчитываются
+        s.Dips?.RemoveAll(d => d == null);
+        s.StutterKinds?.RemoveAll(k => k == null);
+        s.Frames?.Jolts?.RemoveAll(j => j == null);
         s.Dips?.RemoveAll(d => !Noticeable(d));
         ReconsiderMemory(s);
-        if (s.BoundCpuPct > 0 && s.FpsSeries?.Length >= 40)
+        if (RoughLow(s.AvgFps, s.Low1Fps)) s.LowInMenus = LowOnlyInMenus(s);
+        // Старые пояснения утверждали больше, чем видно по датчикам («дым, взрывы, много игроков»).
+        foreach (var d in s.Dips ?? new List<FpsDip>())
+            d.Detail = d.Cause switch
+            {
+                "gpu" => L.T("Видеокарта была занята полностью — похоже на тяжёлую сцену."),
+                "net" => L.T("В этот момент от сервера игры не приходили данные."),
+                "unknown" => L.T("Причину по датчикам не видно: ничего необычного они в эти секунды не показали."),
+                "disk" when d.Detail?.StartsWith("Игра подгружала данные") == true => FreeGbIn(d.Detail) is var free && !double.IsNaN(free)
+                    ? L.F("С диска читалось много данных — похоже на подгрузку карты или текстур. Памяти при этом хватало: свободно было {0:0.0} ГБ.", free)
+                    : L.T("С диска читалось много данных — похоже на подгрузку карты или текстур."),
+                _ => d.Detail,
+            };
+        if (s.BoundCpuPct > 0)
         {
-            double cap = FpsCap(s.FpsSeries);
+            double cap = CapOf(s);
             if (!double.IsNaN(cap))
             {
                 var known = s.FpsSeries.Where(x => !double.IsNaN(x) && x > 0).ToList();
-                double move = s.BoundCpuPct.Value * known.Count(x => x >= 0.97 * cap) / known.Count;
+                double move = s.BoundCpuPct.Value * known.Count(x => Math.Abs(x - cap) <= 0.03 * cap) / known.Count;
                 s.BoundCpuPct -= move; s.BoundOtherPct = (s.BoundOtherPct ?? 0) + move;
             }
         }
@@ -541,12 +688,12 @@ public static class SessionAnalysis
                 s.Smoothness = SmoothnessScore(s.StutterPerMin ?? 0, s.Frames.MedianMs > 0 ? s.Frames.P99Ms / s.Frames.MedianMs : 1, s.Frames.P99Ms);
             }
         }
-        s.Rules = RulesVersion;
+        if (s.StutterKinds != null) s.StutterKinds = s.StutterKinds.OrderByDescending(g => g.Kind == "other" ? -1 : g.Count).ToList();
         return true;
     }
 
-    /// <summary>С какой температуры предел температуры — это нагрев: ноутбуки рассчитаны на 87 °C, настольные — 80 °C.</summary>
-    public static double TempLimitHotC(bool laptop) => laptop ? 87 : HotGpuC;
+    /// <summary>С какой температуры предел температуры — это нагрев: у ноутбука — от 89 °C (расчётные — 87), у настольного ПК — от 85 °C.</summary>
+    public static double TempLimitHotC(bool laptop) => laptop ? 89 : HotGpuC;
 
     /// <summary>
     /// Видеокарта упёрлась в предел температуры: от 80 °C — это нагрев; ниже — предел, заданный ноутбуком (тихий режим) или
@@ -564,7 +711,7 @@ public static class SessionAnalysis
 
     /// <summary>Аварийное снижение частоты по сигналу питания (hw slowdown / power brake) — не нагрев.</summary>
     public static string PowerBrakeText(bool laptop) => laptop
-        ? L.T("Видеокарта резко снизила частоту по сигналу питания: ноутбуку не хватило мощности (игра от батареи или не родной адаптер).")
+        ? L.T("Видеокарта резко снизила частоту по сигналу питания: возможно, ноутбуку не хватило мощности (игра от батареи или не родной адаптер).")
         : L.T("Видеокарта резко снизила частоту по сигналу от блока питания или платы.");
 
     /// <summary>
@@ -624,16 +771,17 @@ public static class SessionAnalysis
     /// худший 1 % кадров дольше обычного кадра (до 1,5 раза — ничего, 2,5 раза и больше — все 40). Неровность, которой не видно,
     /// не считается: худший 1 % быстрее 11 мс (выше 90 FPS) — ничего, от 18 мс (ниже 55 FPS) — полностью.
     /// </summary>
-    public static double SmoothnessScore(double stuttersPerMin, double worstToNormal, double worstMs)
+    public static double SmoothnessScore(double stuttersPerMin, double worstToNormal, double worstMs, double longPerMin = 0, double freezesPerMin = 0)
     {
-        double a = Math.Min(60, 4 * Math.Max(0, stuttersPerMin));
+        // Замирание на полсекунды и дольше — 20, рывок от 150 мс — 10, остальные — 4 за каждый в минуту.
+        double a = Math.Min(60, 4 * Math.Max(0, stuttersPerMin) + 6 * Math.Max(0, longPerMin) + 16 * Math.Max(0, freezesPerMin));
         double b = 40 * Math.Clamp((worstToNormal - 1.5) / 1.0, 0, 1) * Math.Clamp((worstMs - 11) / 7, 0, 1);
         return Math.Round(Math.Clamp(100 - a - b, 0, 100));
     }
 
     /// <summary>Как считается плавность — одной фразой для отчёта.</summary>
     public static string SmoothnessRule() =>
-        L.T("Как считается: от 100 отнимается 4 за каждый рывок в минуту (не больше 60) и до 40 за неровность — если худший 1 % кадров идёт в 1,5–2,5 раза дольше обычного кадра и при этом ниже 90 FPS. Рывок — кадр вдвое дольше обычного и не короче 20 мс.");
+        L.T("Как считается: от 100 отнимается 4 за каждый рывок в минуту (от 150 мс — 10, от полусекунды — 20; всего не больше 60) и до 40 за неровность — если худший 1 % кадров идёт в 1,5–2,5 раза дольше обычного кадра и при этом ниже 90 FPS. Рывок — кадр вдвое дольше обычного и не короче 20 мс.");
 
     /// <summary>
     /// Время кадров в отчёт: сжатый ряд для графика (одинаковые отрезки по часам от начала до конца сессии), самые заметные рывки,
@@ -664,14 +812,50 @@ public static class SessionAnalysis
         for (int i = 0; i < buckets; i++) med[i] = medN[i] > 0 ? Math.Round(medSum[i] / medN[i], 2) : double.NaN;
         for (int i = 0; i < buckets; i++) if (!double.IsNaN(worst[i])) worst[i] = Math.Round(worst[i], 1);
 
-        double playMin = r.PerSecond.Count / 60.0;
-        var jolts = r.Spikes.OrderByDescending(x => x.Ms).Take(300)
+        // Меню, загрузки и свёрнутая игра — вон из FPS, худшего 1 %, рывков и плавности (если самой игры набралось хотя бы на минуту).
+        double playMin = r.PerSecond.Count / 60.0, median = r.MedianMs, p99 = r.P99Ms;
+        long stutters = r.Stutters;
+        var spikes = r.Spikes;
+        var idle = Idle(samples);
+        var times = samples.Select(x => x.At).ToList();
+        bool focus = r.PerSecond.Count(x => x.Away) < 0.5 * r.PerSecond.Count;
+        double gpuTop = samples.Where(x => !double.IsNaN(x.Gpu)).Select(x => x.Gpu).OrderBy(x => x).ElementAtOrDefault((int)(0.75 * samples.Count));
+        bool InMenu(DateTime t) { int k = Nearest(times, t); return k >= 0 && idle[k] && Math.Abs((times[k] - t).TotalSeconds) < 5; }
+        // Остановка дольше секунды, пока игра читала файлы, а видеокарта стояла, — загрузка уровня.
+        bool LevelLoad(FrameSpike x)
+        {
+            if (x.Ms < 1000) return false;
+            int k = Nearest(times, x.At);
+            for (int i = Math.Max(0, k - 1); k >= 0 && i <= Math.Min(samples.Count - 1, k + 1); i++)
+                if (samples[i].GameIoMBs >= 15 && samples[i].Gpu <= 0.5 * gpuTop) return true;
+            return false;
+        }
+        bool Counts(FrameSpike x) => !(focus && x.Soft) && !InMenu(x.At) && !LevelLoad(x);
+        var play = r.PerSecond.Where(x => !(focus && x.Away) && !InMenu(x.At)).ToList();
+        spikes = r.Spikes.Where(Counts).ToList();
+        if (play.Count >= 60 && r.Summarize(play, !focus) is { } sum)
+        {
+            r.Play = play;
+            r.PlaySpikes = spikes;
+            r.PlaySoft = !focus;
+            s.AvgFps = sum.Avg; s.Low1Fps = sum.Low1; s.Low01Fps = sum.Low01;
+            bool gen = sum.GenFactor >= 1.6;
+            s.GenFactor = gen ? sum.GenFactor : null; s.AppFps = gen ? sum.Avg / sum.GenFactor : null;
+            median = sum.MedianMs; p99 = sum.P99Ms;
+            s.IdleMinutes = Math.Round((r.PerSecond.Count - play.Count) / 60.0, 1);
+            playMin = sum.Minutes;
+        }
+        // Рывки — поштучно; сверх запомненных (записей на много часов) — по счётчикам секунд.
+        stutters = r.Spikes.Count < FpsCapture.MaxSpikes ? spikes.Count : play.Sum(x => (long)x.Stutters + (focus ? 0 : x.Soft));
+        s.LongStutters = spikes.Count(x => x.Ms >= 150 && x.Ms < 500);
+        s.Freezes = spikes.Count(x => x.Ms >= 500);
+        var jolts = spikes.OrderByDescending(x => x.Ms).Take(300)
                      .Select(x => new FrameJolt { T = Math.Round((x.At - s.Start).TotalSeconds, 1), Ms = Math.Round(x.Ms, 1) })
                      .OrderBy(x => x.T).ToList();
         s.Frames = new FrameTimeline
         {
             BucketSec = Math.Round(step, 3), Median = med, Worst = worst, Jolts = jolts,
-            MedianMs = Math.Round(r.MedianMs, 2), P99Ms = Math.Round(r.P99Ms, 2), PlayMinutes = Math.Round(playMin, 1),
+            MedianMs = Math.Round(median, 2), P99Ms = Math.Round(p99, 2), PlayMinutes = Math.Round(playMin, 1),
         };
         // Ряд FPS по часам: 240 отрезков, где кадров не было (свёрнута, загрузка) — пропуск, а не ноль.
         int fb = Math.Min(240, buckets);
@@ -685,18 +869,18 @@ public static class SessionAnalysis
         }
         s.FpsSeries = fps;
 
-        s.Stutters = (int)Math.Min(int.MaxValue, r.Stutters);
-        s.StutterPerMin = playMin > 0 ? Math.Round(r.Stutters / playMin, 2) : null;
-        double ratio = r.MedianMs > 0 ? r.P99Ms / r.MedianMs : 1;
+        s.Stutters = (int)Math.Min(int.MaxValue, stutters);
+        s.StutterPerMin = playMin > 0 ? Math.Round(stutters / playMin, 2) : null;
+        double ratio = median > 0 ? p99 / median : 1;
         if (LooksGenerated(s.StutterPerMin, s.AvgFps ?? r.Avg))
         {
             // Генерация кадров без меток: по промежуткам между кадрами плавность не посчитать — лучше промолчать, чем соврать.
             s.Low1Fps = s.Low01Fps = null; s.Stutters = null;
-            s.Rules = RulesVersion;
+            s.Rules = RecordedRules;
             return;
         }
-        s.Smoothness = SmoothnessScore(s.StutterPerMin ?? 0, ratio, r.P99Ms);
-        s.StutterKinds = StutterKinds(r, samples, s.VramTotalGb);
+        s.Smoothness = SmoothnessScore(s.StutterPerMin ?? 0, ratio, p99, playMin > 0 ? s.LongStutters / playMin : 0, playMin > 0 ? s.Freezes / playMin : 0);
+        s.StutterKinds = StutterKinds(new FpsResult { Spikes = spikes, PerSecond = r.PerSecond }, samples, s.VramTotalGb);
         s.Heads = SessionTrim.Heads(s, r, samples);
     }
 
@@ -715,36 +899,37 @@ public static class SessionAnalysis
         var count = new Dictionary<string, int>();
         double diskPeak = 0, corePeak = 0, ramMin = double.MaxValue, vramMax = 0;
         int earlyOther = 0, lateOther = 0;
-        // Если одно ядро занято почти всегда (обычное дело, когда игру держит процессор) или игра всё время читает диск, совпадение
-        // с рывком ничего не доказывает — такой признак не считается.
-        bool Usual(Func<SessionSample, bool> f) => samples.Count >= 40 && samples.Count(f) > 0.5 * samples.Count;
-        bool coreAlways = Usual(x => x.MaxCore >= 95), ioAlways = Usual(x => x.GameIoMBs >= 15), diskAlways = Usual(x => x.DiskBusy >= 80), bgAlways = Usual(x => x.Top != null && x.Top.Any(p => p.Cpu >= 15));
-        bool cpuAlways = Usual(x => x.Cpu >= 90);
+        // Признак считается причиной, только если с рывками он совпадает заметно чаще, чем встречается в игре вообще: игра, которая
+        // каждую третью секунду читает файлы, «совпадёт» с третью любых рывков и без всякой связи.
+        double Share(Func<SessionSample, bool> f) => samples.Count >= 40 ? (double)samples.Count(f) / samples.Count : 0;
+        double BgCpu(SessionSample x) => x.Top == null ? 0 : x.Top.Where(p => !SessionCulprits.PartOfSystem(p.Name)).Select(p => (double)p.Cpu).DefaultIfEmpty(0).Max();
+        bool Disk(SessionSample x) => x.GameIoMBs >= 15 || x.DiskBusy >= 80;
+        bool Cpu(SessionSample x) => x.MaxCore >= 95 || x.Cpu >= 90 || BgCpu(x) >= 15;
+        bool Vram(SessionSample x) => vramTotalGb > 0 && x.VramGb >= 0.97 * vramTotalGb;
+        // Замер, накрывающий рывок: показания за полторы секунды, которые он закрывает. Сразу после рывка — следующий.
+        SessionSample? At(DateTime t)
+        {
+            int k = times.BinarySearch(t);
+            if (k < 0) k = ~k;
+            if (k >= samples.Count) k = samples.Count - 1;
+            return k >= 0 && Math.Abs((times[k] - t).TotalSeconds) <= 2.5 ? samples[k] : null;
+        }
+        bool Real(Func<SessionSample, bool> f)
+        {
+            double usual = Share(f), hit = (double)r.Spikes.Count(sp => At(sp.At) is { } x && f(x)) / r.Spikes.Count;
+            return usual <= 0.5 && hit >= 2 * usual;
+        }
+        bool disks = Real(Disk), cpus = Real(Cpu), vrams = Real(Vram);
 
         foreach (var sp in r.Spikes)
         {
             string kind = "other";
-            int i = Nearest(times, sp.At);
-            if (i >= 0)
+            if (At(sp.At) is { } x)
             {
-                double ram = double.MaxValue, pages = 0, gameIo = 0, disk = 0, core = 0, cpu = 0, vram = 0, bg = 0;
-                for (int k = Math.Max(0, i - 1); k <= Math.Min(samples.Count - 1, i + 1); k++)
-                {
-                    var x = samples[k];
-                    if (Math.Abs((x.At - sp.At).TotalSeconds) > 2.5) continue;
-                    if (x.RamAvail > 0) ram = Math.Min(ram, x.RamAvail);
-                    if (!double.IsNaN(x.PagesIn)) pages = Math.Max(pages, x.PagesIn);
-                    if (!double.IsNaN(x.GameIoMBs)) gameIo = Math.Max(gameIo, x.GameIoMBs);
-                    if (!double.IsNaN(x.DiskBusy)) disk = Math.Max(disk, x.DiskBusy);
-                    if (!double.IsNaN(x.MaxCore)) core = Math.Max(core, x.MaxCore);
-                    if (!double.IsNaN(x.Cpu)) cpu = Math.Max(cpu, x.Cpu);
-                    vram = Math.Max(vram, x.VramGb);
-                    if (x.Top != null) foreach (var p in x.Top) bg = Math.Max(bg, p.Cpu);
-                }
-                if (MemoryShort(ram == double.MaxValue ? double.NaN : ram, pages, TotalRamGb())) { kind = "memory"; ramMin = Math.Min(ramMin, ram); }
-                else if ((gameIo >= 15 && !ioAlways) || (disk >= 80 && !diskAlways)) { kind = "disk"; diskPeak = Math.Max(diskPeak, gameIo); }
-                else if ((core >= 95 && !coreAlways) || (cpu >= 90 && !cpuAlways) || (bg >= 15 && !bgAlways)) { kind = "cpu"; corePeak = Math.Max(corePeak, Math.Max(core, cpu)); }
-                else if (vramTotalGb > 0 && vram >= 0.97 * vramTotalGb) { kind = "vram"; vramMax = Math.Max(vramMax, vram); }
+                if (MemoryShort(x.RamAvail > 0 ? x.RamAvail : double.NaN, x.PagesIn, TotalRamGb())) { kind = "memory"; ramMin = Math.Min(ramMin, x.RamAvail); }
+                else if (disks && Disk(x)) { kind = "disk"; if (!double.IsNaN(x.GameIoMBs)) diskPeak = Math.Max(diskPeak, x.GameIoMBs); }
+                else if (cpus && Cpu(x)) { kind = "cpu"; foreach (double v in new[] { x.MaxCore, x.Cpu, BgCpu(x) }) if (!double.IsNaN(v)) corePeak = Math.Max(corePeak, v); }
+                else if (vrams && Vram(x)) { kind = "vram"; vramMax = Math.Max(vramMax, x.VramGb); }
             }
             if (kind == "other")
             {
@@ -804,14 +989,14 @@ public static class SessionAnalysis
     /// <summary>Что было видно и что сделать — по виду рывков.</summary>
     public static string StutterAdvice(StutterGroup g) => g.Kind switch
     {
-        "shader" => L.F("Рывки сосредоточены в первых минутах ({0:0} % от «беспричинных»): игра собирает шейдеры под вашу видеокарту при первом показе сцен. Обычно это проходит само к следующему заходу. Не очищайте кэш шейдеров без нужды; если в настройках игры есть предварительная сборка шейдеров — дождитесь её окончания перед игрой.", g.Value),
+        "shader" => L.F("Рывки сосредоточены в первых минутах ({0:0} % от «беспричинных») — похоже, игра собирала шейдеры под вашу видеокарту. Обычно это проходит само к следующему заходу. Не очищайте кэш шейдеров без нужды; если в настройках игры есть предварительная сборка шейдеров — дождитесь её окончания перед игрой.", g.Value),
         // Значение 0 — рывки совпали только с полной занятостью диска, чтение самой игры не измерено: без «до 0 МБ/с».
-        "disk" when g.Value < 1 => L.T("В эти моменты диск был занят полностью: игра подгружала данные или диск читала другая программа. Если игра стоит на жёстком диске (HDD), перенесите её на SSD; закройте программы, которые пишут на диск во время игры (облако, торренты)."),
-        "disk" => L.F("В эти моменты игра читала диск (до {0:0} МБ/с) или диск был занят полностью: игра подгружала данные. Если игра стоит на жёстком диске (HDD), перенесите её на SSD; закройте программы, которые пишут на диск во время игры (облако, торренты).", g.Value),
-        "cpu" => L.F("Рывки совпали с пиками нагрузки процессора (до {0:0} %): одно ядро или весь процессор были заняты полностью. Закройте фоновые программы (кто мешал — ниже), снизьте настройки, которые нагружают процессор: дальность прорисовки, толпы, физику.", g.Value),
-        "memory" => L.F("Не хватало памяти: свободно оставалось {0:0.0} ГБ. Перед игрой закройте браузер и тяжёлые программы.", g.Value),
-        "vram" => L.F("Видеопамять была заполнена ({0:0.0} ГБ): видеокарта подгружала текстуры через память компьютера. Снизьте качество текстур на одну ступень.", g.Value),
-        _ => L.T("Датчики в эти моменты ничего необычного не показали: так бывает из-за самой игры или сервера."),
+        "disk" when g.Value < 1 => L.T("В эти моменты диск был сильно занят: данные читала игра или другая программа. Если игра стоит на жёстком диске (HDD), перенесите её на SSD; закройте программы, которые пишут на диск во время игры (облако, торренты)."),
+        "disk" => L.F("В эти моменты игра читала файлы (до {0:0} МБ/с) или диск был сильно занят — похоже на подгрузку данных. Если игра стоит на жёстком диске (HDD), перенесите её на SSD; закройте программы, которые пишут на диск во время игры (облако, торренты).", g.Value),
+        "cpu" => L.F("Рывки совпали с пиками нагрузки процессора (до {0:0} %). Если они мешают, закройте фоновые программы (что работало — ниже) или снизьте настройки, которые нагружают процессор: дальность прорисовки, толпы, физику.", g.Value),
+        "memory" => L.F("Свободной памяти оставалось {0:0.0} ГБ. Перед игрой закройте браузер и тяжёлые программы.", g.Value),
+        "vram" => L.F("Видеопамять карты была занята почти вся ({0:0.0} ГБ) — возможно, текстурам не хватало места. Если рывки мешают, попробуйте качество текстур на ступень ниже.", g.Value),
+        _ => L.T("Датчики в эти моменты ничего необычного не показали, причина не видна."),
     };
 
     /// <summary>«3 раза» / «3 times», «1 раз» / «once». У русского «раз» одна форма для 1 и 5 — словарь их не различит.</summary>

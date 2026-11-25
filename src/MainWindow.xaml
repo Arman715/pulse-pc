@@ -1056,7 +1056,7 @@
                                         <local:TrackedText Source="СЕТЬ" Style="{StaticResource Label}" VerticalAlignment="Center" Margin="0,0,26,0"/>
                                         <StackPanel Orientation="Horizontal" Margin="0,0,26,0">
                                             <local:NumberText x:Name="SessPing" FontFamily="{StaticResource Din}" FontWeight="SemiBold" FontSize="17" Foreground="{DynamicResource Ink1}" Unit="мс" UnitSize="12" VerticalAlignment="Center"/>
-                                            <TextBlock Text=" · пинг в среднем" Style="{StaticResource Caption}" FontSize="12.5" VerticalAlignment="Center"/>
+                                            <TextBlock Text=" · пинг до интернета" Style="{StaticResource Caption}" FontSize="12.5" VerticalAlignment="Center"/>
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Margin="0,0,26,0">
                                             <local:NumberText x:Name="SessJitter" FontFamily="{StaticResource Din}" FontWeight="SemiBold" FontSize="17" Foreground="{DynamicResource Ink1}" Format="0.0" Unit="мс" UnitSize="12" VerticalAlignment="Center"/>
@@ -1169,7 +1169,7 @@
                                         </WrapPanel>
 
                                         <local:TrackedText Source="ТЕМПЕРАТУРА ВИДЕОКАРТЫ, 0–100 °C" Style="{StaticResource SessChartLbl}"/>
-                                        <local:LoadChart x:Name="SessTempChart" Height="64" Threshold="80" Zoom="{StaticResource SessZoom}"/>
+                                        <local:LoadChart x:Name="SessTempChart" Height="64" Threshold="87" Zoom="{StaticResource SessZoom}"/>
                                         <!-- Общая ось времени (следует за масштабом) -->
                                         <Grid Margin="34,6,6,0">
                                             <TextBlock x:Name="SessAxFrom" FontFamily="{StaticResource Din}" FontSize="11.5" Foreground="{DynamicResource Ink3}" HorizontalAlignment="Left"/>
@@ -1191,7 +1191,7 @@
                                 <StackPanel x:Name="SessDipsBlock" Visibility="Collapsed">
                                     <local:SectionHead x:Name="SessDipsHead" Title="ПРОСАДКИ"/>
                                     <TextBlock x:Name="SessDipsNone" Style="{StaticResource Body}" Visibility="Collapsed" MaxWidth="760" HorizontalAlignment="Left"
-                                               Text="Резких просадок не было: FPS держался ровно."/>
+                                               Text="Заметных просадок FPS не было."/>
                                     <ItemsControl x:Name="SessDips">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
@@ -1295,7 +1295,7 @@
                                     <StackPanel x:Name="SessBgBlock" Grid.Column="1" Visibility="Collapsed" Margin="9,0,0,0">
                                         <local:SectionHead Title="ЧТО ЕЩЁ РАБОТАЛО ВО ВРЕМЯ ИГРЫ" Margin="0,26,0,8"/>
                                         <TextBlock Style="{StaticResource Caption}" FontSize="12.5" Margin="0,0,0,6" TextWrapping="Wrap"
-                                                   Text="В среднем за игру и в самый тяжёлый момент. Процессор — доля всего процессора, диск — чтение и запись. Защитник Windows здесь только назван — его настройки программа не читает и не меняет."/>
+                                                   Text="В среднем за игру и в самый тяжёлый момент. Процессор — доля всего процессора, чтение и запись — все файлы программы, в том числе из памяти Windows, а не только с диска. Защитник Windows здесь только назван — его настройки программа не читает и не меняет."/>
                                         <ItemsControl x:Name="SessBg">
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
@@ -1337,11 +1337,11 @@
                                                 </StackPanel>
                                                 <StackPanel Margin="0,0,12,0">
                                                     <local:NumberText x:Name="SessSrvGaps" Style="{StaticResource SessSmall}"/>
-                                                    <TextBlock Text="обрывов связи" Style="{StaticResource Caption}" FontSize="12.5"/>
+                                                    <TextBlock Text="пауз в данных" Style="{StaticResource Caption}" FontSize="12.5"/>
                                                 </StackPanel>
                                                 <StackPanel>
                                                     <local:NumberText x:Name="SessSrvMaxGap" Style="{StaticResource SessSmall}" Format="0.0" Unit="с" UnitSize="12"/>
-                                                    <TextBlock Text="самый долгий" Style="{StaticResource Caption}" FontSize="12.5"/>
+                                                    <TextBlock Text="самая долгая" Style="{StaticResource Caption}" FontSize="12.5"/>
                                                 </StackPanel>
                                             </UniformGrid>
                                             <Grid Margin="0,12,0,0">

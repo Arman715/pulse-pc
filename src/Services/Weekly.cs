@@ -19,6 +19,8 @@ public class WeekSummary
     public double MaxTemp;
     public List<WeekGameRow> Games = new();
     public List<string> Notes = new();
+    /// <summary>Видеокарта в какой-то из игр была горячей заметную часть времени (не один пик).</summary>
+    public bool Hot;
     public bool Empty => Sessions == 0;
 }
 
@@ -43,17 +45,20 @@ public static class Weekly
             MaxTemp = week.Count > 0 ? week.Max(s => s.MaxTemp) : 0,
         };
         if (w.Empty) return w;
+        var hot = week.Where(SessionAnalysis.HotGame).ToList();
+        w.Hot = hot.Count > 0;
+        double hotMax = w.Hot ? hot.Max(s => s.MaxTemp) : 0;
 
         foreach (var g in week.GroupBy(s => s.Game).OrderByDescending(g => g.Sum(s => s.Duration.TotalHours)))
         {
-            double? fps = WeightedFps(g), before = WeightedFps(prev.Where(s => s.Game == g.Key));
+            double? fps = WeightedFps(g), before = WeightedFps(prev.Where(s => s.Game == g.Key && g.All(x => (x.Rules >= SessionAnalysis.RecordedRules) == (s.Rules >= SessionAnalysis.RecordedRules))));
             string change = "";
             System.Windows.Media.Brush ink = Palette.Ink3;
             if (fps > 0 && before > 0)
             {
                 double pct = 100 * (fps.Value - before.Value) / before.Value;
                 change = Math.Abs(pct) < 3 ? L.T("как раньше") : (pct > 0 ? "+" : "−") + Math.Abs(pct).ToString("0", L.Culture) + (L.En ? "%" : " %");
-                if (pct <= -8) ink = Palette.Warn;
+                if (pct <= -10) ink = Palette.Warn;
             }
             w.Games.Add(new WeekGameRow
             {
@@ -81,19 +86,19 @@ public static class Weekly
         }
         foreach (var g in week.GroupBy(s => s.Game))
         {
-            double? fps = WeightedFps(g), before = WeightedFps(prev.Where(s => s.Game == g.Key));
-            if (fps > 0 && before > 0 && fps < before * 0.92)
-                w.Notes.Add(L.F("{0}: FPS упал с {1:0} до {2:0}. Если игру не обновляли и настройки те же — посмотрите разбор просадок в её сессиях.", g.Key, before, fps));
+            double? fps = WeightedFps(g), before = WeightedFps(prev.Where(s => s.Game == g.Key && g.All(x => (x.Rules >= SessionAnalysis.RecordedRules) == (s.Rules >= SessionAnalysis.RecordedRules))));
+            if (fps > 0 && before > 0 && fps < before * 0.9 && g.Sum(s => s.Duration.TotalHours) >= 0.5 && prev.Where(s => s.Game == g.Key).Sum(s => s.Duration.TotalHours) >= 0.5)
+                w.Notes.Add(L.F("{0}: средний FPS был {1:0}, стал {2:0}. Так бывает от другой карты, обновления или настроек; если ничего не менялось — посмотрите разбор просадок в её сессиях.", g.Key, before, fps));
         }
         var causes = week.Where(s => s.Dips != null).SelectMany(s => s.Dips).GroupBy(d => d.Cause).OrderByDescending(g => g.Count()).FirstOrDefault();
-        if (causes != null && causes.Key != "unknown" && causes.Count() >= 3)
-            w.Notes.Add(L.F("Главная причина просадок за неделю — {0} ({1}).", SessionAnalysis.CauseTitle(causes.Key), SessionAnalysis.Times(causes.Count())));
-        int lowRam = week.Count(s => s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb);
+        if (causes != null && causes.Key != "unknown" && causes.Count() >= 3 && causes.Count() * 2 > w.Dips)
+            w.Notes.Add(L.F("Вероятная причина просадок за неделю чаще всего — {0} ({1}).", SessionAnalysis.CauseTitle(causes.Key), SessionAnalysis.Times(causes.Count())));
+        int lowRam = week.Count(s => s.MinRamGb > 0 && s.MinRamGb < MemoryBoost.ShortGb && SessionAnalysis.RamHurt(s));
         if (lowRam >= 2) w.Notes.Add(L.F("В {0} из {1} не хватало памяти. Перед игрой закрывайте тяжёлые программы (вкладка «Оптимизация») или добавьте памяти.", Fmt.Plural(lowRam, "сессии", "сессиях", "сессиях"), week.Count));
         // Тот же порог, что в замечаниях к сессии: у ноутбука видеокарта рассчитана на 87 °C, и 84 °C для него — не повод.
-        if (w.MaxTemp >= SessionAnalysis.HotMaxTempC(LaptopCheck.Applies)) w.Notes.Add(LaptopCheck.Applies
-            ? L.F("Видеокарта нагревалась до {0:0} °C.", w.MaxTemp) + " " + LaptopCheck.CoolingTip()
-            :L.F("Видеокарта нагревалась до {0:0} °C — проверьте обдув корпуса.", w.MaxTemp));
+        if (w.Hot) w.Notes.Add(LaptopCheck.Applies
+            ? L.F("Видеокарта нагревалась до {0:0} °C.", hotMax) + " " + LaptopCheck.CoolingTip()
+            :L.F("Видеокарта нагревалась до {0:0} °C — проверьте обдув корпуса.", hotMax));
         return w;
     }
 
@@ -101,7 +106,8 @@ public static class Weekly
     {
         var list = sessions.Where(s => s.AvgFps > 0).ToList();
         double secs = list.Sum(s => s.Duration.TotalSeconds);
-        return secs > 0 ? list.Sum(s => s.AvgFps.Value * s.Duration.TotalSeconds) / secs : null;
+        // С генерацией кадров — FPS самой игры: сгенерированные кадры с обычными не сравниваются.
+        return secs > 0 ? list.Sum(s => (s.GenFactor >= 1.6 && s.AppFps > 0 ? s.AppFps.Value : s.AvgFps.Value) * s.Duration.TotalSeconds) / secs : null;
     }
 
     public static string Hours(double h) => h >= 1 ? L.F("{0:0.#} ч", h) : L.F("{0:0} мин", h * 60);

@@ -124,8 +124,8 @@ public static class GameTuning
         foreach (var g in sessions.GroupBy(s => s.Game))
         {
             var recent = g.OrderByDescending(s => s.Start).Take(5).ToList();
-            // У старых сессий подробного разбора нет — для них признак по средней загрузке, как в их выводах.
-            double? Cpu(GameSession s) => s.BoundCpuPct ?? (s.AvgGpu > 0 && s.AvgGpu < 75 && s.AvgCpu >= 40 ? 60 : s.AvgGpu > 0 ? 10 : null);
+            // «Процессор» — только там, где записан FPS: без него лимит FPS от нехватки процессора не отличить.
+            double? Cpu(GameSession s) => s.AvgFps > 0 ? s.BoundCpuPct : null;
             double? Gpu(GameSession s) => s.BoundGpuPct ?? (s.AvgGpu >= 93 ? 70 : s.AvgGpu > 0 ? 20 : null);
             var cpu = recent.Select(Cpu).Where(v => v != null).ToList();
             var gpu = recent.Select(Gpu).Where(v => v != null).ToList();
@@ -134,7 +134,7 @@ public static class GameTuning
                 Sessions = recent.Count,
                 CpuBound = cpu.Count > 0 ? cpu.Average() : null,
                 GpuBound = gpu.Count > 0 ? gpu.Average() : null,
-                VramFull = recent.Any(s => s.VramTotalGb > 0 && s.MaxVramGb >= 0.92 * s.VramTotalGb),
+                VramFull = recent.Any(s => s.VramTotalGb > 0 && s.MaxVramGb >= 0.92 * s.VramTotalGb && SessionRecorder.VramHurt(s)),
             };
         }
         return result;

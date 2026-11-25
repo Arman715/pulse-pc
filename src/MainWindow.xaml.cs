@@ -713,19 +713,22 @@ public partial class MainWindow : Window
         {
             SessFps.Value = v.AvgFps ?? double.NaN;
             SessLow1.Value = v.Low1Fps ?? double.NaN;
-            SessLow1.Foreground = SessionAnalysis.RoughLow(v.AvgFps, v.Low1Fps) ? Palette.Warn : Palette.Ink1;
+            SessLow1.Foreground = SessionAnalysis.RoughLow(v) ? Palette.Warn : Palette.Ink1;
             SessLow01.Value = v.Low01Fps ?? double.NaN;
+            // Разница в 1–2 FPS между двумя играми — обычный разброс (другая карта, другой бой), а не «стало хуже»: показывается от 5 %
+            // у среднего и от 10 % у худшего 1 %. С генерацией и без неё FPS не сравниваются.
+            bool fgSame = SessionAnalysis.Comparable(v, pv);
             // Генерация кадров: среднее — кадры на экране; рядом — сколько рисовала сама игра. 1 % — по кадрам на экране.
             SetCap(SessFpsCap, v.GenFactor >= 1.6 && v.AppFps > 0
                 ? L.F("в среднем с генерацией кадров ×{0:0.#} · без неё {1:0}", v.GenFactor, v.AppFps)
-                : L.T("в среднем"), v.AvgFps, pv?.AvgFps, 1, "0", higherBetter: 1);
-            SetCap(SessLow1Cap, L.T("в худшем 1 % кадров"), v.Low1Fps, pv?.Low1Fps, 1, "0", higherBetter: 1);
+                : L.T("в среднем"), v.AvgFps, fgSame ? pv?.AvgFps : null, Math.Max(3, 0.05 * (pv?.AvgFps ?? 0)), "0", higherBetter: 1);
+            SetCap(SessLow1Cap, L.T("в худшем 1 % кадров"), v.Low1Fps, fgSame ? pv?.Low1Fps : null, Math.Max(4, 0.1 * (pv?.Low1Fps ?? 0)), "0", higherBetter: 1);
             SessFpsChart.SetData(s.FpsSeries);
             // Плавность — у сессий с версии 1.5 (по времени кадров).
             SessSmooth.Visibility = SessSmoothCap.Visibility = s.Smoothness != null ? Visibility.Visible : Visibility.Collapsed;
             SessSmooth.Value = v.Smoothness ?? double.NaN;
             SessSmooth.Foreground = v.Smoothness < 60 ? Palette.Warn : Palette.Ink1;
-            SetCap(SessSmoothCap, L.T("плавность"), v.Smoothness, pv?.Smoothness, 1, "0", higherBetter: 1);
+            SetCap(SessSmoothCap, L.T("плавность"), v.Smoothness, fgSame ? pv?.Smoothness : null, 5, "0", higherBetter: 1);
             if (!ReferenceEquals(v, s))
             {
                 Whole(SessFpsCap, s.AvgFps);
@@ -741,17 +744,17 @@ public partial class MainWindow : Window
         }
 
         SessMaxTemp.Value = s.MaxTemp;
-        SessMaxTemp.Foreground = s.MaxTemp >= SessionAnalysis.HotMaxTempC(LaptopCheck.Applies) ? Palette.Warn : Palette.Ink1;
+        SessMaxTemp.Foreground = SessionAnalysis.HotGame(s) ? Palette.Warn : Palette.Ink1;
         SessAvgGpu.Value = s.AvgGpu;
         SessAvgCpu.Value = s.AvgCpu;
         SessMinRam.Value = s.MinRamGb;
         SessMinRam.Foreground = s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb ? Palette.Warn : Palette.Ink1;
         SessMaxVram.Value = s.MaxVramGb;
-        SetCap(SessMaxTempCap, L.T("макс. температура видеокарты"), s.MaxTemp, prev?.MaxTemp, 1, "0", "°", higherBetter: -1);
-        SetCap(SessAvgGpuCap, L.T("видеокарта в среднем"), s.AvgGpu, prev?.AvgGpu, 2, "0", L.Pick(" %", "%"));
+        SetCap(SessMaxTempCap, L.T("макс. температура видеокарты"), s.MaxTemp, prev?.MaxTemp, 3, "0", "°");
+        SetCap(SessAvgGpuCap, L.T("видеокарта в среднем"), s.AvgGpu, prev?.AvgGpu, 5, "0", L.Pick(" %", "%"));
         SetCap(SessAvgCpuCap, s.MaxCpuTemp is double ct ? L.F("процессор в среднем · до {0:0} °C", ct) : L.T("процессор в среднем"),
-               s.AvgCpu, prev?.AvgCpu, 2, "0", L.Pick(" %", "%"));
-        SetCap(SessMinRamCap, L.T("минимум свободной памяти"), s.MinRamGb, prev?.MinRamGb, 0.2, "0.0", " " + Fmt.GbUnit, higherBetter: 1);
+               s.AvgCpu, prev?.AvgCpu, 5, "0", L.Pick(" %", "%"));
+        SetCap(SessMinRamCap, L.T("минимум свободной памяти"), s.MinRamGb, prev?.MinRamGb, 0.5, "0.0", " " + Fmt.GbUnit);
 
         SessCompareBlock.Visibility = same.Count >= 2 ? Visibility.Visible : Visibility.Collapsed;
         // Вторая сессия для сравнения рядом: по умолчанию — предыдущая (или следующая, если эта — самая старая).

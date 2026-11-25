@@ -124,8 +124,7 @@ public partial class PagefilePanel : UserControl, ISystemPanel
                 {
                     Title = L.T("Меньше всего свободной памяти"),
                     Hint = g.Tight == 0 ? L.F("За {0} свободной памяти ни разу не оставалось меньше 2 ГБ.", Fmt.Plural(g.Sessions, "последнюю игру", "последние игры", "последних игр"))
-                        : L.F(SessionAnalysis.HasPagefile() ? "Меньше 2 ГБ оставалось в {0} из {1}. В такие минуты Windows убирает данные в файл подкачки."
-                                                            : "Меньше 2 ГБ оставалось в {0} из {1}.", g.Tight, Fmt.Plural(g.Sessions, "последней игры", "последних игр", "последних игр")),
+                        : L.F("Меньше 2 ГБ оставалось в {0} из {1}.", g.Tight, Fmt.Plural(g.Sessions, "последней игры", "последних игр", "последних игр")),
                     Value = Fmt.Gb(g.MinFreeGb),
                 },
             };
@@ -133,8 +132,8 @@ public partial class PagefilePanel : UserControl, ISystemPanel
             {
                 games.Add(new Fact
                 {
-                    Title = L.T("Игры, где шла подкачка"),
-                    Hint = L.T("Во время игры Windows много читала с диска то, что не поместилось в память. В игре это рывки и подгрузки."),
+                    Title = L.T("Игры, где не хватало памяти"),
+                    Hint = L.T("Во время игры свободной памяти почти не было, и Windows много читала с диска — в те же секунды были просадки или рывки."),
                     Value = g.Paged + L.Pick(" из ", " of ") + g.Analysed,
                     Good = g.Paged == 0,
                 });

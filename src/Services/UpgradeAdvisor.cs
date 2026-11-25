@@ -54,7 +54,7 @@ public sealed class SessionFacts
     public int GpuN, CpuN, SlowN;
     public double GpuBound = double.NaN, CpuBound = double.NaN, CpuSlow = double.NaN;
     public string TopCpuGame = "", TopGpuGame = "";
-    public int VramN, VramFull;
+    public int VramN, VramFull, VramHurt;
     public double VramTotal, VramMax;
     public int RamDips, DiskDips;
 }
@@ -204,7 +204,8 @@ public static class UpgradeAdvisor
 
         var ram = list.Where(s => s.MinRamGb > 0).ToList();
         f.RamMeasured = ram.Count;
-        f.RamShort = ram.Count(s => s.MinRamGb < MemoryBoost.ShortGb);
+        // Мало свободной памяти само по себе не беда: нужна память меньше 0,8 ГБ либо просадки и рывки из-за неё.
+        f.RamShort = ram.Count(s => s.MinRamGb < MemoryBoost.ShortGb && SessionAnalysis.RamHurt(s));
         if (ram.Count > 0) f.RamWorst = ram.Min(s => s.MinRamGb);
 
         (int n, double avg, string top) Weighted(Func<GameSession, double?> pick)
@@ -218,12 +219,15 @@ public static class UpgradeAdvisor
             return (have.Count, avg, top);
         }
         (f.GpuN, f.GpuBound, f.TopGpuGame) = Weighted(s => s.BoundGpuPct);
-        (f.CpuN, f.CpuBound, f.TopCpuGame) = Weighted(s => s.BoundCpuPct);
+        // Без записи FPS лимита не видно, и занятое ядро ничего не доказывает.
+        (f.CpuN, f.CpuBound, f.TopCpuGame) = Weighted(s => s.AvgFps > 0 ? s.BoundCpuPct : null);
         (f.SlowN, f.CpuSlow, _) = Weighted(s => s.CpuSlowPct);
 
         var vram = list.Where(s => s.VramTotalGb > 0 && s.MaxVramGb > 0).ToList();
         f.VramN = vram.Count;
         f.VramFull = vram.Count(s => s.MaxVramGb >= s.VramTotalGb * 0.95);
+        // Полная видеопамять сама по себе не беда (игры занимают её про запас): нужны рывки из-за неё.
+        f.VramHurt = vram.Count(s => s.MaxVramGb >= s.VramTotalGb * 0.95 && SessionRecorder.VramHurt(s));
         if (vram.Count > 0) { f.VramTotal = vram.Max(s => s.VramTotalGb); f.VramMax = vram.Max(s => s.MaxVramGb); }
 
         foreach (var s in list.Where(s => s.Dips != null))
@@ -387,7 +391,7 @@ public static class UpgradeAdvisor
             {
                 Part = "Память", Fine = true, Level = Severity.Ok,
                 Title = "Памяти в играх хватало",
-                Why = L.F("Ни в одной из {0} сессий доступной памяти не оставалось меньше 1 ГБ (меньше всего — {1:0.0} ГБ).", f.RamMeasured, f.RamWorst),
+                Why = L.F("За {0} сессий просадок и рывков из-за памяти не видно (свободной памяти оставалось не меньше {1:0.0} ГБ).", f.RamMeasured, f.RamWorst),
             });
 
         if (Mixed(ram))
@@ -424,7 +428,7 @@ public static class UpgradeAdvisor
         if (enough && f.VramN >= MinSessions)
         {
             double share = (double)f.VramFull / f.VramN;
-            if (f.VramFull >= 2 && share >= 0.3)
+            if (f.VramFull >= 2 && f.VramHurt >= 2 && share >= 0.3)
                 list.Add(new Advice
                 {
                     Part = "Видеокарта", Score = 25 + 40 * share, Level = share >= 0.5 ? Severity.Warn : Severity.Info,
@@ -441,13 +445,13 @@ public static class UpgradeAdvisor
             {
                 Part = "Процессор", Score = 70, Level = Severity.Warn, Free = true,
                 Title = "Процессор сбрасывает частоту под нагрузкой",
-                Why = L.F("{0:0} % времени игры процессор работал ниже своей базовой частоты.", f.CpuSlow),
+                Why = L.F("{0:0} % времени под полной нагрузкой процессор работал ниже своей базовой частоты.", f.CpuSlow),
                 What = L.T("Чаще всего это перегрев или ограничение питания: почистите кулер от пыли, проверьте, что он плотно прижат, и что в BIOS не снижены лимиты мощности. Это дешевле нового процессора."),
                 NotIf = L.T("Новый процессор с тем же кулером будет сбрасывать частоту так же."),
             });
         if (enough && f.CpuN >= MinSessions && !double.IsNaN(f.CpuBound))
         {
-            if (f.CpuBound >= 35)
+            if (f.CpuBound >= 50)
                 list.Add(new Advice
                 {
                     Part = "Процессор", Score = 25 + 0.7 * f.CpuBound, Level = Severity.Info,
@@ -599,11 +603,12 @@ public static class UpgradeAdvisor
         GameSession S(string game, double ram, double gpu, double cpu, double slow = 0, double vram = 5) => new()
         {
             Game = game, Start = new DateTime(2026, 11, 10, 20, 0, 0), End = new DateTime(2026, 11, 10, 21, 0, 0),
-            MinRamGb = ram, BoundGpuPct = gpu, BoundCpuPct = cpu, CpuSlowPct = slow, MaxVramGb = vram, VramTotalGb = 8,
+            MinRamGb = ram, BoundGpuPct = gpu, BoundCpuPct = cpu, CpuSlowPct = slow, MaxVramGb = vram, VramTotalGb = 8, AvgFps = 100,
+            Smoothness = vram > 7 ? 50 : 90, StutterKinds = vram > 7 ? new() { new() { Kind = "vram", Count = 20 } } : null,
         };
-        var sess = new List<GameSession> { S("PUBG", 0.8, 75, 5, vram: 7.9), S("PUBG", 0.9, 70, 8, vram: 7.8), S("Deadlock", 1.4, 20, 60), S("Deadlock", 1.6, 25, 55), S("CS2", 2.5, 40, 40) };
+        var sess = new List<GameSession> { S("PUBG", 0.6, 75, 5, vram: 7.9), S("PUBG", 0.7, 70, 8, vram: 7.8), S("Deadlock", 1.4, 20, 60), S("Deadlock", 1.6, 25, 55), S("CS2", 2.5, 40, 40) };
         var f = Facts(sess);
-        Check("сессии: 5, нехватка памяти в 2, наименьший запас 0,8", f.Count == 5 && f.RamShort == 2 && f.RamMeasured == 5 && f.RamWorst == 0.8);
+        Check("сессии: 5, нехватка памяти в 2, наименьший запас 0,6", f.Count == 5 && f.RamShort == 2 && f.RamMeasured == 5 && f.RamWorst == 0.6);
         Check("сессии: упор в видеокарту в среднем 46 %, процессор — 33,6 %, больше всего в Deadlock",
             Math.Abs(f.GpuBound - 46) < 0.01 && Math.Abs(f.CpuBound - 33.6) < 0.01 && f.TopCpuGame == "Deadlock" && f.TopGpuGame == "PUBG");
         Check("сессии: видеопамять почти вся — в 2 из 5", f.VramFull == 2 && f.VramN == 5);
@@ -612,7 +617,7 @@ public static class UpgradeAdvisor
         var adv = Advise(input);
         Check("первым — память (нехватка в 2 из 5), с планом докупки",
             adv.Count > 0 && adv[0].Part == "Память" && !adv[0].Fine && (en || adv[0].What.StartsWith("Докупите 2 × 8")));
-        Check("видеокарта в норме (46 % < 50), процессор — нет вывода «упор» (33,6 % < 35) и он «в норме»",
+        Check("видеокарта в норме (46 % < 50), процессор — нет вывода «упор» (33,6 % < 50) и он «в норме»",
             adv.Any(a => a.Part == "Видеокарта" && a.Fine) && adv.Any(a => a.Part == "Процессор" && a.Fine));
         Check("видеопамять: 2 из 5 = 40 % — вывод «впритык»", adv.Any(a => a.Title == "Видеопамяти впритык"));
         Check("диск NVMe — в норме, выводы «в норме» в конце",
@@ -651,7 +656,7 @@ public static class UpgradeAdvisor
             en || Verdict(Advise(new AdvisorInput { Ram = Ram(4, 128, "DDR4", (16, 3200, "X"), (16, 3200, "X")), Facts = Facts(new[] { S("A", 3, 30, 10), S("A", 3, 35, 12), S("B", 4, 20, 9) }) }), Facts(new[] { S("A", 3, 30, 10), S("A", 3, 35, 12), S("B", 4, 20, 9) }))
                 .StartsWith("Апгрейд сейчас не нужен"));
 
-        var rare = Facts(new[] { S("A", 0.9, 30, 10), S("A", 2, 30, 10), S("A", 2, 30, 10), S("B", 3, 20, 9), S("B", 3, 20, 9) });
+        var rare = Facts(new[] { S("A", 0.7, 30, 10), S("A", 2, 30, 10), S("A", 2, 30, 10), S("B", 3, 20, 9), S("B", 3, 20, 9) });
         var rareAdv = Advise(new AdvisorInput { Ram = two, Facts = rare });
         Check("нехватка в 1 из 5 — «памяти иногда не хватает», вердикт «не срочный»",
             rareAdv[0].Title == "Памяти иногда не хватает" && (en || Verdict(rareAdv, rare).StartsWith("Апгрейд не срочный: в 1 из 5")));

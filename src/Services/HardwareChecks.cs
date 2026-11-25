@@ -411,7 +411,7 @@ public static class HardwareChecks
     /// <summary>Вывод по игре на HDD: только если в её сессиях были просадки из-за диска. freeSsd — свободное место на SSD/NVMe-дисках (буква, байты).</summary>
     public static HwFinding GameHddFinding(GameOnDisk g, long sizeBytes, bool sizeDone, IList<(string Letter, string Kind, long Free)> freeSsd)
     {
-        if (g == null || g.DiskDips == 0) return null;
+        if (g == null || g.DiskDips < 3) return null;      // одна-две просадки могли совпасть с диском случайно
         string size = sizeBytes > 0 ? (sizeDone ? Fmt.Size(sizeBytes) : L.F("больше {0}", Fmt.Size(sizeBytes))) : "";
         var fit = sizeBytes > 0 ? freeSsd?.Where(x => x.Free > sizeBytes * 1.1).OrderByDescending(x => x.Free).FirstOrDefault() : default;
         string where = fit is { Letter: not null } f && f.Letter != ""
@@ -421,7 +421,7 @@ public static class HardwareChecks
         {
             Level = Severity.Warn, Important = true, Step = "Диски", Count = Fmt.Plural(g.DiskDips, "просадка", "просадки", "просадок"),
             Title = L.F("{0} стоит на жёстком диске", g.Title),
-            Detail = L.F("Игра установлена на {0}: (HDD), и в её сессиях FPS проседал, пока она читала с диска.", g.Letter) + " " +
+            Detail = L.F("Игра установлена на {0}: (HDD), и в её сессиях просадки FPS совпадали с чтением с диска.", g.Letter) + " " +
                      (size.Length > 0 ? L.F("Перенесите её на SSD — игра занимает {0}.", size) : L.T("Перенесите её на SSD.")) + (where.Length > 0 ? " " + where : "") + " " +
                      L.T("В Steam: свойства игры → «Установленные файлы» → «Переместить папку»; в других лаунчерах — похожая кнопка или переустановка на нужный диск. FPS от этого не вырастет, но пропадут рывки при подгрузке."),
         };
@@ -634,7 +634,7 @@ public static class HardwareChecks
             var res = new List<HwFinding>();
             var games = GameLibrary.Load().Where(g => !string.IsNullOrEmpty(g.InstallDir)).Select(g => (g.Title, g.InstallDir));
             var free = FreeSsd(disks);
-            foreach (var g in GamesOnHdd(games, disks, sessions).Where(x => x.DiskDips > 0))
+            foreach (var g in GamesOnHdd(games, disks, sessions).Where(x => x.DiskDips >= 3))
             {
                 var (bytes, done) = FolderSize(g.Dir);
                 res.Add(GameHddFinding(g, bytes, done, free));
@@ -678,7 +678,7 @@ public static class HardwareChecks
             var sessions = SafeSessions();
             var disks = r.Disks.Select(d => new PhysDisk { Name = d.Name, Media = d.Kind == "HDD" || d.Kind.StartsWith("HDD") ? "HDD" : d.Media, BusType = d.Bus, Letters = d.Letters.Select(x => x.TrimEnd(':')).ToList() }).ToList();
             var games = GameLibrary.Load().Where(g => !string.IsNullOrEmpty(g.InstallDir)).Select(g => (g.Title, g.InstallDir));
-            return GamesOnHdd(games, disks, sessions).Where(x => x.DiskDips > 0).Select(g => { var (b, d) = FolderSize(g.Dir, 3000); return GameHddFinding(g, b, d, FreeSsd(disks)); });
+            return GamesOnHdd(games, disks, sessions).Where(x => x.DiskDips >= 3).Select(g => { var (b, d) = FolderSize(g.Dir, 3000); return GameHddFinding(g, b, d, FreeSsd(disks)); });
         });
         Try(() =>
         {
@@ -768,11 +768,11 @@ public static class HardwareChecks
         };
         var sess = new List<GameSession>
         {
-            new() { Game = "PUBG", Start = DateTime.Today, End = DateTime.Today.AddHours(1), Dips = new() { new FpsDip { Cause = "disk" }, new FpsDip { Cause = "disk" }, new FpsDip { Cause = "gpu" } } },
+            new() { Game = "PUBG", Start = DateTime.Today, End = DateTime.Today.AddHours(1), Dips = new() { new FpsDip { Cause = "disk" }, new FpsDip { Cause = "disk" }, new FpsDip { Cause = "disk" }, new FpsDip { Cause = "gpu" } } },
             new() { Game = "Deadlock", Start = DateTime.Today, End = DateTime.Today.AddHours(1), Dips = new() { new FpsDip { Cause = "cpu" } } },
         };
         var hdd = GamesOnHdd(new[] { ("PUBG: BATTLEGROUNDS", @"D:\SteamLibrary\steamapps\common\PUBG"), ("Deadlock", @"D:\SteamLibrary\steamapps\common\Deadlock"), ("CS2", @"C:\Games\CS2") }, disks, sess);
-        Check("игры на HDD: PUBG (2 просадки из-за диска), Deadlock (0); CS2 на NVMe — нет", hdd.Count == 2 && hdd.First(g => g.Title.StartsWith("PUBG")).DiskDips == 2 && hdd.First(g => g.Title == "Deadlock").DiskDips == 0);
+        Check("игры на HDD: PUBG (3 просадки из-за диска), Deadlock (0); CS2 на NVMe — нет", hdd.Count == 2 && hdd.First(g => g.Title.StartsWith("PUBG")).DiskDips == 3 && hdd.First(g => g.Title == "Deadlock").DiskDips == 0);
         var hf = GameHddFinding(hdd[0], 40L << 30, true, new List<(string, string, long)> { ("C", "NVMe", 300L << 30) });
         Check("совет перенести PUBG на SSD с размером и где хватит места — " + hf?.Detail, hf?.Level == Severity.Warn && (en || hf.Detail.Contains($"40,0{Nb}ГБ") && hf.Detail.Contains("C:")));
         Check("игра на HDD без просадок из-за диска — совета нет (он в «Совете по апгрейду»)", GameHddFinding(hdd.First(g => g.Title == "Deadlock"), 1, true, null) == null);

@@ -41,9 +41,9 @@ public static class SessionCompare
             new() { Label = L.T("когда"), This = When(cur), Other = When(other) },
             new() { Label = L.T("длилась"), This = Fmt.Duration(cur.Duration), Other = Fmt.Duration(other.Duration) },
         };
-        void Num(string label, double? a, double? b, string format, string unit, bool higherBetter, double min)
+        void Num(string label, double? a, double? b, string format, string unit, bool? higherBetter, double min, bool zeroOk = false)
         {
-            bool okA = a is double x && x > 0 && !double.IsNaN(x), okB = b is double y && y > 0 && !double.IsNaN(y);
+            bool okA = a is double x && (x > 0 || (zeroOk && x == 0)) && !double.IsNaN(x), okB = b is double y && (y > 0 || (zeroOk && y == 0)) && !double.IsNaN(y);
             var line = new CompareLine
             {
                 Label = label,
@@ -56,20 +56,22 @@ public static class SessionCompare
                 if (Math.Abs(d) >= min)
                 {
                     line.Delta = (d > 0 ? "+" : "−") + Math.Abs(d).ToString(format, L.Culture) + unit;
-                    line.Better = (d > 0) == higherBetter ? 1 : -1;
+                    line.Better = higherBetter == null ? 0 : (d > 0) == higherBetter ? 1 : -1;
                 }
             }
             list.Add(line);
         }
+        // Выделяется только разница больше обычного разброса между играми; у температуры, загрузки и памяти «лучше» и «хуже» нет.
+        bool fgSame = SessionAnalysis.Comparable(cur, other);
         string pct = L.Pick(" %", "%"), gb = " " + Fmt.GbUnit;
-        Num(L.T("FPS в среднем"), cur.AvgFps, other.AvgFps, "0", "", true, 1);
-        Num(L.T("худший 1 % кадров, FPS"), cur.Low1Fps, other.Low1Fps, "0", "", true, 1);
-        Num(L.T("плавность из 100"), cur.Smoothness, other.Smoothness, "0", "", true, 1);
-        Num(L.T("рывков в минуту"), cur.StutterPerMin, other.StutterPerMin, "0.#", "", false, 0.1);
-        Num(L.T("макс. температура видеокарты"), cur.MaxTemp, other.MaxTemp, "0", " °C", false, 1);
-        Num(L.T("видеокарта в среднем"), cur.AvgGpu, other.AvgGpu, "0", pct, true, 2);
-        Num(L.T("минимум свободной памяти"), cur.MinRamGb, other.MinRamGb, "0.0", gb, true, 0.2);
-        Num(L.T("свободно памяти в начале"), cur.StartFreeRamGb, other.StartFreeRamGb, "0.0", gb, true, 0.3);
+        Num(L.T("FPS в среднем"), cur.AvgFps, other.AvgFps, "0", "", fgSame ? true : null, Math.Max(3, 0.05 * (other.AvgFps ?? 0)));
+        Num(L.T("худший 1 % кадров, FPS"), cur.Low1Fps, other.Low1Fps, "0", "", fgSame ? true : null, Math.Max(4, 0.1 * (other.Low1Fps ?? 0)));
+        Num(L.T("плавность из 100"), cur.Smoothness, other.Smoothness, "0", "", fgSame ? true : null, 5);
+        Num(L.T("рывков в минуту"), cur.StutterPerMin, other.StutterPerMin, "0.#", "", fgSame ? false : null, 1, zeroOk: true);
+        Num(L.T("макс. температура видеокарты"), cur.MaxTemp, other.MaxTemp, "0", " °C", null, 3);
+        Num(L.T("видеокарта в среднем"), cur.AvgGpu, other.AvgGpu, "0", pct, null, 5);
+        Num(L.T("минимум свободной памяти"), cur.MinRamGb, other.MinRamGb, "0.0", gb, null, 0.5);
+        Num(L.T("свободно памяти в начале"), cur.StartFreeRamGb, other.StartFreeRamGb, "0.0", gb, null, 0.5);
         list.Add(new CompareLine { Label = L.T("драйвер видеокарты"), This = cur.Driver ?? "—", Other = other.Driver ?? "—",
                                    Delta = Changed(cur.Driver, other.Driver) ? L.T("сменился") : "" });
         list.Add(new CompareLine { Label = L.T("схема питания"), This = Plan(cur.PowerPlan), Other = Plan(other.PowerPlan),
@@ -118,7 +120,8 @@ public static class SessionCompare
     public static BestConditions Best(IEnumerable<GameSession> sameGame, GameSession current)
     {
         var all = sameGame.ToList();
-        var rated = all.Where(x => x.Smoothness != null).ToList();
+        // Записи до 1.6 считались с меню и загрузками — с новыми их плавность не сравнивается.
+        var rated = all.Where(x => x.Smoothness != null && (current == null || (x.Rules >= SessionAnalysis.RecordedRules) == (current.Rules >= SessionAnalysis.RecordedRules))).ToList();
         var r = new BestConditions { Rated = rated.Count, Total = all.Count };
         if (rated.Count < 3)
         {
@@ -138,14 +141,20 @@ public static class SessionCompare
             // (самая плавная). Если эта сессия без оценки, слова «в этой» были бы неправдой — тогда только заголовок.
             if (!ReferenceEquals(best, current)) return r;
             var worst = rated.Where(x => !ReferenceEquals(x, best)).OrderBy(x => x.Smoothness).First();
-            if (worst.Smoothness >= best.Smoothness) return r;                // все одинаково плавные — «самой неровной» нет
+            if (worst.Smoothness > best.Smoothness - 5) return r;                // все одинаково плавные — «самой неровной» нет
             r.Differences = Differences(worst, best);
             if (r.Differences.Count > 0)
-                r.Differences.Insert(0, L.F("Для сравнения — самая неровная, {0} (плавность {1:0}):", When(worst), worst.Smoothness));
+                r.Differences.Insert(0, L.F("Для сравнения — самая неровная, {0} (плавность {1:0}). Отличия — не обязательно причина:", When(worst), worst.Smoothness));
             return r;
         }
         r.Headline = L.F("Плавнее всего игра шла {0}: плавность {1:0}, в этой сессии — {2:0}.", When(best), best.Smoothness, current.Smoothness);
+        if (best.Smoothness - current.Smoothness < 5)
+        {
+            r.Differences = new List<string> { L.T("Разница в пределах обычного разброса: эта сессия почти такая же плавная.") };
+            return r;
+        }
         r.Differences = Differences(best, current);
+        if (r.Differences.Count > 0) r.Differences.Insert(0, L.T("Что тогда было иначе (это не обязательно причина):"));
         if (r.Differences.Count == 0)
             r.Differences.Add(L.T("Заметных отличий в условиях нет: драйвер, схема питания и свободная память те же. Разница — скорее в самой игре (карта, режим, сервер)."));
         return r;

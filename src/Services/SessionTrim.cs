@@ -13,6 +13,8 @@ public sealed class SessionHead
     public double? AppFps { get; set; }
     public int Stutters { get; set; }
     public double PlayMinutes { get; set; }
+    public int Long { get; set; }
+    public int Freezes { get; set; }
     public List<StutterGroup> Kinds { get; set; }
     public double? BoundGpu { get; set; }
     public double? BoundCpu { get; set; }
@@ -46,7 +48,15 @@ public static class SessionTrim
             if (!((s.End - s.Start).TotalMinutes - h.Minutes >= MinLeftMinutes)) break;
             DateTime cut = s.Start.AddMinutes(h.Minutes);
             var after = samples.Where(x => x.At >= cut).ToList();
-            var part = new FpsResult { Spikes = r.Spikes.Where(x => x.At >= cut).ToList(), PerSecond = r.PerSecond.Where(x => x.At >= cut).ToList() };
+            var sum = r.Summarize(r.Play?.Where(x => x.At >= cut).ToList(), r.PlaySoft);
+            if (sum is { } p)
+            {
+                // То же, что у всей сессии: без меню, загрузок и свёрнутой игры.
+                h.Avg = p.Avg; h.Low1 = p.Low1; h.Low01 = p.Low01; h.MedianMs = p.MedianMs; h.P99Ms = p.P99Ms; h.PlayMinutes = p.Minutes;
+                if (r.PlaySpikes.Count < FpsCapture.MaxSpikes) h.Stutters = r.PlaySpikes.Count(x => x.At >= cut);
+                h.GenFactor = p.GenFactor; h.AppAvg = p.GenFactor > 1 ? p.Avg / p.GenFactor : double.NaN;
+            }
+            var part = new FpsResult { Spikes = (r.PlaySpikes ?? r.Spikes).Where(x => x.At >= cut).ToList(), PerSecond = r.PerSecond.Where(x => x.At >= cut).ToList() };
             var bound = new GameSession();
             if (after.Count >= 10) SessionAnalysis.Bottleneck(bound, after);
             list.Add(new SessionHead
@@ -55,6 +65,7 @@ public static class SessionTrim
                 MedianMs = Math.Round(h.MedianMs, 2), P99Ms = Math.Round(h.P99Ms, 2),
                 GenFactor = h.GenFactor >= 1.6 && h.AppAvg > 0 ? h.GenFactor : null, AppFps = h.GenFactor >= 1.6 && h.AppAvg > 0 ? Math.Round(h.AppAvg, 2) : null,
                 Stutters = (int)Math.Min(int.MaxValue, h.Stutters), PlayMinutes = Math.Round(h.PlayMinutes, 1),
+                Long = part.Spikes.Count(x => x.Ms >= 150 && x.Ms < 500), Freezes = part.Spikes.Count(x => x.Ms >= 500),
                 Kinds = SessionAnalysis.StutterKinds(part, samples, s.VramTotalGb),
                 BoundGpu = bound.BoundGpuPct, BoundCpu = bound.BoundCpuPct, BoundOther = bound.BoundOtherPct,
             });
@@ -69,12 +80,15 @@ public static class SessionTrim
         DateTime cut = s.Start.AddMinutes(minutes);
         var v = s.Copy();
         v.TrimOf = s; v.TrimMinutes = minutes;
+        double longPer = 0, freezePer = 0;
+        v.IdleMinutes = null;
         double ratio = 1, worstMs = s.Frames?.P99Ms ?? 0;
         if (s.Heads?.FirstOrDefault(h => h.Min == minutes) is { } head)
         {
             v.AvgFps = head.Avg; v.Low1Fps = head.Low1; v.Low01Fps = head.Low01;
             v.GenFactor = head.GenFactor; v.AppFps = head.AppFps;
-            v.Stutters = head.Stutters; v.StutterKinds = head.Kinds;
+            v.Stutters = head.Stutters; v.StutterKinds = head.Kinds; v.LongStutters = head.Long; v.Freezes = head.Freezes;
+            if (head.PlayMinutes > 0) { longPer = head.Long / head.PlayMinutes; freezePer = head.Freezes / head.PlayMinutes; }
             if (head.BoundGpu != null) { v.BoundGpuPct = head.BoundGpu; v.BoundCpuPct = head.BoundCpu; v.BoundOtherPct = head.BoundOther; }
             v.StutterPerMin = head.PlayMinutes > 0 ? Math.Round(head.Stutters / head.PlayMinutes, 2) : null;
             ratio = head.MedianMs > 0 ? head.P99Ms / head.MedianMs : 1; worstMs = head.P99Ms;
@@ -99,7 +113,7 @@ public static class SessionTrim
                 double q = known / Quantile(f.Worst, from, 1 - share);
                 if (q < 1) q = 1;
                 double med = Quantile(f.Median, from, 0.5);
-                if (!double.IsNaN(q) && q > 0)
+                if (!double.IsNaN(q) && q > 0 && s.Low1Fps > 0)
                 {
                     v.Low1Fps = Math.Min(s.Low1Fps * q ?? double.MaxValue, v.AvgFps ?? double.MaxValue);
                     v.Low01Fps = s.Low01Fps * q is double l ? Math.Min(l, v.Low1Fps ?? l) : null;
@@ -108,7 +122,9 @@ public static class SessionTrim
                 double play = f.PlayMinutes * kept / all;
                 double early = f.Jolts.Count == 0 ? 0 : (double)f.Jolts.Count(j => j.T < minutes * 60) / f.Jolts.Count;
                 v.Stutters = s.Stutters == null ? null : (int)Math.Round(s.Stutters.Value * (1 - early));
-                v.StutterPerMin = play > 0 && v.Stutters != null ? Math.Round(v.Stutters.Value / play, 2) : null;
+                v.StutterPerMin = v.Stutters == null ? s.StutterPerMin : play > 0 ? Math.Round(v.Stutters.Value / play, 2) : null;
+                v.LongStutters = (int)Math.Round(s.LongStutters * (1 - early)); v.Freezes = (int)Math.Round(s.Freezes * (1 - early));
+                if (play > 0) { longPer = v.LongStutters / play; freezePer = v.Freezes / play; }
                 double p99 = v.Low1Fps > 0 ? 1000 / v.Low1Fps.Value : f.P99Ms;
                 if (double.IsNaN(med) || med <= 0) med = f.MedianMs;
                 ratio = med > 0 ? p99 / med : 1; worstMs = p99;
@@ -117,7 +133,7 @@ public static class SessionTrim
             else { v.Low1Fps = v.Low01Fps = null; }
             v.StutterKinds = s.StutterKinds?.Where(x => x.Kind != "shader").ToList();
         }
-        if (s.Smoothness != null) v.Smoothness = SessionAnalysis.SmoothnessScore(v.StutterPerMin ?? 0, ratio, worstMs);
+        if (s.Smoothness != null) v.Smoothness = SessionAnalysis.SmoothnessScore(v.StutterPerMin ?? 0, ratio, worstMs, longPer, freezePer);
         v.Dips = s.Dips?.Where(d => d.At >= cut).ToList();
         v.Notes = SessionRecorder.BuildNotes(v);
         return v;

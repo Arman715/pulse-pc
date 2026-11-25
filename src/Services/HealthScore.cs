@@ -100,7 +100,7 @@ public static class HealthScore
         // Плавность: нужна хотя бы пара игр с замером кадров.
         // Рывки, которые устраивает сама игра (сборка шейдеров, «причина не видна»), состоянию компьютера в вину не ставятся.
         static bool ByPc(GameSession s) => s.StutterKinds is { Count: > 0 } k && k.Where(g => g.Kind is "memory" or "disk" or "cpu" or "vram").Sum(g => g.Count) * 2 >= k.Sum(g => g.Count);
-        var smooth = recent.Where(s => s.Smoothness is double v && (v >= 60 || s.StutterKinds == null || ByPc(s))).Select(s => s.Smoothness.Value).ToList();
+        var smooth = recent.Where(s => s.Smoothness is double v && (v >= 70 || s.StutterKinds == null || ByPc(s))).Select(s => s.Smoothness.Value).ToList();
         if (smooth.Count >= 2)
         {
             double avg = smooth.Average();
@@ -109,12 +109,12 @@ public static class HealthScore
         }
 
         // Перегрев видеокарты в играх (температура процессора не учитывается никогда).
-        var hot = recent.Where(s => s.MaxTemp >= 87).ToList();
+        var hot = recent.Where(SessionAnalysis.HotGame).ToList();
         // Предел температуры ниже 80 °C — не перегрев (так его задаёт ноутбук или программа разгона): в оценку не идёт.
         var throttled = recent.Where(s => s.GpuThermalLimitPct >= 10 && (s.GpuThermalTempC ?? s.MaxTemp) >= SessionAnalysis.TempLimitHotC(LaptopCheck.Applies)).ToList();
         if (hot.Count > 0 || throttled.Count > 0)
         {
-            double max = recent.Max(s => s.MaxTemp);
+            double max = hot.Count > 0 ? hot.Max(s => s.MaxTemp) : recent.Max(s => s.MaxTemp);
             Game(Severity.Warn, 6, L.T("Видеокарта перегревается в играх"),
                 (hot.Count > 0 ? L.F("Нагревалась до {0} °C (игр с перегревом: {1}).", max.ToString("0", L.Culture), hot.Count) + " " : "")
                 + (throttled.Count > 0 ? L.T("Из-за нагрева видеокарта сбрасывала частоту.") + " " : "")
@@ -122,7 +122,7 @@ public static class HealthScore
         }
 
         // Нехватка памяти в играх.
-        var (measured, shortCount, _, _) = MemoryBoost.Shortage(recent);
+        int measured = recent.Count(s => s.MinRamGb > 0), shortCount = recent.Count(s => s.MinRamGb < MemoryBoost.ShortGb && SessionAnalysis.RamHurt(s));
         if (measured >= 2 && shortCount * 2 >= measured)
             Game(Severity.Warn, 5, L.T("В играх не хватает памяти"), L.F("Игр, где свободной памяти оставалось меньше 1 ГБ: {0} из {1}.", shortCount, measured), "sys:Память в игре");
 
@@ -242,7 +242,7 @@ public static class HealthScore
             Game = "Игра", Start = now.AddDays(-daysAgo).AddHours(-1), End = now.AddDays(-daysAgo), Smoothness = smooth, MaxTemp = maxTemp, MinRamGb = minRam,
             GpuUsedIntegrated = igpu ? true : null, GpuIdle = igpu ? "RTX 4060" : null,
         };
-        var games = new[] { S(1, 52, 89, 0.6), S(2, 55, 80, 0.8), S(3, 58, 75, 2.5), S(30, 10, 99, 0.1) };
+        var games = new[] { S(1, 52, 89, 0.6), S(2, 55, 80, 0.7), S(3, 58, 75, 2.5), S(30, 10, 99, 0.1) };
         var g = Compute(Array.Empty<DiagItem>(), games, now);
         Check("игры: рывки −8, перегрев видеокарты −6, нехватка памяти −5; старше 14 дней не учитываются",
             g.Score == 81 && g.Games == 3 && g.Penalties.Any(p => p.Points == 8) && g.Penalties.Any(p => p.Link == "sys:Вентиляторы") && g.Penalties.Any(p => p.Link == "sys:Память в игре"), $"{g.Score}: " + string.Join("; ", g.Penalties.Select(p => $"{p.Points} {p.Title}")));

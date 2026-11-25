@@ -67,14 +67,15 @@ internal static class SessionReportTest
                       string.Join(", ", s.StutterKinds.Select(g => $"{SessionAnalysis.StutterTitle(g.Kind)} {g.Count}")));
 
             // Те же рывки, но игра читала диск — подгрузка; ядро занято — процессор; памяти нет — память.
-            var disk = Samples(t0, 640, x => { if ((x.At - t0).TotalSeconds < 300) x.GameIoMBs = 85; });
+            bool NearHitch(DateTime at) { double sec = (at - t0).TotalSeconds; return early.Concat(late).Any(h => sec >= h - 0.3 && sec <= h + 1.8); }
+            var disk = Samples(t0, 640, x => { if (NearHitch(x.At)) x.GameIoMBs = 85; });
             Check("рывки при чтении диска игрой → диск", SessionAnalysis.StutterKinds(r, disk, 8).First().Kind == "disk");
-            var cpu = Samples(t0, 640, x => { if ((x.At - t0).TotalSeconds < 300) x.MaxCore = 99; });
+            var cpu = Samples(t0, 640, x => { if (NearHitch(x.At)) x.MaxCore = 99; });
             Check("рывки при занятом ядре → процессор", SessionAnalysis.StutterKinds(r, cpu, 8).First().Kind == "cpu");
             Check("ядро занято всю игру → совпадение ничего не доказывает", SessionAnalysis.StutterKinds(r, Samples(t0, 640, x => x.MaxCore = 99), 8).First().Kind == "shader");
             var ram = Samples(t0, 640, x => { x.RamAvail = 0.5; x.PagesIn = 900; });
             Check("рывки при нехватке памяти → память", SessionAnalysis.StutterKinds(r, ram, 8).First().Kind == "memory");
-            var vram = Samples(t0, 640, x => x.VramGb = 7.9);
+            var vram = Samples(t0, 640, x => x.VramGb = NearHitch(x.At) ? 7.9 : 6);
             Check("рывки при полной видеопамяти → видеопамять", SessionAnalysis.StutterKinds(r, vram, 8).First().Kind == "vram");
 
             Check("формула плавности", SessionAnalysis.SmoothnessScore(0, 1.0, 40) == 100 && SessionAnalysis.SmoothnessScore(15, 3, 40) == 0
@@ -139,7 +140,7 @@ internal static class SessionReportTest
             var a3 = S(3, 80, "566.36", "Сбалансированная", 3.0);
             var three = Best(new[] { a1, a2, a3 }, a1);
             Check("лучшая — самая плавная", three.Enough && ReferenceEquals(three.Best, a2));
-            Check("отличия: драйвер, схема, память, заметка", three.Differences.Count == 4
+            Check("отличия: драйвер, схема, память, заметка", three.Differences.Count == 5
                   && three.Differences.Any(d => d.Contains("566.36")) && three.Differences.Any(d => d.Contains("закрыл браузер")),
                   string.Join(" | ", three.Differences));
             var self = Best(new[] { a1, a2, a3 }, a2);

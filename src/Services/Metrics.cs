@@ -572,13 +572,41 @@ public sealed class Metrics : IDisposable
             try { s.PagesIn = Math.Max(0, pages.NextValue()); CounterOk(); }
             catch (Exception ex) { CounterFailed(ex); }
         }
-        var idle = diskIdle;
-        if (idle != null)
-        {
-            try { s.DiskBusy = Math.Clamp(100 - idle.NextValue(), 0, 100); CounterOk(); }
-            catch (Exception ex) { CounterFailed(ex); }
-        }
+        try { s.DiskBusy = GameDiskBusy(); }
+        catch (Exception ex) { CounterFailed(ex); }
         return s;
+    }
+
+    /// <summary>Буква диска с игрой (ставит запись сессии); '\0' — не известна.</summary>
+    public static volatile char GameDrive = '\0';
+    private Dictionary<string, CounterSample> diskPrev = new();
+
+    /// <summary>
+    /// Занятость дисков, которые важны игре: с самой игрой и системного (файл подкачки). Среднее по всем дискам скрывало бы
+    /// забитый HDD рядом с простаивающим SSD, а занятый чужой диск игре не мешает. Где игра — не известно: самый занятый.
+    /// </summary>
+    private double GameDiskBusy()
+    {
+        var data = ReadCounter("PhysicalDisk", "% Idle Time");
+        if (data == null) return double.NaN;
+        var next = new Dictionary<string, CounterSample>();
+        char game = GameDrive, sys = char.ToUpperInvariant(Environment.SystemDirectory[0]);
+        double all = double.NaN, mine = double.NaN;
+        foreach (InstanceData d in data.Values)
+        {
+            if (d.InstanceName.Contains("_Total", StringComparison.OrdinalIgnoreCase)) continue;
+            next[d.InstanceName] = d.Sample;
+            if (!diskPrev.TryGetValue(d.InstanceName, out var p)) continue;
+            double v = 100 - CounterSample.Calculate(p, d.Sample);
+            if (double.IsNaN(v)) continue;
+            v = Math.Clamp(v, 0, 100);
+            all = double.IsNaN(all) ? v : Math.Max(all, v);
+            string name = d.InstanceName.ToUpperInvariant();
+            if (game != '\0' && (name.Contains(game + ":") || name.Contains(sys + ":"))) mine = double.IsNaN(mine) ? v : Math.Max(mine, v);
+        }
+        diskPrev = next;
+        if (!double.IsNaN(all)) CounterOk();
+        return double.IsNaN(mine) ? all : mine;
     }
 
     /// <summary>
