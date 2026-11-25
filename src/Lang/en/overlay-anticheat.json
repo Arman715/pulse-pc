@@ -1,0 +1,23 @@
+{
+  "FPS выключен для этой игры. Включить: Пульс ПК → «Оверлей»": "FPS is off for this game. Turn on: Pulse PC → Overlay",
+  "FPS выключен: античит. Включить: Пульс ПК → «Оверлей»": "FPS is off: anti-cheat. Turn on: Pulse PC → Overlay",
+  "FPS нет: запустите Пульс ПК от имени администратора": "No FPS: run Pulse PC as administrator",
+  "Запись FPS выключена: меню значка Пульс ПК у часов": "FPS recording is off: Pulse PC tray icon menu",
+  "FPS В ИГРАХ С АНТИЧИТОМ": "FPS IN GAMES WITH ANTI-CHEAT",
+  "В играх со строгим античитом программа сама не записывает кадры. Разрешить или запретить можно для каждой игры отдельно, в любой момент.": "In games with a strict anti-cheat the app does not record frames on its own. You can allow or forbid it for each game separately at any time.",
+  "{0} · идёт сейчас": "{0} · running now",
+  "FPS не записывается — вы выключили его для этой игры. В оверлее «—».": "FPS is not recorded — you turned it off for this game. The overlay shows “—”.",
+  "Античит {0}: FPS не записывается, в оверлее «—».": "Anti-cheat {0}: FPS is not recorded, the overlay shows “—”.",
+  "Античит {0}. FPS записывается — вы разрешили.": "Anti-cheat {0}. FPS is recorded — you allowed it.",
+  "FPS записывается — вы разрешили.": "FPS is recorded — you allowed it.",
+  "Записывать FPS в этой игре": "Record FPS in this game",
+  "Не записывать FPS": "Do not record FPS",
+  "Записывать FPS": "Record FPS",
+  "«{0}»: FPS больше не записывается, запись остановится через несколько секунд.": "“{0}”: FPS is no longer recorded; recording stops in a few seconds.",
+  "«{0}»: FPS не будет записываться.": "“{0}”: FPS will not be recorded.",
+  "«{0}»: FPS разрешён. Чтобы он записывался, запустите Пульс ПК от имени администратора.": "“{0}”: FPS is allowed. To record it, run Pulse PC as administrator.",
+  "«{0}»: FPS разрешён, но запись FPS выключена целиком — включите «Записывать FPS в играх» в меню значка у часов.": "“{0}”: FPS is allowed, but FPS recording is off altogether — turn on “Record FPS in games” in the tray icon menu.",
+  "«{0}»: FPS появится в оверлее через несколько секунд.": "“{0}”: FPS will appear in the overlay in a few seconds.",
+  "«{0}»: FPS будет записываться со следующего запуска игры.": "“{0}”: FPS will be recorded from the next game launch.",
+  "FPS, 1 % и график времени кадра есть, только когда программа записывает кадры: с правами администратора и не в осторожном режиме (игры со строгим античитом). Иначе в их ячейках «—», а первые секунды под табличкой написано почему. Разрешить FPS в игре с античитом — там же, в разделе «Оверлей». Программе с оверлеем почти не нужно лишних ресурсов: числа обновляются два раза в секунду, без анимаций.": "FPS, 1% and the frame time graph appear only when the app records frames: with administrator rights and not in cautious mode (games with a strict anti-cheat). Otherwise their cells show “—”. The overlay needs almost no extra resources: numbers update twice a second, without animations. For the first seconds the reason is written under the panel. To allow FPS in a game with an anti-cheat, use the Overlay section."
+}

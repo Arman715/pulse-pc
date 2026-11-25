@@ -157,14 +157,14 @@ public sealed class OverlayView : Border
     public void Show(OverlayReading r, OverlayOptions o)
     {
         var map = o.LookMap();
-        string key = string.Join("|", map.Select(kv => kv.Key + "=" + kv.Value)) + "|" + string.Join(",", o.Items) + "|" + o.ColorBlind + "|" + L.Code;
-        if (key != built) Build(o, key);
+        string key = string.Join("|", map.Select(kv => kv.Key + "=" + kv.Value)) + "|" + string.Join(",", o.Items) + "|" + o.ColorBlind + "|" + L.Code + "|" + r.Note;
+        if (key != built) Build(o, key, r.Note);
         foreach (var (item, tb) in values) Fill(tb, Overlay.Segments(item, r, look), m.Value, fps: item == OverlayItem.Fps);
         graph?.SetData(r.FrameMs);
         battery?.SetData(r.Charges);
     }
 
-    private void Build(OverlayOptions o, string key)
+    private void Build(OverlayOptions o, string key, string note)
     {
         built = key;
         look = o.Clone();
@@ -231,8 +231,37 @@ public sealed class OverlayView : Border
                 row.Children.Add(Chip(o.Layout == "compact" ? Inline(cells[i].Label, cells[i].Value) : Stack(cells[i].Label, cells[i].Value), i, cells.Count, vertical: false));
             Child = row;
         }
+        if (!string.IsNullOrEmpty(note) && Child != null) { var table = Child; Child = null; Child = WithNote(table, note); }
         if (o.OutlineOn && o.Backing == "none" && Child != null) Child.Effect = HaloEffect;
         if (skin?.Brackets == true && plate && Child != null) { var inner = Child; Child = null; Child = Brackets(inner, Frozen(skin.Line)); }
+    }
+
+    /// <summary>Табличка и строка пояснения под ней: ширина — не больше, чем у широкой таблички, длинный текст переносится.</summary>
+    private FrameworkElement WithNote(UIElement table, string note)
+    {
+        var tb = new TextBlock
+        {
+            Text = note, TextWrapping = TextWrapping.Wrap, MaxWidth = m.Value * 13,
+            FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), FontWeight = FontWeights.SemiBold, FontSize = m.Label + 2,
+            Foreground = labelBrush, HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        FrameworkElement line = tb;
+        if (look.Backing == "chips")
+        {
+            double alpha = Math.Clamp(look.Opacity, 30, 100) / 100.0;
+            line = new Border
+            {
+                Child = tb, HorizontalAlignment = HorizontalAlignment.Left, Background = Frozen(Theme.DarkColorOf("Base"), alpha),
+                BorderBrush = look.Border ? Frozen(Theme.DarkColorOf("LineStrong"), alpha) : null, BorderThickness = new Thickness(look.Border ? 1 : 0),
+                CornerRadius = new CornerRadius(look.Round ? 6 : 2), Padding = new Thickness(m.PadX * 0.8, m.PadY * 0.6, m.PadX * 0.8, m.PadY * 0.6),
+            };
+        }
+        else Outline(tb);
+        line.Margin = new Thickness(0, m.PadY, 0, 0);
+        var p = new StackPanel();
+        p.Children.Add(table);
+        p.Children.Add(line);
+        return p;
     }
 
     /// <summary>Угловые скобки «Орбиты»: по уголку слева сверху и справа снизу, на краю подложки (поверх отступа).</summary>

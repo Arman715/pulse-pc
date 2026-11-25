@@ -48,7 +48,10 @@ public partial class OverlayPanel : UserControl, ISystemPanel
                 try { OnToggle.IsChecked = options.Enabled; } finally { loading = false; }
             }
             ShowState();
+            if (antiCheatGame != (host.GameFeed?.Invoke()?.Game ?? "")) ShowAntiCheat();
         });
+        // Выбор поменяли здесь, в отчёте или в «Установленных программах» — строки следуют за ним.
+        CautiousMode.Changed += () => host.Ui(ShowAntiCheat);
         // Опрос заряда закончился: «сам» — галочка следует за тем, нашлось ли устройство с зарядом.
         DeviceBattery.Changed += () => host.Ui(() =>
         {
@@ -80,6 +83,8 @@ public partial class OverlayPanel : UserControl, ISystemPanel
             : L.T("Программа запущена без прав администратора: кадры не записываются, поэтому FPS, 1 % и график времени кадра будут «—». Остальное оверлей покажет.");
         BuildAll();
         ShowState();
+        AntiCheatResult.Visibility = Visibility.Collapsed;
+        ShowAntiCheat();
         FsoResult.Visibility = Visibility.Collapsed;
         UpdateFso();
     }
@@ -181,6 +186,106 @@ public partial class OverlayPanel : UserControl, ISystemPanel
 
     /// <summary>Заряд в табличке: «сам» — если программа уже нашла устройство с зарядом.</summary>
     private bool BatteryShown => look.BatteryOn(DeviceBattery.AnyKnown);
+
+    // ───────── FPS в играх с античитом ─────────
+
+    private string antiCheatGame = "";
+    private string confirmFor;
+
+    /// <summary>Идущая игра и записанные, где FPS не пишется из-за осторожного режима (или его разрешил человек): по строке с кнопкой.</summary>
+    private void ShowAntiCheat()
+    {
+        if (host == null) return;
+        string now = host.GameFeed?.Invoke()?.Game ?? "";
+        antiCheatGame = now;
+        // Снимок раздела: как выглядит подтверждение.
+        if (Environment.GetEnvironmentVariable("PULSEPC_DATA") != null && Environment.GetEnvironmentVariable("PULSEPC_OVERLAY_CONFIRM") is { Length: > 0 } c) confirmFor = c;
+        var names = new List<string>();
+        if (now.Length > 0) names.Add(now);
+        foreach (var s in host.Sessions()) if (!string.IsNullOrWhiteSpace(s.Game)) names.Add(s.Game);
+        AntiCheatRows.Children.Clear();
+        foreach (string game in names.GroupBy(AntiCheat.Norm).Select(g => g.First()))
+        {
+            // У идущей игры — решение самой записи: античит мог найтись по её папке.
+            bool running = now.Length > 0 && game == now;
+            var d = running && CautiousMode.Current is { } cur && cur.Game.Length > 0 ? cur : CautiousMode.For(game);
+            var chosen = CautiousMode.For(game);
+            if (chosen.By != d.By) d = chosen;
+            if (!d.Cautious && d.By == "auto") continue;
+            AntiCheatRows.Children.Add(AntiCheatRow(game, d, running));
+            if (confirmFor == game && d.Cautious) AntiCheatRows.Children.Add(AntiCheatConfirm(game, running));
+            if (AntiCheatRows.Children.Count >= 12) break;
+        }
+        AntiCheatBlock.Visibility = AntiCheatRows.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private FrameworkElement AntiCheatRow(string game, CautiousDecision d, bool running)
+    {
+        var row = new Border { Style = (Style)FindResource("ChoiceRow") };
+        var g = new Grid { Margin = new Thickness(0, 12, 0, 12) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var text = new StackPanel();
+        text.Children.Add(new TextBlock { Text = running ? L.F("{0} · идёт сейчас", game) : game, Style = (Style)FindResource("RowTitle"), TextWrapping = TextWrapping.Wrap });
+        string ac = d.AntiCheat?.Name ?? "";
+        string state = d.Cautious
+            ? d.By == "manual" || ac == "" ? L.T("FPS не записывается — вы выключили его для этой игры. В оверлее «—».")
+                                           : L.F("Античит {0}: FPS не записывается, в оверлее «—».", ac)
+            : ac != "" ? L.F("Античит {0}. FPS записывается — вы разрешили.", ac) : L.T("FPS записывается — вы разрешили.");
+        text.Children.Add(new TextBlock { Text = state, Style = (Style)FindResource("Body"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+        g.Children.Add(text);
+        var b = new Button
+        {
+            Content = d.Cautious ? L.T("Записывать FPS в этой игре") : L.T("Не записывать FPS"),
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(24, 0, 2, 0),
+        };
+        if (!d.Cautious) b.Style = (Style)FindResource("Link");
+        AutomationProperties.SetName(b, b.Content + ": " + game);
+        b.Click += (_, _) =>
+        {
+            if (d.Cautious) { confirmFor = confirmFor == game ? null : game; ShowAntiCheat(); return; }
+            CautiousMode.Choose(game, true);
+            Say(running ? L.F("«{0}»: FPS больше не записывается, запись остановится через несколько секунд.", game) : L.F("«{0}»: FPS не будет записываться.", game));
+        };
+        Grid.SetColumn(b, 1);
+        g.Children.Add(b);
+        row.Child = g;
+        return row;
+
+        void Say(string t) { confirmFor = null; ShowAntiCheat(); AntiCheatResult.Text = t; AntiCheatResult.Visibility = Visibility.Visible; }
+    }
+
+    private FrameworkElement AntiCheatConfirm(string game, bool running)
+    {
+        var box = new Border { BorderThickness = new Thickness(1), Padding = new Thickness(16, 14, 16, 14), Margin = new Thickness(0, 8, 0, 10) };
+        box.SetResourceReference(Border.BackgroundProperty, "Raised");
+        box.SetResourceReference(Border.BorderBrushProperty, "LineStrong");
+        box.SetResourceReference(Border.CornerRadiusProperty, "CardCorner");
+        var panel = new StackPanel();
+        var t = new TextBlock { Text = CautiousMode.ConfirmFullText(game), Style = (Style)FindResource("Body"), TextWrapping = TextWrapping.Wrap };
+        t.SetResourceReference(TextBlock.ForegroundProperty, "Ink1");
+        panel.Children.Add(t);
+        var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        var ok = new Button { Content = L.T("Записывать FPS"), Margin = new Thickness(0, 0, 10, 0) };
+        ok.Click += (_, _) =>
+        {
+            confirmFor = null;
+            CautiousMode.Choose(game, false);
+            ShowAntiCheat();
+            AntiCheatResult.Text = !host.Admin ? L.F("«{0}»: FPS разрешён. Чтобы он записывался, запустите Пульс ПК от имени администратора.", game)
+                : !host.Settings.RecordFps ? L.F("«{0}»: FPS разрешён, но запись FPS выключена целиком — включите «Записывать FPS в играх» в меню значка у часов.", game)
+                : running ? L.F("«{0}»: FPS появится в оверлее через несколько секунд.", game)
+                : L.F("«{0}»: FPS будет записываться со следующего запуска игры.", game);
+            AntiCheatResult.Visibility = Visibility.Visible;
+        };
+        var cancel = new Button { Content = L.T("Отмена") };
+        cancel.Click += (_, _) => { confirmFor = null; ShowAntiCheat(); };
+        buttons.Children.Add(ok);
+        buttons.Children.Add(cancel);
+        panel.Children.Add(buttons);
+        box.Child = panel;
+        return box;
+    }
 
     // ───────── для каких игр ─────────
 
@@ -570,7 +675,14 @@ public partial class OverlayPanel : UserControl, ISystemPanel
         PreviewBox.VerticalAlignment = look.Corner[0] switch { 't' => VerticalAlignment.Top, 'm' => VerticalAlignment.Center, _ => VerticalAlignment.Bottom };
         PreviewBox.RenderTransform = new TranslateTransform(look.OffsetX, look.OffsetY);
         PreviewBox.Visibility = shown.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        Preview.Show(OverlayReading.Sample(3, alarm), shown);
+        var sample = OverlayReading.Sample(3, alarm);
+        // Снимок раздела (--render-panel с подставной папкой данных): как выглядит пояснение под табличкой.
+        if (Environment.GetEnvironmentVariable("PULSEPC_DATA") != null && Environment.GetEnvironmentVariable("PULSEPC_OVERLAY_NOTE") is { Length: > 0 } why)
+        {
+            sample.Fps = sample.Low1 = double.NaN; sample.FrameMs = Array.Empty<float>();
+            sample.Note = Overlay.NoteText(why, false, host.Admin);
+        }
+        Preview.Show(sample, shown);
     }
 
     private void Alarm_Click(object sender, RoutedEventArgs e) { alarm = AlarmToggle.IsChecked == true; UpdatePreview(); }

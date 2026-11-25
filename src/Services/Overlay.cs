@@ -38,6 +38,8 @@ public sealed class OverlayReading
     /// <summary>Заряд беспроводных устройств (до трёх, самые разряженные первыми); пусто — показывать нечего.</summary>
     public DeviceCharge[] Charges = Array.Empty<DeviceCharge>();
     public DateTime Now = DateTime.Now;
+    /// <summary>Строка под табличкой (почему нет FPS); пусто — строки нет.</summary>
+    public string Note = "";
 
     public bool FpsDrop => Overlay.IsFpsDrop(Fps, MedianFps);
     public bool GpuHot => Overlay.IsGpuHot(GpuTemp);
@@ -286,6 +288,7 @@ public static class Overlay
         var look = demo != null || !inGame ? options : OverlayOptions.ForGame(host?.Settings, options, feed?.Game);
         var reading = demo != null ? OverlayReading.Sample(tickNo, demoAlarm) : Read(inGame ? feed : null, look);
         reading.RefreshHz = RefreshOf(anchor);
+        if (demo == null && inGame) reading.Note = NoteFor(feed, look);
         // Заряд — только если включён и хотя бы у одного устройства он известен.
         var shown = Shown(look, reading.Charges.Length > 0, fpsOnly);
         if (shown.Items.Count == 0) { HideWindow(); return; }
@@ -300,6 +303,39 @@ public static class Overlay
         else if (demo != null && tickNo % 120 == 0)
             Log.Info($"оверлей (проверка): тактов {tickCount}, в среднем {AvgTickMs:0.000} мс на такт в потоке интерфейса");
     }
+
+    // ───────────────────────── почему нет FPS ─────────────────────────
+    private const double NoteSeconds = 20;
+    private static int notePid;
+    private static string noteWhy;
+    private static double noteShown;
+    private static DateTime noteLast;
+    /// <summary>Часы (подменяются в самопроверке).</summary>
+    internal static Func<DateTime> NoteClock = () => DateTime.Now;
+
+    /// <summary>
+    /// Пояснение вместо непонятного «—»: первые 20 секунд, пока оверлей виден в этой игре, дальше остаётся «—», чтобы не мешать.
+    /// </summary>
+    private static string NoteFor(LiveGameFeed feed, OverlayOptions look)
+    {
+        string why = feed?.NoFps ?? "";
+        if (why.Length == 0 || look.OnlyProblems || !(look.Has(OverlayItem.Fps) || look.Has(OverlayItem.Low1) || look.Has(OverlayItem.FrameGraph))) { noteWhy = ""; return ""; }
+        if (notePid != feed.Pid || noteWhy != why) { notePid = feed.Pid; noteWhy = why; noteShown = 0; noteLast = NoteClock(); }
+        // Считается время на экране: оверлей спрятан (Alt+Tab) — отсчёт стоит.
+        var at = NoteClock();
+        noteShown += Math.Clamp((at - noteLast).TotalSeconds, 0, 2);
+        noteLast = at;
+        return noteShown > NoteSeconds ? "" : NoteText(why, CautiousMode.Current?.By == "manual", host?.Admin == true);
+    }
+
+    public static string NoteText(string why, bool byHand, bool admin) => why switch
+    {
+        "cautious" when byHand => L.T("FPS выключен для этой игры. Включить: Пульс ПК → «Оверлей»"),
+        "cautious" => L.T("FPS выключен: античит. Включить: Пульс ПК → «Оверлей»"),
+        "off" when !admin => L.T("FPS нет: запустите Пульс ПК от имени администратора"),
+        "off" => L.T("Запись FPS выключена: меню значка Пульс ПК у часов"),
+        _ => "",
+    };
 
     // ───────────────────────── почему не виден ─────────────────────────
     private static int lastLogged = -1, logsThisGame;
@@ -1077,6 +1113,19 @@ public static class Overlay
         Check("видеопамять с десятыми", Segments(OverlayItem.Vram, r)[0].Text == 5.43.ToString("0.0", L.Culture));
         Check("пинг в мс; от 150 мс — красным", Segments(OverlayItem.Ping, r)[0].Unit == L.T("мс") && !Segments(OverlayItem.Ping, r)[0].Alarm && IsPingBad(150));
         Check("время ЧЧ:ММ", Segments(OverlayItem.Clock, new OverlayReading { Now = new DateTime(2026, 11, 22, 9, 5, 0) })[0].Text == "09:05");
+        Check("нет FPS — причина словами, а не «—» без объяснений", NoteText("cautious", false, true) != "" && NoteText("cautious", true, true) != NoteText("cautious", false, true)
+              && NoteText("off", false, false) != NoteText("off", false, true) && NoteText("", false, true) == "");
+        var nl = new OverlayOptions { Enabled = true, Items = new() { OverlayItem.Fps, OverlayItem.Gpu } };
+        var nf = new LiveGameFeed { Pid = 77, Game = "Игра", NoFps = "cautious" };
+        var noteAt = new DateTime(2026, 1, 1);
+        NoteClock = () => noteAt = noteAt.AddSeconds(0.5);
+        bool first = NoteFor(nf, nl) != "";
+        for (int i = 0; i < (int)(NoteSeconds / 0.5) + 2; i++) NoteFor(nf, nl);
+        Check("пояснение — первые 20 секунд, потом «—»; другая причина или игра — снова", first && NoteFor(nf, nl) == ""
+              && NoteFor(new LiveGameFeed { Pid = 77, Game = "Игра", NoFps = "off" }, nl) != "" && NoteFor(new LiveGameFeed { Pid = 78, Game = "Игра 2", NoFps = "cautious" }, nl) != "");
+        NoteClock = () => DateTime.Now;
+        Check("FPS записывается или его нет в табличке — пояснения нет", NoteFor(new LiveGameFeed { Pid = 79 }, nl) == ""
+              && NoteFor(nf, new OverlayOptions { Items = new() { OverlayItem.Gpu } }) == "");
         Check("падение FPS: 52 при обычных 143 — красным", IsFpsDrop(52, 143) && !IsFpsDrop(120, 143) && !IsFpsDrop(10, 20) && !IsFpsDrop(double.NaN, 143));
         Check("подписи есть у всех показаний", Enum.GetValues<OverlayItem>().All(i => Label(i).Length > 0));
 

@@ -236,6 +236,16 @@
                 </StackPanel>
             </Border>
 
+            <!-- FPS в играх с античитом: почему «—» и как включить -->
+            <StackPanel x:Name="AntiCheatBlock" Visibility="Collapsed">
+                <local:TrackedText Source="FPS В ИГРАХ С АНТИЧИТОМ" Style="{StaticResource Label}" Margin="0,28,0,6"/>
+                <Rectangle Style="{StaticResource Hairline}"/>
+                <StackPanel x:Name="AntiCheatRows"/>
+                <TextBlock x:Name="AntiCheatResult" Style="{StaticResource Caption}" Margin="0,8,0,0" TextWrapping="Wrap" Visibility="Collapsed"/>
+                <TextBlock Style="{StaticResource Caption}" Margin="0,8,0,0" TextWrapping="Wrap"
+                           Text="В играх со строгим античитом программа сама не записывает кадры. Разрешить или запретить можно для каждой игры отдельно, в любой момент."/>
+            </StackPanel>
+
             <!-- 2. Для каких игр -->
             <local:TrackedText Source="НАСТРОЙКИ ДЛЯ" Style="{StaticResource Label}" Margin="0,28,0,6"/>
             <Rectangle Style="{StaticResource Hairline}"/>

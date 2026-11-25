@@ -458,6 +458,7 @@ public sealed class SessionRecorder
         return new LiveGameFeed
         {
             Pid = GamePid, Game = CurrentGame, Image = gameImage ?? "", Frames = fps,
+            NoFps = fps != null ? "" : cautious?.Cautious == true ? "cautious" : !RecordFps ? "off" : "",
             ServerPingMs = () => watcher?.ServerPingNow() ?? double.NaN,
         };
     }

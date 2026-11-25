@@ -114,6 +114,8 @@ public sealed class LiveGameFeed
     /// <summary>Имя процесса игры без .exe (окно может принадлежать другому процессу с тем же именем).</summary>
     public string Image { get; init; } = "";
     public FpsCapture Frames { get; init; }
+    /// <summary>Почему кадры не записываются: «cautious» — осторожный режим, «off» — запись FPS выключена или нет прав; пусто — записываются.</summary>
+    public string NoFps { get; init; } = "";
     public Func<double> ServerPingMs { get; init; } = () => double.NaN;
 }
 
