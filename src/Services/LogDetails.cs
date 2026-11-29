@@ -67,8 +67,7 @@ public static class LogDetails
     }
 
     /// <summary>Диск, о котором стоит беспокоиться: сам сообщает о неисправности, есть неисправленные ошибки чтения или износ от 80 %.</summary>
-    public static bool DiskBad(PhysDisk d) =>
-        d.ReadErrors > 0 || d.Wear >= 80 || (d.Health != "" && !d.Health.Equals("Healthy", StringComparison.OrdinalIgnoreCase));
+    public static bool DiskBad(PhysDisk d) => d.Bad;
 
     /// <summary>Самые частые программа (падения, зависания) или источник (системный журнал) по ВСЕМ записям периода.</summary>
     public sealed class Top

@@ -697,6 +697,9 @@ public static class SessionAnalysis
     public static bool HotGame(GameSession s) => s.MaxTemp >= HotMaxTempC(LaptopCheck.Applies) && HotLong(s.TempSeries, HotMaxTempC(LaptopCheck.Applies));
 
     /// <summary>Нехватка памяти, которая мешала: меньше 0,8 ГБ свободных либо просадки или рывки, разобранные как «память».</summary>
+    /// <summary>В этой игре памяти не хватало: свободной меньше 0,8 ГБ и это било по игре (тот же признак в «Совете по апгрейду» и «Диагностике»).</summary>
+    public static bool RamShortIn(GameSession s) => s != null && s.MinRamGb > 0 && s.MinRamGb < MemoryBoost.ShortGb && RamHurt(s);
+
     public static bool RamHurt(GameSession s) =>
         s.MinRamGb > 0 && s.MinRamGb < TightRamGb(TotalRamGb()) && (s.MinRamGb < LowRamGb || s.Dips?.Any(d => d?.Cause == "ram") == true || s.StutterKinds?.Any(k => k?.Kind == "memory" && k.Count >= 5) == true);
 

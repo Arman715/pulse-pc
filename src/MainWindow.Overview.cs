@@ -541,7 +541,8 @@ public partial class MainWindow
                 }
                 break;
             case Comp.Ram:
-                CompModel.Text = hw.Ram.Count > 0 ? $"{hw.Ram.Count} × {hw.Ram[0].SizeGb:0} {Fmt.GbUnit}  ·  {hw.Ram[0].Maker} {hw.RamType}".TrimEnd() : $"{Math.Round(total):0} {Fmt.GbUnit}";
+                // Планки из таблицы платы — только если сходятся с тем, что видит Windows (в виртуальной машине там 1 × 1 ГБ при 4 ГБ).
+                CompModel.Text = hw.Ram.Count > 0 && MemoryProfile.SticksMatch(hw.Ram.Sum(m => m.SizeGb), total) ? $"{hw.Ram.Count} × {hw.Ram[0].SizeGb:0} {Fmt.GbUnit}  ·  {hw.Ram[0].Maker} {hw.RamType}".TrimEnd() : $"{Math.Round(total):0} {Fmt.GbUnit}";
                 CompHero.Unit = $"/ {total:0.0} {Fmt.GbUnit}"; CompHero.Format = "0.0"; CompHero.UnitSize = 24;
                 CompHero.Value = used;
                 CompHero.Foreground = avail < 2 ? Palette.Warn : Palette.Ink1;
@@ -562,9 +563,11 @@ public partial class MainWindow
                 CompHero.Foreground = sys != null && sys.AvailableFreeSpace < 0.1 * sys.TotalSize ? Palette.Warn : Palette.Ink1;
                 SetRow(0, sys == null ? "—" : L.F("{0:0} %  из {1}", 100.0 * sys.AvailableFreeSpace / sys.TotalSize, Fmt.Size(sys.TotalSize)));
                 var disks = metrics.Disks;
-                int healthy = disks.Count(d => d.Health == "Healthy");
+                // То же правило, что в «Диагностике» (PhysDisk.Bad): ошибки чтения и износ — тоже не «исправен».
+                int bad = disks.Count(d => d.Bad), known = disks.Count(d => d.HealthKnown || d.Bad);
                 SetRow(1, disks.Count == 0 ? (metrics.DisksLoaded ? L.T("нужны права администратора") : L.T("читаю…"))
-                    : healthy == disks.Count ? L.T("все исправны") : L.F("исправны {0} из {1}", healthy, disks.Count), disks.Count > 0 && healthy < disks.Count ? Palette.Bad : null);
+                    : bad > 0 ? L.F("исправны {0} из {1}", disks.Count - bad, disks.Count)
+                    : known == disks.Count ? L.T("все исправны") : L.T("неисправностей не видно"), bad > 0 ? Palette.Bad : null);
                 var temps = disks.Where(d => d.Temp != null).Select(d => d.Temp.Value).ToList();
                 SetRow(2, temps.Count > 0 ? L.F("до {0:0} °C", temps.Max()) : "—");
                 break;
@@ -618,6 +621,7 @@ public partial class MainWindow
         SyncDriveDrawing(apply: false);
         Blueprint.BlueprintLabels.Apply();
         GameTuning.IsNvidia = hw.MainGpu == null || hw.MainGpu.Vendor == "NVIDIA";
+        GameTuning.GpuName = hw.MainGpu?.Name ?? "";
     }
 
     private static DriveInfo SystemDrive()
@@ -732,12 +736,13 @@ public partial class MainWindow
             double free = double.NaN;
             foreach (var l in x.Letters)
                 try { var v = new DriveInfo(l); if (v.IsReady) free = (double.IsNaN(free) ? 0 : free) + v.AvailableFreeSpace / Fmt.Gib; } catch { }
-            bool bad = pd.Health != "" && pd.Health != "Healthy" || pd.ReadErrors > 0;
+            bool bad = pd.Bad;
             bool hot = pd.Temp is double tt && tt >= (x.Kind == DriveKind.Hdd35 ? 55 : 70);
             string value; bool warn = false;
             if (bad)
             {
-                value = pd.Health == "Healthy" ? L.T("ошибки чтения") : pd.Health == "Warning" ? L.T("есть сбои") : pd.Health == "Unhealthy" ? L.T("неисправен") : pd.Health;
+                value = pd.ReportsFailure ? (string.Equals(pd.Health, "Warning", StringComparison.OrdinalIgnoreCase) ? L.T("есть сбои") : L.T("неисправен"))
+                      : pd.ReadErrors > 0 ? L.T("ошибки чтения") : L.T("изношен");
                 warn = true;
             }
             else if (hot) { value = $"{pd.Temp:0} °C"; warn = true; if (!double.IsNaN(free)) label += L.F(" · своб. {0:0} ГБ", free); }

@@ -121,7 +121,7 @@ public sealed class Alerts
             lastHot = now;
             tray.Notify(L.T("Видеокарта перегревается"), LaptopCheck.Applies
                 ? L.F("Сейчас {0:0} °C.", gpuTemp) + " " + LaptopCheck.CoolingTip()
-                : L.F("Сейчас {0:0} °C. Проверьте, крутятся ли вентиляторы и не забит ли корпус пылью.", gpuTemp), true);
+                : L.F("Сейчас {0:0} °C. Проверьте, крутятся ли вентиляторы; не стала ли видеокарта горячее, чем раньше, видно в разделе «Вентиляторы».", gpuTemp), true);
         }
 
         lowRam = ramAvailGb > 0 && ramAvailGb < 1.0 ? lowRam + 1 : 0;

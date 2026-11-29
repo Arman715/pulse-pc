@@ -50,6 +50,8 @@ public sealed class SessionFacts
     public double Hours;
     public DateTime From, To;
     public int RamMeasured, RamShort;
+    /// <summary>Наибольшая температура процессора в играх (из MSI Afterburner); 0 — не записывалась.</summary>
+    public double CpuHotMax;
     public double RamWorst = double.NaN;
     public int GpuN, CpuN, SlowN;
     public double GpuBound = double.NaN, CpuBound = double.NaN, CpuSlow = double.NaN;
@@ -82,6 +84,10 @@ public sealed class AdvisorInput
     public List<GameDrive> Drives = new();
     public string Cpu = "", Socket = "", Gpu = "";
     public double VramGb;
+    /// <summary>Сколько памяти видит Windows, ГБ (0 — не прочитано: тогда верим планкам).</summary>
+    public double WindowsRamGb;
+    /// <summary>Объём для выводов: планки, если сходятся с Windows, иначе то, что видит Windows.</summary>
+    public double RealRamGb => MemoryProfile.RealTotalGb(Ram.TotalGb, WindowsRamGb);
 }
 
 /// <summary>
@@ -183,6 +189,7 @@ public static class UpgradeAdvisor
         return new AdvisorInput
         {
             Ram = ReadRam(),
+            WindowsRamGb = Metrics.ReadRam().TotalGb,
             Facts = Facts(host?.Sessions() ?? Array.Empty<GameSession>()),
             Drives = ReadDrives(),
             Cpu = HardwareInfo.ShortCpu(MemoryProfile.TestCpu ?? hw.CpuName),
@@ -202,10 +209,11 @@ public static class UpgradeAdvisor
         f.Hours = list.Sum(s => s.Duration.TotalHours);
         f.From = list.Min(s => s.Start); f.To = list.Max(s => s.Start);
 
+        f.CpuHotMax = list.Select(s => s.MaxCpuTemp ?? 0).DefaultIfEmpty(0).Max();
         var ram = list.Where(s => s.MinRamGb > 0).ToList();
         f.RamMeasured = ram.Count;
         // Мало свободной памяти само по себе не беда: нужна память меньше 0,8 ГБ либо просадки и рывки из-за неё.
-        f.RamShort = ram.Count(s => s.MinRamGb < MemoryBoost.ShortGb && SessionAnalysis.RamHurt(s));
+        f.RamShort = ram.Count(SessionAnalysis.RamShortIn);
         if (ram.Count > 0) f.RamWorst = ram.Min(s => s.MinRamGb);
 
         (int n, double avg, string top) Weighted(Func<GameSession, double?> pick)
@@ -326,6 +334,7 @@ public static class UpgradeAdvisor
             // Частота и каналы — общий вывод MemoryProfile (тот же, что в осмотре и «Диагностике»): XMP/EXPO советуется только
             // настольному ПК, только если частота не выше штатной для процессора, и всегда с предупреждением о рисках.
             var setup = MemoryProfile.FromRam(ram, x.Cpu);
+            setup.SticksUnsure = !MemoryProfile.SticksMatch(ram.TotalGb, x.WindowsRamGb);
             var speed = MemoryProfile.Speed(setup);
             if (speed.AdviseProfile)
                 list.Add(new Advice
@@ -347,7 +356,7 @@ public static class UpgradeAdvisor
                     NotIf = L.T("Прибавка будет небольшой, если FPS ограничивает видеокарта; больше всего выигрывают игры, которые упираются в процессор, и встроенная графика."),
                 });
 
-            if (ram.Sticks.Count == 1 && ram.Slots >= 2)
+            if (ram.Sticks.Count == 1 && ram.Slots >= 2 && !setup.SticksUnsure)
                 list.Add(new Advice
                 {
                     Part = "Память", Score = 88, Level = Severity.Warn,
@@ -376,12 +385,13 @@ public static class UpgradeAdvisor
                 NotIf = L.T("Не поможет, если память занимают фоновые программы: сначала попробуйте закрывать браузер перед игрой или включить «Память в игре». FPS от новой памяти не вырастет — уйдут рывки."),
             });
         }
-        else if (!ramAdded && ram.TotalGb > 0 && ram.TotalGb <= 8.5)
+        // 8 ГБ — мало, только пока игры не показали обратное: если за несколько сессий памяти хватало, ниже скажем «хватало».
+        else if (!ramAdded && !(enough && f.RamMeasured >= MinSessions) && x.RealRamGb > 0 && x.RealRamGb <= 8.5)
             list.Add(new Advice
             {
                 Part = "Память", Score = 60, Level = Severity.Warn,
                 // Заголовок — по-русски (по нему узнаётся вывод); на экран — через L.T, по шаблону «{0} ГБ памяти — мало для новых игр».
-                Title = $"{ram.TotalGb:0}{Nb}ГБ памяти — мало для новых игр",
+                Title = $"{x.RealRamGb:0}{Nb}ГБ памяти — мало для новых игр",
                 Why = L.T("Современным играм вместе с Windows и браузером нужно от 12–16 ГБ; при нехватке бывают рывки и вылеты."),
                 What = RamPlan(ram),
                 NotIf = L.T("Не нужно, если вы играете только в нетребовательные игры и рывков нет."),
@@ -446,7 +456,10 @@ public static class UpgradeAdvisor
                 Part = "Процессор", Score = 70, Level = Severity.Warn, Free = true,
                 Title = "Процессор сбрасывает частоту под нагрузкой",
                 Why = L.F("{0:0} % времени под полной нагрузкой процессор работал ниже своей базовой частоты.", f.CpuSlow),
-                What = L.T("Чаще всего это перегрев или ограничение питания: почистите кулер от пыли, проверьте, что он плотно прижат, и что в BIOS не снижены лимиты мощности. Это дешевле нового процессора."),
+                // По одной частоте перегрев от лимита питания не отличить: про кулер — только если процессор был горячим (MSI Afterburner).
+                What = f.CpuHotMax >= 90 ? L.F("Процессор нагревался до {0:0} °C — частоту сбрасывает перегрев: проверьте кулер, его прижим и термопасту. Это дешевле нового процессора.", f.CpuHotMax)
+                     : f.CpuHotMax > 0 ? L.F("Процессор нагревался не выше {0:0} °C — значит, это не перегрев, а ограничение питания: схема питания Windows или сниженные лимиты мощности в BIOS. Это дешевле нового процессора.", f.CpuHotMax)
+                     : L.T("По частоте не отличить перегрев от ограничения питания. Запустите MSI Afterburner — программа увидит температуру процессора в следующей игре и скажет точнее. Выше 90 °C под нагрузкой — дело в охлаждении, ниже — в лимитах мощности в BIOS или схеме питания."),
                 NotIf = L.T("Новый процессор с тем же кулером будет сбрасывать частоту так же."),
             });
         if (enough && f.CpuN >= MinSessions && !double.IsNaN(f.CpuBound))

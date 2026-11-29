@@ -50,6 +50,18 @@ public class PhysDisk
     public string Health = "";
     public double SizeGb;
 
+    // Одно правило для «Обзора», «Диагностики», осмотра и журналов: раньше «Обзор» писал «все исправны» (смотрел только состояние),
+    // а «Диагностика» про тот же диск — «ошибки чтения».
+    /// <summary>Состояние сообщил сам диск: Healthy, Warning или Unhealthy. «Unknown» и пусто — не видно (USB, виртуальные, массивы).</summary>
+    public bool HealthKnown => Health is { Length: > 0 } h && (Is(h, "Healthy") || Is(h, "Warning") || Is(h, "Unhealthy"));
+    /// <summary>Диск сам сообщает о сбое.</summary>
+    public bool ReportsFailure => Is(Health, "Warning") || Is(Health, "Unhealthy");
+    /// <summary>О диске стоит беспокоиться: сообщает о сбое, есть неисправленные ошибки чтения или износ от 80 %.</summary>
+    public bool Bad => ReportsFailure || ReadErrors > 0 || Wear >= 80;
+    /// <summary>Диск исправен — по его собственным сведениям и счётчикам.</summary>
+    public bool Fine => Is(Health, "Healthy") && !Bad;
+    private static bool Is(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Тип для экрана: «NVMe», «SSD», «HDD», «USB» — по подключению, иначе по типу носителя. Пусто — неизвестно.</summary>
     public string Kind => KindOf(BusType, Media);
 

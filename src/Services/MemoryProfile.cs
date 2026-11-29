@@ -29,6 +29,9 @@ public sealed class MemSetup
     /// <summary>Слотов на плате; 0 — неизвестно.</summary>
     public int Slots;
     public List<MemStick> Sticks = new();
+    /// <summary>Сумма планок из таблицы платы не сходится с тем, что видит Windows (виртуальная машина, неполная таблица):
+    /// о каналах и планках ничего утверждать нельзя.</summary>
+    public bool SticksUnsure;
 
     /// <summary>Ноутбук или распаянная память: советов «включить XMP» и «переставить планки» здесь не бывает.</summary>
     public bool Mobile => Laptop || Type.StartsWith("LP", StringComparison.OrdinalIgnoreCase) || Sticks.Any(s => s.FormFactor == 12);
@@ -441,10 +444,23 @@ public static class MemoryProfile
         return ('\0', -1);
     }
 
+    /// <summary>
+    /// Сколько памяти на самом деле. Точно знает Windows (чуть меньше планок: часть берут встроенная графика и прошивка).
+    /// Таблица платы (SMBIOS, Win32_PhysicalMemory) бывает неполной — виртуальная машина с динамической памятью, распаянная
+    /// память, старые платы: в песочнице Windows она показала 1 ГБ при 4 ГБ. Планкам верим, только если их сумма сходится с Windows.
+    /// </summary>
+    public static bool SticksMatch(double sticksGb, double windowsGb) =>
+        sticksGb > 0 && (windowsGb <= 0 || (sticksGb >= windowsGb * 0.97 && sticksGb <= windowsGb * 1.35 + 0.5));
+
+    /// <summary>Объём для выводов: планки, если сходятся с Windows, иначе то, что видит Windows.</summary>
+    public static double RealTotalGb(double sticksGb, double windowsGb) =>
+        SticksMatch(sticksGb, windowsGb) ? sticksGb : windowsGb > 0 ? windowsGb : Math.Max(0, sticksGb);
+
     public static ChannelVerdict Channels(MemSetup s)
     {
         var v = new ChannelVerdict();
-        if (s == null || s.Sticks.Count == 0) return v;
+        if (s == null || s.Sticks.Count == 0 || s.SticksUnsure) return v;
+        if (s.Sticks.Count == 1 && s.Slots == 1) return v;        // слот один — второй планке некуда встать
         if (s.Type.StartsWith("LP", StringComparison.OrdinalIgnoreCase)) return v;     // распаянная память: каналы задал производитель
         bool mobile = s.Mobile;
 

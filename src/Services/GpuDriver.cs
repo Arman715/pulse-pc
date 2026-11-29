@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
 using System.Globalization;
 using System.Text;
@@ -87,6 +87,10 @@ public static class GpuDriver
     public static void Init(PanelHost h) => host = h;      // временных изменений служба не делает, убирать после сбоя нечего
 
     // ------------------------------------------------------------------ видеокарты и драйвер
+    /// <summary>У встроенных драйверов Windows дата условная (21.06.2006), бывают и даты из будущего: такой дате не верим —
+    /// ни в «Драйверах», ни в осмотре системы.</summary>
+    public static bool PlausibleDate(DateTime d) => d.Year >= 2010 && d <= DateTime.Today.AddDays(2);
+
     /// <summary>Установленные видеокарты. Главная — первая: дискретная с наибольшей видеопамятью.</summary>
     public static List<GpuDriverInfo> ReadAdapters()
     {
@@ -153,7 +157,7 @@ public static class GpuDriver
             try { a.Date = DateTime.FromFileTimeUtc(BitConverter.ToInt64(ft, 0)).Date; } catch { }
         }
         if (a.Date == null && DateTime.TryParseExact(k.GetValue("DriverDate") as string, "M-d-yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d)) a.Date = d;
-        if (a.Date != null && (a.Date.Value.Year < 2010 || a.Date > DateTime.Today.AddDays(2))) a.Date = null;    // у встроенных драйверов Windows дата условная (2006 год)
+        if (a.Date != null && !PlausibleDate(a.Date.Value)) a.Date = null;    // у встроенных драйверов Windows дата условная (2006 год)
 
         // AMD записывает рядом версию своего пакета («24.3.1»); у старых драйверов — Catalyst_Version («15.7»).
         string radeon = k.GetValue("RadeonSoftwareVersion") as string;
@@ -581,8 +585,11 @@ public static class GpuDriver
     private static List<DriverRow> Steps(IReadOnlyList<GameSession> sessions)
     {
         double maxTemp = sessions.Take(10).Select(s => s.MaxTemp).DefaultIfEmpty(0).Max();
-        string temp = maxTemp <= 0 ? L.T("Температуру видеокарты в игре программа показывает в отчёте о сессии: выше 85 °C — пора чистить от пыли.")
-            : maxTemp >= 85 ? L.F("В последних играх видеокарта нагревалась до {0:0} °C — это много: почистите её от пыли и проверьте вентиляторы.", maxTemp)
+        // Совет про охлаждение — только с уликой: видеокарта сбрасывала частоту из-за нагрева (предел температуры в отчёте сессии).
+        bool throttled = sessions.Take(10).Any(s => s.GpuThermalLimitPct >= SessionAnalysis.ThrottleNotePct);
+        string temp = maxTemp <= 0 ? L.T("Температуру видеокарты в игре программа показывает в отчёте о сессии.")
+            : throttled ? L.F("В последних играх видеокарта нагревалась до {0:0} °C и сбрасывала частоту из-за нагрева: проверьте вентиляторы в разделе «Вентиляторы».", maxTemp)
+            : maxTemp >= 85 ? L.F("В последних играх видеокарта нагревалась до {0:0} °C, но частоту из-за нагрева не сбрасывала.", maxTemp)
             : L.F("В последних играх видеокарта нагревалась не выше {0:0} °C — перегрева нет.", maxTemp);
         return new List<DriverRow>
         {

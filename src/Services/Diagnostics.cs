@@ -134,6 +134,13 @@ public static class Diagnostics
 {
     public const int Days = 7;
 
+    /// <summary>В последних играх памяти не хватало (меньше 0,8 ГБ свободной и просадки или рывки из-за неё).</summary>
+    private static bool RamShortInGames()
+    {
+        try { return SessionStore.Load().OrderByDescending(s => s.Start).Take(20).Any(SessionAnalysis.RamShortIn); }
+        catch { return false; }
+    }
+
     public static List<DiagItem> Run(Metrics metrics, IEnumerable<TweakItem> tweaks, AppSettings settings = null)
     {
         var found = new List<DiagItem>();
@@ -206,18 +213,22 @@ public static class Diagnostics
         var disks = metrics.Disks;
         foreach (var d in disks)
         {
-            if (!string.Equals(d.Health, "Healthy", StringComparison.OrdinalIgnoreCase) && d.Health != "")
+            if (d.ReportsFailure)       // «Unknown» (USB, виртуальный диск, массив) — не неисправность, а «не видно»
                 AddDisk(Severity.Bad, L.F("Диск {0} сообщает о неисправности", d.Name), L.F("Состояние «{0}». Срочно скопируйте с него важные данные.", d.Health));
             else if (d.ReadErrors > 0)
-                AddDisk(Severity.Warn, L.F("Диск {0}: ошибки чтения", d.Name), L.F("Наработка {0:N0} ч. Не храните на нём ничего важного и не дефрагментируйте его.", d.Hours), $"{d.ReadErrors:0}");
+                AddDisk(Severity.Warn, L.F("Диск {0}: ошибки чтения", d.Name), (d.Hours > 0 ? L.F("Наработка {0:N0} ч.", d.Hours) + " " : "") + L.T("Счётчик ошибок — за всё время работы диска: если после этого числа он не растёт, это старая история. Не храните на диске единственную копию важного и не дефрагментируйте его."), $"{d.ReadErrors:0}");
             else if (d.Wear >= 80)
                 AddDisk(Severity.Warn, L.F("Диск {0} изношен", d.Name), L.T("Ресурс диска почти исчерпан. Сделайте копию важных данных."), Pct(d.Wear ?? 0));
             else if (d.Temp >= 60)
                 Add(Severity.Warn, L.F("Диск {0} горячий", d.Name), LaptopCheck.CoolingTip(), $"{d.Temp:0} °C");
         }
-        if (disks.Count > 0 && disks.All(d => d.Health == "Healthy" && !(d.ReadErrors > 0)))
-            Add(Severity.Ok, L.T("Диски исправны"), Fmt.Plural(disks.Count, "диск", "диска", "дисков"));
-        if (disks.Count == 0)
+        var known = disks.Where(d => d.HealthKnown).ToList();
+        if (known.Count > 0 && known.All(d => d.Fine))
+            Add(Severity.Ok, L.T("Диски исправны"), Fmt.Plural(known.Count, "диск", "диска", "дисков")
+                + (known.Count < disks.Count ? " · " + L.F("о других ({0}) Windows состояния не сообщает", disks.Count - known.Count) : ""));
+        if (disks.Count == 0 && !metrics.DisksLoaded)
+            Add(Severity.Info, L.T("Состояние дисков ещё не прочитано"), L.T("Программа читает его вскоре после запуска и не во время игры. Загляните сюда чуть позже."));
+        else if (disks.Count == 0)
             Add(Severity.Info, L.T("Состояние дисков недоступно"), L.T("Температуру и износ дисков видно только с правами администратора."));
 
         const string cleanLink = "tab:Очистка";
@@ -243,7 +254,9 @@ public static class Diagnostics
         if (availGb < 2) Add(Severity.Warn, L.T("Мало свободной памяти"), L.F("Доступно {0} из {1}. Закройте тяжёлые программы перед игрой.", Fmt.Gb(availGb), Fmt.Gb(totalGb)), Fmt.Gb(availGb));
         else Add(Severity.Ok, L.T("Памяти достаточно"), L.F("доступно {0} из {1}", Fmt.Gb(availGb), Fmt.Gb(totalGb)));
         int ramGb = (int)Math.Ceiling(totalGb / 2) * 2;     // часть памяти забирает встроенная графика: 15,3 ГБ — это планки на 16
-        if (totalGb < 20) Add(Severity.Info, L.F("{0} ГБ памяти — впритык для современных игр", ramGb), L.F("В играх свободной памяти почти не остаётся. Расширение до {0} ГБ — самое полезное улучшение для этого компьютера.", ramGb <= 8 ? 16 : 32));
+        // «Впритык» — только с уликой из игр (памяти не хватало, были просадки или подкачка): иначе 16 ГБ, которых хватает,
+        // назывались бы поводом докупить.
+        if (totalGb < 20 && RamShortInGames()) Add(Severity.Info, L.F("{0} ГБ памяти — впритык для современных игр", ramGb), L.F("В играх свободной памяти почти не остаётся. Расширение до {0} ГБ — самое полезное улучшение для этого компьютера.", ramGb <= 8 ? 16 : 32));
 
         // --- Видеокарта ---
         var gpu = metrics.Gpu;
@@ -282,7 +295,7 @@ public static class Diagnostics
         // Стабильность Windows: ожидание перезагрузки, драйвер стал хуже, загрузка Windows, проверка памяти, задержки драйверов, целостность.
         try { found.AddRange(StabilityChecks.Diagnose(settings)); } catch (Exception ex) { Log.Error("стабильность Windows", ex); }
         double uptimeDays = Environment.TickCount64 / 86400000.0;
-        if (uptimeDays >= 7) Add(Severity.Info, L.T("Давно не было перезагрузки"), L.T("Перезагрузка раз в несколько дней освобождает память и применяет обновления."), Fmt.Plural((int)Math.Round(uptimeDays), "день", "дня", "дней"));
+        if (uptimeDays >= 7) Add(Severity.Info, L.T("Давно не было перезагрузки"), L.T("Перезагрузка раз в несколько дней освобождает память и применяет обновления.") + (SystemScan.FastStartup() ? " " + L.T("Включён быстрый запуск: «Завершение работы» не перезапускает Windows, поэтому дни считаются и с выключениями. Полностью Windows перезапускается только через «Перезагрузку».") : ""), Fmt.Plural((int)Math.Round(uptimeDays), "день", "дня", "дней"));
         if (!Shell.IsAdmin()) Add(Severity.Info, L.T("Программа запущена без прав администратора"), L.T("Часть проверок и действий недоступна."));
 
         return found.OrderBy(x => x.Level).ToList();

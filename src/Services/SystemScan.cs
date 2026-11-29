@@ -446,7 +446,7 @@ public static class SystemScan
             if (!basic && !pnp.StartsWith("PCI\\", StringComparison.OrdinalIgnoreCase)) continue;
             if (name.Contains("Remote Display", StringComparison.OrdinalIgnoreCase)) continue;
 
-            var gpu = new ScanGpu { Name = name, Pnp = pnp, Driver = S(g, "Driver"), DriverDate = Date(S(g, "Date")), Basic = basic };
+            var gpu = new ScanGpu { Name = name, Pnp = pnp, Driver = S(g, "Driver"), DriverDate = Date(S(g, "Date")) is var dd && GpuDriver.PlausibleDate(dd) ? dd : DateTime.MinValue, Basic = basic };   // 21.06.2006 у встроенных драйверов — не дата
             string ven = Regex.Match(pnp, @"VEN_([0-9A-F]{4})", RegexOptions.IgnoreCase).Groups[1].Value.ToUpperInvariant();
             gpu.Vendor = ven switch { "10DE" => "NVIDIA", "1002" or "1022" => "AMD", "8086" => "Intel", "5143" => "Qualcomm", _ => "" };
             gpu.VramBytes = VramFromRegistry(S(g, "Name"));
@@ -484,7 +484,7 @@ public static class SystemScan
         if (r.Gpus.Any(g => g.Basic))
             c.Add(Severity.Bad, L.T("Не установлен драйвер видеокарты"),
                 L.T("Windows работает через «Базовый видеоадаптер»: игры не запустятся или будут идти очень медленно. Скачайте драйвер на сайте производителя видеокарты или ноутбука."));
-        else if (main.DriverDate > DateTime.MinValue)
+        else if (main.DriverDate > DateTime.MinValue && GpuDriver.PlausibleDate(main.DriverDate))
         {
             int days = (int)(DateTime.Now - main.DriverDate).TotalDays;
             if (days > 365)
@@ -566,7 +566,9 @@ public static class SystemScan
         }
 
         var (osTotal, osAvail) = Metrics.ReadRam();
-        r.RamTotalGb = r.RamModules.Count > 0 ? r.RamModules.Sum(m => m.Bytes) / Fmt.Gib : Math.Round(osTotal);
+        double sticksGb = r.RamModules.Sum(m => m.Bytes) / Fmt.Gib;
+        bool sticksMatch = MemoryProfile.SticksMatch(sticksGb, osTotal);
+        r.RamTotalGb = MemoryProfile.RealTotalGb(sticksGb, osTotal);
         int type = r.RamModules.Select(m => m.Type).FirstOrDefault(t => t > 0);
         r.RamType = type switch { 20 => "DDR", 21 => "DDR2", 24 => "DDR3", 26 => "DDR4", 27 => "LPDDR", 28 => "LPDDR2", 29 => "LPDDR3", 30 => "LPDDR4", 34 => "DDR5", 35 => "LPDDR5", _ => "" };
         int conf = r.RamModules.Where(m => m.ConfiguredMhz > 0).Select(m => m.ConfiguredMhz).DefaultIfEmpty(0).Min();
@@ -574,7 +576,7 @@ public static class SystemScan
         int partMhz = r.RamModules.Select(m => m.PartMhz).DefaultIfEmpty(0).Max();
         int evidence = Math.Max(rated, partMhz);
 
-        string layout = r.RamModules.Count == 0 ? ""
+        string layout = r.RamModules.Count == 0 || !sticksMatch ? ""
             : r.RamModules.GroupBy(m => Math.Round(m.Bytes / Fmt.Gib)).Count() == 1
                 ? $" · {r.RamModules.Count} × {GbText(r.RamModules[0].Bytes / Fmt.Gib)}"
                 : " · " + string.Join(" + ", r.RamModules.Select(m => GbText(m.Bytes / Fmt.Gib)));
@@ -595,7 +597,7 @@ public static class SystemScan
         // Про XMP судим только по штатной скорости памяти для этого процессора; ноутбуку профиль не советуем.
         var setup = new MemSetup
         {
-            Cpu = r.CpuName, Laptop = r.IsLaptop, Type = r.RamType,
+            Cpu = r.CpuName, Laptop = r.IsLaptop, Type = r.RamType, SticksUnsure = r.RamModules.Count > 0 && !sticksMatch,
             Sticks = r.RamModules.Select(m => new MemStick
             {
                 Slot = m.Slot, Bank = m.Bank, Maker = m.Maker, Part = m.Part, SizeGb = m.Bytes / Fmt.Gib, Mts = m.ConfiguredMhz > 0 ? HardwareInfo.RamMts(m.Type, m.ConfiguredMhz, 0) : 0,
@@ -745,7 +747,7 @@ public static class SystemScan
         // Состояние
         foreach (var d in r.Disks)
         {
-            if (d.Health != "" && !d.Health.Equals("Healthy", StringComparison.OrdinalIgnoreCase))
+            if (d.Health is { Length: > 0 } h && (h.Equals("Warning", StringComparison.OrdinalIgnoreCase) || h.Equals("Unhealthy", StringComparison.OrdinalIgnoreCase)))       // «Unknown» — «не видно», не неисправность
             {
                 c.Add(Severity.Bad, L.F("Диск {0} сообщает о неисправности", d.Name),
                     L.F("Состояние — «{0}». Скопируйте важные данные на другой диск как можно скорее.", d.Health), 4);
@@ -885,11 +887,11 @@ public static class SystemScan
             c.Add(Severity.Warn, L.T("Windows ждёт перезагрузки"), L.T("Обновление или установка закончится только после перезагрузки."));
         if (r.Uptime.TotalDays >= 7)
             c.Add(Severity.Info, L.F("Компьютер не перезагружался {0}", Fmt.Plural((int)r.Uptime.TotalDays, "день", "дня", "дней")),
-                L.T("Перезагрузка освобождает память, которую не вернули программы, и устанавливает отложенные обновления."));
+                L.T("Перезагрузка освобождает память, которую не вернули программы, и устанавливает отложенные обновления.") + (FastStartup() ? " " + L.T("Включён быстрый запуск: «Завершение работы» не перезапускает Windows, поэтому дни считаются и с выключениями. Полностью Windows перезапускается только через «Перезагрузку».") : ""));
         if (buildNo > 0 && buildNo < 22000)
             c.Add(Severity.Info, L.T("Windows 10 больше не обновляется"),
                 L.T("Обычная поддержка Windows 10 закончилась в октябре 2025 года. Если компьютер подходит, стоит перейти на Windows 11."));
-        if (FastStartup())
+        if (FastStartup() && r.Uptime.TotalDays < 7)       // при долгой работе без перезагрузки это уже сказано выше
             c.Add(Severity.Info, L.T("Включён быстрый запуск Windows"),
                 L.T("При «Завершении работы» Windows не выключается начисто, а сохраняет своё ядро на диск. Если после включения что-то работает странно, выбирайте «Перезагрузку» — она всегда полная."));
         if (!r.IsAdmin)
@@ -915,7 +917,7 @@ public static class SystemScan
         catch { return false; }
     }
 
-    private static bool FastStartup()
+    internal static bool FastStartup()
     {
         try
         {

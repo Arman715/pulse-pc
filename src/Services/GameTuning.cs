@@ -126,7 +126,8 @@ public static class GameTuning
             var recent = g.OrderByDescending(s => s.Start).Take(5).ToList();
             // «Процессор» — только там, где записан FPS: без него лимит FPS от нехватки процессора не отличить.
             double? Cpu(GameSession s) => s.AvgFps > 0 ? s.BoundCpuPct : null;
-            double? Gpu(GameSession s) => s.BoundGpuPct ?? (s.AvgGpu >= 93 ? 70 : s.AvgGpu > 0 ? 20 : null);
+            // Без замера доли времени числа нет: раньше подставлялись 70 % или 20 % и показывались как «% времени».
+            double? Gpu(GameSession s) => s.BoundGpuPct;
             var cpu = recent.Select(Cpu).Where(v => v != null).ToList();
             var gpu = recent.Select(Gpu).Where(v => v != null).ToList();
             result[g.Key] = new GameProfile
@@ -327,7 +328,8 @@ public static class GameTuning
         bool gpu = p?.GpuBound >= 50;
         bool noData = p == null || p.Sessions == 0 || (p.CpuBound == null && p.GpuBound == null);
         // Запас — FPS почти не упирался ни в процессор, ни в видеокарту: только тогда «качество» поднимает графику.
-        bool headroom = !noData && !cpu && !gpu && (p.CpuBound ?? 0) < 30 && (p.GpuBound ?? 0) < 30;
+        // Оба замера обязательны: нет числа — нет и доказанного запаса.
+        bool headroom = !noData && !cpu && !gpu && p.CpuBound is < 30 && p.GpuBound is < 30;
         int mode = t.Mode;
         t.Basis = mode == Performance
             ? L.T("Упор на FPS: программа снижает самые тяжёлые настройки графики до средних — и те, что считает процессор, и те, что рисует видеокарта, — даже если запас есть. Картинка станет проще, FPS выше.")
@@ -403,8 +405,8 @@ public static class GameTuning
             Max("sg.PostProcessQuality", limit, L.T("Постобработка"), L.T("Размытие и эффекты камеры поверх готового кадра — заметная нагрузка на видеокарту без пользы для игры."));
             Max("sg.GlobalIlluminationQuality", limit, L.T("Глобальное освещение"), L.T("Просчёт отражённого света — одна из самых тяжёлых настроек Unreal Engine 5."));
             Max("sg.ReflectionQuality", limit, L.T("Отражения"), L.T("Тяжёлая настройка для видеокарты, а в динамичной игре отражений почти не видно."));
-            if (IsNvidia) Bool("bNvidiaDLSS", "True", "DLSS", L.T("Видеокарта рисует кадр в меньшем разрешении, а нейросеть дорисовывает его до разрешения экрана — FPS заметно выше при почти той же картинке."));
-            if (IsNvidia) foreach (var (section, value) in ini.Where(x => x.Key == "r.NGX.DLSS.Enable").Select(x => (x.Section, x.Value)))
+            if (HasDlss) Bool("bNvidiaDLSS", "True", "DLSS", L.T("Видеокарта рисует кадр в меньшем разрешении, а нейросеть дорисовывает его до разрешения экрана — FPS заметно выше при почти той же картинке."));
+            if (HasDlss) foreach (var (section, value) in ini.Where(x => x.Key == "r.NGX.DLSS.Enable").Select(x => (x.Section, x.Value)))
                 if (value.Trim() == "0")
                     t.Changes.Add(new TuneChange { Section = section, Key = "r.NGX.DLSS.Enable", Title = "DLSS", From = value, To = "1", FromText = L.T("выкл."), ToText = L.T("вкл."), Why = L.T("Нейросеть дорисовывает кадр до разрешения экрана — FPS выше при почти той же картинке.") });
         }
@@ -730,6 +732,15 @@ public static class GameTuning
     /// </summary>
     public static bool IsNvidia { get => isNvidia ?? GpuVendors.MainVendor == "NVIDIA"; set => isNvidia = value; }
     private static bool? isNvidia;
+
+    /// <summary>Название главной видеокарты (из паспорта компьютера); пусто — не прочитано.</summary>
+    public static string GpuName { get; set; } = "";
+
+    /// <summary>
+    /// DLSS есть только у RTX. Видеокарта NVIDIA без RTX в названии (GTX, GT, MX, Quadro прошлых лет) — совета «включить DLSS» нет.
+    /// Название ещё не прочитано — решает только производитель.
+    /// </summary>
+    public static bool HasDlss => IsNvidia && (string.IsNullOrWhiteSpace(GpuName) || System.Text.RegularExpressions.Regex.IsMatch(GpuName, @"\bRTX\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
 
     /// <summary>
     /// Где живёт лимит FPS. Для видеокарт NVIDIA — в профиле драйвера (раздел «Настройки NVIDIA по играм»): он действует в любой игре,

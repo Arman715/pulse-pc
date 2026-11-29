@@ -112,13 +112,14 @@ public static class HealthScore
         var hot = recent.Where(SessionAnalysis.HotGame).ToList();
         // Предел температуры ниже 80 °C — не перегрев (так его задаёт ноутбук или программа разгона): в оценку не идёт.
         var throttled = recent.Where(s => s.GpuThermalLimitPct >= 10 && (s.GpuThermalTempC ?? s.MaxTemp) >= SessionAnalysis.TempLimitHotC(LaptopCheck.Applies)).ToList();
-        if (hot.Count > 0 || throttled.Count > 0)
+        // Одна жаркая игра — ещё не перегрев (летний день, тяжёлая сцена): нужны две такие игры или сброс частоты из-за нагрева.
+        if (hot.Count >= 2 || throttled.Count > 0)
         {
             double max = hot.Count > 0 ? hot.Max(s => s.MaxTemp) : recent.Max(s => s.MaxTemp);
             Game(Severity.Warn, 6, L.T("Видеокарта перегревается в играх"),
                 (hot.Count > 0 ? L.F("Нагревалась до {0} °C (игр с перегревом: {1}).", max.ToString("0", L.Culture), hot.Count) + " " : "")
                 + (throttled.Count > 0 ? L.T("Из-за нагрева видеокарта сбрасывала частоту.") + " " : "")
-                + L.T("Проверьте вентиляторы и пыль."), "sys:Вентиляторы");
+                + L.T("Проверьте вентиляторы: в разделе «Вентиляторы» видно, не стала ли видеокарта горячее, чем раньше."), "sys:Вентиляторы");
         }
 
         // Нехватка памяти в играх.
