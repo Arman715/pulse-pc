@@ -800,47 +800,17 @@ public sealed class SessionRecorder
 
         void Complete(FpsResult result, GameNetStats netStats)
         {
-            if (result != null)
-            {
-                session.AvgFps = result.Avg; session.Low1Fps = result.Low1; session.Low01Fps = result.Low01;
-                if (result.GenFactor >= 1.6 && result.AppAvg > 0) { session.GenFactor = result.GenFactor; session.AppFps = result.AppAvg; }
-                session.FpsSeries = Downsample(result.Series.ToList(), 240);
-            }
-            // Много данных приходит, а в ответ почти ничего — это загрузка файлов (обновление, карты), а не сервер игры.
-            bool download = netStats != null && netStats.InPps >= 20 && netStats.OutPps < 2 && netStats.OutPps < 0.1 * netStats.InPps;
-            if (netStats?.Server != null && !download)
-            {
-                session.Server = netStats.Server;
-                session.ServerPingMs = netStats.AvgPingMs; session.ServerJitterMs = netStats.JitterMs; session.ServerLossPct = netStats.LossPct;
-                session.ServerPingBlocked = netStats.PingBlocked;
-                // Паузы видны, только если сервер шлёт данные часто (от 10 пакетов в секунду): у пошаговых игр их отсутствие ничего не значит.
-                if (netStats.InPps >= 10 || netStats.Gaps > 0) 
-                {
-                    session.NetGaps = netStats.Gaps; session.NetMaxGapSec = netStats.MaxGapSec;
-                    // Паузы в меню, на загрузке карты и у свёрнутой игры — не перебои связи.
-                    if (netStats.GapTimes.Count == netStats.Gaps && netStats.GapSecs.Count == netStats.Gaps)
-                    {
-                        var inGame = SessionAnalysis.GapsInGame(recorded, netStats.GapTimes);
-                        session.NetGaps = inGame.Count;
-                        session.NetMaxGapSec = inGame.Count > 0 ? inGame.Max(i => netStats.GapSecs[i]) : 0;
-                    }
-                }
-            }
-            try { SessionAnalysis.Apply(session, recorded, baseGhz, memory, netStats?.GapTimes); }
-            catch (Exception ex) { Log.Error("разбор сессии " + session.Game, ex); }
-            try { SessionAnalysis.ApplyFrames(session, result, recorded); }
-            catch (Exception ex) { Log.Error("время кадров " + session.Game, ex); }
-            try { SessionCulprits.Apply(session, recorded, result); }
-            catch (Exception ex) { Log.Error("виновники и отметки " + session.Game, ex); }
+            // Сырые замеры для пересчёта отчёта (SessionRaw): сессия до разбора — снимок здесь, до выводов.
+            string baseJson = null;
+            try { baseJson = SessionRaw.Snapshot(session); } catch (Exception ex) { Log.Error("замеры игры: снимок сессии", ex); }
+            GpuProbeResult gpuUsed = null;
             try
             {
                 if (probe?.Result() is { } used)
-                {
-                    session.GpuUsed = used.Used; session.GpuUsedIntegrated = used.Integrated;
-                    session.GpuIdle = used.Discrete; session.GpuHybrid = IsLaptop();
-                }
+                    gpuUsed = new GpuProbeResult { Used = used.Used, Integrated = used.Integrated, Discrete = used.Discrete, Laptop = IsLaptop() };
             }
             catch (Exception ex) { Log.Error("видеоадаптер игры " + session.Game, ex); }
+            Analyze(session, recorded, result, netStats, baseGhz, memory, gpuUsed);
             try
             {
                 // Нагрузка самой записи — в журнал: сколько стоил такт и редкие опросы адаптера.
@@ -848,10 +818,11 @@ public sealed class SessionRecorder
                          $"адаптер {probe?.WorkMs:0} мс за {probe?.Probes} опросов, программа с PresentMon в среднем {session.AppCpuPct:0.00} % процессора");
             }
             catch { }
-            session.Notes = BuildNotes(session);
             session.SaveError = SessionStore.Add(session);
             if (session.SaveError != null)
                 session.Notes.Insert(0, L.F("Отчёт не сохранён на диск ({0}) — после перезапуска программы его не будет.", session.SaveError));
+            else if (baseJson != null)
+                SessionRaw.Save(session, baseJson, recorded, result, netStats, baseGhz, memory, gpuUsed);
         }
 
         if (wait)
@@ -895,6 +866,53 @@ public sealed class SessionRecorder
             }
             catch (Exception ex) { Health.Fail("Запись сессий", L.F("итог сессии: {0}", ex.Message)); }
         });
+    }
+
+    /// <summary>
+    /// Отчёт из замеров: FPS, сеть, выводы, виновники, заметки. Один и тот же код — при записи игры и при пересчёте
+    /// из сохранённых замеров (SessionRaw.Recompute), иначе пересчёт расходился бы с настоящим отчётом.
+    /// </summary>
+    internal static void Analyze(GameSession session, List<SessionSample> recorded, FpsResult result, GameNetStats netStats,
+                                 double baseGhz, Dictionary<int, string> memory, GpuProbeResult gpuUsed)
+    {
+            if (result != null)
+            {
+                session.AvgFps = result.Avg; session.Low1Fps = result.Low1; session.Low01Fps = result.Low01;
+                if (result.GenFactor >= 1.6 && result.AppAvg > 0) { session.GenFactor = result.GenFactor; session.AppFps = result.AppAvg; }
+                session.FpsSeries = Downsample(result.Series.ToList(), 240);
+            }
+            // Много данных приходит, а в ответ почти ничего — это загрузка файлов (обновление, карты), а не сервер игры.
+            bool download = netStats != null && netStats.InPps >= 20 && netStats.OutPps < 2 && netStats.OutPps < 0.1 * netStats.InPps;
+            if (netStats?.Server != null && !download)
+            {
+                session.Server = netStats.Server;
+                session.ServerPingMs = netStats.AvgPingMs; session.ServerJitterMs = netStats.JitterMs; session.ServerLossPct = netStats.LossPct;
+                session.ServerPingBlocked = netStats.PingBlocked;
+                // Паузы видны, только если сервер шлёт данные часто (от 10 пакетов в секунду): у пошаговых игр их отсутствие ничего не значит.
+                if (netStats.InPps >= 10 || netStats.Gaps > 0) 
+                {
+                    session.NetGaps = netStats.Gaps; session.NetMaxGapSec = netStats.MaxGapSec;
+                    // Паузы в меню, на загрузке карты и у свёрнутой игры — не перебои связи.
+                    if (netStats.GapTimes.Count == netStats.Gaps && netStats.GapSecs.Count == netStats.Gaps)
+                    {
+                        var inGame = SessionAnalysis.GapsInGame(recorded, netStats.GapTimes);
+                        session.NetGaps = inGame.Count;
+                        session.NetMaxGapSec = inGame.Count > 0 ? inGame.Max(i => netStats.GapSecs[i]) : 0;
+                    }
+                }
+            }
+            try { SessionAnalysis.Apply(session, recorded, baseGhz, memory, netStats?.GapTimes); }
+            catch (Exception ex) { Log.Error("разбор сессии " + session.Game, ex); }
+            try { SessionAnalysis.ApplyFrames(session, result, recorded); }
+            catch (Exception ex) { Log.Error("время кадров " + session.Game, ex); }
+            try { SessionCulprits.Apply(session, recorded, result); }
+            catch (Exception ex) { Log.Error("виновники и отметки " + session.Game, ex); }
+            if (gpuUsed != null)
+            {
+                session.GpuUsed = gpuUsed.Used; session.GpuUsedIntegrated = gpuUsed.Integrated;
+                session.GpuIdle = gpuUsed.Discrete; session.GpuHybrid = gpuUsed.Laptop;
+            }
+            session.Notes = BuildNotes(session);
     }
 
     /// <summary>
@@ -1208,8 +1226,10 @@ public static class SessionStore
             try
             {
                 var all = LoadForWrite();
+                var gone = all.Where(s => match(s)).ToList();
                 int removed = all.RemoveAll(s => match(s));
                 if (removed > 0) AtomicFile.WriteAllText(SessionsFile, JsonSerializer.Serialize(all, Json));
+                SessionRaw.Forget(gone);       // сессия удалена — её замеры тоже
                 return (removed, null);
             }
             catch (Exception ex)

@@ -86,6 +86,26 @@ internal static class ReportTruthTest
 
     private static GameSession Build(Play p)
     {
+        var (s, r) = Inputs(p);
+        SessionAnalysis.Apply(s, p.X, 2.5, new Dictionary<int, string>(), p.Gaps);
+        SessionAnalysis.ApplyFrames(s, r, p.X);
+        SessionCulprits.Apply(s, p.X, r, new List<DateTime>());
+        s.Notes = SessionRecorder.BuildNotes(s);
+        return s;
+    }
+
+    /// <summary>Подставная игра для проверки сохранения замеров (SessionRaw): сессия до разбора, замеры, кадры.</summary>
+    internal static (GameSession Base, List<SessionSample> X, FpsResult R) RawSample(int seed, bool sick)
+    {
+        var rnd = new Random(seed);
+        var p = Healthy(rnd, 6);
+        if (sick) Each(p, i => i >= 90 && i < 110, () => { box.Fps *= 0.45; box.RamAvail = 0.3; box.PagesIn = 30000; });
+        var (s, r) = Inputs(p);
+        return (s, p.X, r);
+    }
+
+    private static (GameSession S, FpsResult R) Inputs(Play p)
+    {
         // Кадры — через тот же разбор, что и настоящие (FpsCapture), по FPS из замеров и с долгими кадрами из списка.
         var cap = new FpsCapture { Clock = () => T0 };
         cap.Feed("Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msInPresentAPI,msBetweenPresents");
@@ -107,11 +127,7 @@ internal static class ReportTruthTest
         s.MaxTemp = p.X.Max(x => x.GpuTemp);
         s.TempSeries = p.X.Select(x => x.GpuTemp).ToArray();
         s.AvgFps = r.Avg; s.Low1Fps = r.Low1; s.Low01Fps = r.Low01;
-        SessionAnalysis.Apply(s, p.X, 2.5, new Dictionary<int, string>(), p.Gaps);
-        SessionAnalysis.ApplyFrames(s, r, p.X);
-        SessionCulprits.Apply(s, p.X, r, new List<DateTime>());
-        s.Notes = SessionRecorder.BuildNotes(s);
-        return s;
+        return (s, r);
     }
 
     public static string SelfTest()
