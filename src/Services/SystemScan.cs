@@ -874,7 +874,7 @@ public static class SystemScan
                 L.T("Процессор и видеокарта ограничены ради экономии энергии. В разделе «Питание» можно включить полную скорость на время игры или насовсем."), "Питание");
 
         // Игровые настройки Windows
-        var checkedItems = tweaks.Where(t => t.Applied != null).ToList();
+        var checkedItems = tweaks.Where(Tweaks.Counts).ToList();
         var missing = checkedItems.Where(t => t.Applied == false).ToList();
         if (missing.Count > 0)
         {

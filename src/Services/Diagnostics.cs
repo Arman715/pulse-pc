@@ -266,7 +266,8 @@ public static class Diagnostics
                 : L.T("Драйвер этой видеокарты не сообщает Windows её температуру — так бывает у встроенной графики и старых драйверов. Загрузку и видеопамять программа всё равно показывает."));
         else
         {
-            if (gpu.Temp >= 86) Add(Severity.Bad, L.T("Видеокарта перегревается"), LaptopCheck.Applies ? LaptopCheck.CoolingTip() : L.T("Проверьте вентиляторы и обдув корпуса."), $"{gpu.Temp:0} °C");
+            // У ноутбуков видеокарта рассчитана на 87–90 °C (тот же порог, что в отчёте сессии).
+            if (gpu.Temp >= (LaptopCheck.Applies ? 90 : 86)) Add(Severity.Bad, L.T("Видеокарта перегревается"), LaptopCheck.Applies ? LaptopCheck.CoolingTip() : L.T("Проверьте вентиляторы и обдув корпуса."), $"{gpu.Temp:0} °C");
             else if (gpu.Temp >= 80) Add(Severity.Warn, L.T("Видеокарта горячая"), L.T("Под нагрузкой это допустимо, в простое — нет."), $"{gpu.Temp:0} °C");
             else Add(Severity.Ok, L.T("Температура видеокарты в норме"), L.F("{0:0} °C, драйвер {1}", gpu.Temp, gpu.Driver));
 
@@ -286,7 +287,7 @@ public static class Diagnostics
         try { found.AddRange(HardwareChecks.Diagnose(metrics, settings)); } catch (Exception ex) { Log.Error("проверка железа", ex); }
 
         // --- Настройки ---
-        var notApplied = tweaks.Where(t => t.Applied == false).Select(t => L.T(t.Title)).ToList();
+        var notApplied = tweaks.Where(t => t.Applied == false && Tweaks.Counts(t)).Select(t => L.T(t.Title)).ToList();
         if (notApplied.Count == 0) Add(Severity.Ok, L.T("Игровые настройки на месте"), L.T("все применены"));
         else Add(Severity.Warn, L.T("Не включены игровые настройки"), string.Join("; ", notApplied) + ".", notApplied.Count.ToString(),
             link: "tab:Оптимизация", linkText: L.T("Включить — на вкладке «Оптимизация»"));

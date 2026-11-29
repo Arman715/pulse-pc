@@ -26,6 +26,8 @@ public sealed class HealthResult
     /// <summary>Сколько находок «Диагностики» учтено и сколько игр за 14 дней.</summary>
     public int Findings { get; set; }
     public int Games { get; set; }
+    /// <summary>Состояние дисков не прочитано (нет прав или ещё не опрашивались): оценка неполная — может быть выше настоящей.</summary>
+    public bool DisksUnchecked { get; set; }
     /// <summary>Язык, на котором записаны тексты: после смены языка оценка пересчитывается.</summary>
     public string Lang { get; set; } = "ru";
 }
@@ -80,9 +82,14 @@ public static class HealthScore
         foreach (var k in serious.Where(i => i.Kind == LogMarks.Shutdown && int.TryParse(i.Count, out int n) && n <= bsods)) skip.Add(k);
         if (serious.Any(i => i.Title == L.T("После обновления драйвера видеокарты сбоев стало больше")))
             foreach (var k in serious.Where(i => i.Kind == LogMarks.Gpu)) skip.Add(k);
+        // Показания одного мгновения (свободная память, температура видеокарты прямо сейчас) — не состояние компьютера:
+        // браузер открыт или игра идёт. В «Диагностике» они видны, а очки за них не снимаются.
+        var momentary = new HashSet<string> { L.T("Мало свободной памяти"), L.T("Видеокарта перегревается"), L.T("Видеокарта горячая"), L.T("Видеокарта греется в простое") };
+        r.DisksUnchecked = items.Any(i => i.Title == L.T("Состояние дисков недоступно") || i.Title == L.T("Состояние дисков ещё не прочитано"));
         foreach (var f in items.Where(i => i.Level is Severity.Bad or Severity.Warn).OrderBy(i => i.Level))
         {
             if (skip.Contains(f)) continue;
+            if (momentary.Contains(f.Title ?? "")) continue;
             if (!seen.Add(f.Title ?? "")) continue;          // один и тот же вывод не считается дважды
             r.Penalties.Add(new HealthPenalty
             {
@@ -154,6 +161,7 @@ public static class HealthScore
         var parts = new List<string>();
         if (r.Games == 0) parts.Add(L.F("Игр за {0} дней не было — оценка только по проверке системы.", GamesDays));
         else if (r.Games < 3) parts.Add(L.F("Игр за {0} дней мало ({1}) — выводы по играм приблизительные.", GamesDays, r.Games));
+        if (r.DisksUnchecked) parts.Add(L.T("Состояние дисков не проверено — в оценку оно не вошло, и она может быть выше настоящей."));
         if (historyDays < 3) parts.Add(L.T("Оценка записывается раз в день — график наберётся за несколько дней."));
         return string.Join(" ", parts);
     }
@@ -243,7 +251,13 @@ public static class HealthScore
             Game = "Игра", Start = now.AddDays(-daysAgo).AddHours(-1), End = now.AddDays(-daysAgo), Smoothness = smooth, MaxTemp = maxTemp, MinRamGb = minRam,
             GpuUsedIntegrated = igpu ? true : null, GpuIdle = igpu ? "RTX 4060" : null,
         };
-        var games = new[] { S(1, 52, 89, 0.6), S(2, 55, 80, 0.7), S(3, 58, 75, 2.5), S(30, 10, 99, 0.1) };
+        var games = new[] { S(1, 52, 89, 0.6), S(2, 55, 89, 0.7), S(3, 58, 75, 2.5), S(30, 10, 99, 0.1) };
+        var oneHot = Compute(Array.Empty<DiagItem>(), new[] { S(1, 80, 89), S(2, 80, 70), S(3, 80, 70) }, now);
+        Check("одна жаркая игра — ещё не «перегревается в играх»", oneHot.Penalties.All(p => p.Link != "sys:Вентиляторы"), string.Join("; ", oneHot.Penalties.Select(p => p.Title)));
+        var moment = Compute(new DiagItem[] { new DiagFinding { Level = Severity.Warn, Title = L.T("Мало свободной памяти") }, new DiagFinding { Level = Severity.Bad, Title = L.T("Видеокарта перегревается") } }, Array.Empty<GameSession>(), now);
+        Check("показания одного мгновения (свободная память, температура сейчас) очки не снимают", moment.Score == 100, $"{moment.Score}");
+        var noDisks = Compute(new DiagItem[] { new DiagFinding { Level = Severity.Info, Title = L.T("Состояние дисков ещё не прочитано") } }, Array.Empty<GameSession>(), now);
+        Check("диски не прочитаны — оценка помечена неполной", noDisks.DisksUnchecked && DataNote(noDisks, 5).Length > 0);
         var g = Compute(Array.Empty<DiagItem>(), games, now);
         Check("игры: рывки −8, перегрев видеокарты −6, нехватка памяти −5; старше 14 дней не учитываются",
             g.Score == 81 && g.Games == 3 && g.Penalties.Any(p => p.Points == 8) && g.Penalties.Any(p => p.Link == "sys:Вентиляторы") && g.Penalties.Any(p => p.Link == "sys:Память в игре"), $"{g.Score}: " + string.Join("; ", g.Penalties.Select(p => $"{p.Points} {p.Title}")));

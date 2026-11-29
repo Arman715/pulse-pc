@@ -342,14 +342,21 @@ public static class WhySlow
         if (s.Cpu >= 85)
         {
             var top = TopBy(p => p.Cpu, 5);
+            // В игре процессор занят игрой — это не беда сама по себе. Главная причина — только если рядом есть посторонняя нагрузка
+            // (от 10 %) и FPS не держит видеокарта (та же логика, что в отчёте сессии: видеокарта от 92 % — упор в неё).
+            bool gpuHolds = game && s.Gpu >= 92;
+            bool outsider = procs.Any(p => !p.IsGame && p.Cpu >= 10);
+            var level = game && (gpuHolds || !outsider) ? Severity.Info : s.Cpu >= 95 ? Severity.Bad : Severity.Warn;
             var c = new SlowCause
             {
-                Kind = "cpu", Level = s.Cpu >= 95 ? Severity.Bad : Severity.Warn,
+                Kind = "cpu", Level = level,
                 Title = L.F("Процессор загружен почти полностью — {0}", Pct(s.Cpu)),
                 Text = (top != null ? Who(top, Pct(top.Cpu)) + " " : "")
                        + (game ? L.T("Во время игры это бывает нормой: игра забирает процессор себе. Мешают программы, которые работают рядом с ней.")
                                : L.T("Когда процессор занят целиком, всё остальное ждёт своей очереди — отсюда задержки.")),
             };
+            if (game && !outsider) c.Text = (top != null ? Who(top, Pct(top.Cpu)) + " " : "") + L.T("Процессор занят самой игрой, посторонней нагрузки не видно — это не неисправность.");
+            if (gpuHolds) c.Text += " " + L.F("Видеокарта при этом загружена на {0} — сейчас FPS ограничивает она.", Pct(s.Gpu));
             CloseAction(c, top);
             r.Causes.Add(c);
         }
@@ -375,14 +382,16 @@ public static class WhySlow
             bool paging = s.PagesIn >= 300 && s.RamAvailGb < SessionAnalysis.TightRamGb(s.RamTotalGb);
             var c = new SlowCause
             {
-                Kind = "ram", Level = ramBad || paging ? Severity.Bad : Severity.Warn,
+                // Мало свободной, но Windows не читает данные с диска — подтормаживаний из-за памяти не видно: к сведению.
+                Kind = "ram", Level = paging ? Severity.Bad : ramBad ? Severity.Warn : Severity.Info,
                 Title = L.F("Мало свободной памяти — {0} из {1}", Gb(s.RamAvailGb), Gb(s.RamTotalGb)),
-                Text = (paging ? L.T("Windows уже читает данные с диска вместо памяти — это и есть подтормаживания.") + " " : "")
+                Text = (paging ? L.T("Windows уже читает данные с диска вместо памяти — это и есть подтормаживания.") + " "
+                        : !ramBad ? L.T("Windows пока не подгружает данные с диска вместо памяти — тормозить из-за этого не должно.") + " " : "")
                        + (top != null ? L.F("Больше всех занимает {0} — {1}.", top.Pretty, Fmt.Size(top.MemBytes)) + " " : "")
                        + L.T("Закройте то, что сейчас не нужно (браузер с множеством вкладок — частый случай)."),
             };
             CloseAction(c, top);
-            if (admin) c.Actions.Add(new SlowAction { Kind = SlowAction.Free, Label = L.T("Освободить память") });
+            if (admin && (paging || ramBad)) c.Actions.Add(new SlowAction { Kind = SlowAction.Free, Label = L.T("Освободить память") });
             c.Actions.Add(new SlowAction { Kind = SlowAction.Open, Target = "sys:Память в игре", Label = L.T("Раздел «Память в игре»") });
             r.Causes.Add(c);
         }
@@ -491,12 +500,21 @@ public static class WhySlow
         else
         {
             r.Level = Severity.Ok;
+            if (game && s.Gpu >= 92)
+            {
+                r.Title = L.T("FPS ограничивает видеокарта");
+                r.Text = L.F("Идёт игра «{0}», видеокарта загружена на {1} — в игре это норма: посторонние программы не мешают. Больше FPS дадут настройки графики.", s.Game, Pct(s.Gpu));
+                goto readings;
+            }
             r.Title = L.T("Сейчас компьютер не нагружен");
             r.Text = game
                 ? L.F("Идёт игра «{0}», но процессор, память, диск и сеть не на пределе. Если в игре бывают рывки — после игры откройте её отчёт на вкладке «Сессии»: там видно, что мешало в момент просадки.", s.Game)
                 : L.T("Процессор, память, диск и сеть не на пределе. Если тормозит в игре — запустите её: программа запишет сессию и после игры покажет, что мешало в момент просадки (вкладка «Сессии»). Если тормозило минуту назад — нажмите «Проверить ещё раз», когда это повторится.");
         }
 
+        readings:
+        if (r.Level == Severity.Ok && r.Causes.Count > 0 && !(game && s.Gpu >= 92))
+            r.Text = L.T("Серьёзных причин не видно. Ниже — то, что стоит знать.");
         // --- показания ---
         r.Readings.Add((L.T("Процессор"), Pct(s.Cpu) + (!double.IsNaN(s.MaxCore) ? " · " + L.F("самое занятое ядро {0}", Pct(s.MaxCore)) : ""), s.Cpu >= 85));
         r.Readings.Add((L.T("Видеокарта"), double.IsNaN(s.Gpu) ? L.T("нет показаний") : Pct(s.Gpu) + (!double.IsNaN(s.GpuTemp) ? " · " + s.GpuTemp.ToString("0", L.Culture) + Nb + "°C" : ""), !game && s.Gpu >= 90 || s.GpuTemp >= 87));
@@ -638,6 +656,16 @@ public static class WhySlow
         var gc = rg.Causes.FirstOrDefault(c => c.Kind == "cpu");
         Check("в игре: загрузка видеокарты не считается проблемой, игру закрыть не предлагаем",
             rg.Causes.All(c => c.Kind != "gpu") && gc != null && gc.Actions.All(a => a.Target != "deadlock") && gc.Text.Contains("Deadlock"), gc?.Text);
+        Check("в игре: процессор 92 % и видеокарта 99 % — итог «FPS ограничивает видеокарта», а не «из-за процессора» (как в отчёте сессии)",
+            rg.Level == Severity.Ok && rg.Title == L.T("FPS ограничивает видеокарта") && gc.Level == Severity.Info, rg.Title);
+        var gmBg = Base(); gmBg.Game = "Deadlock"; gmBg.Cpu = 96; gmBg.Gpu = 60;
+        gmBg.Procs = new List<SlowProc> { new() { Name = "deadlock", Cpu = 55, IsGame = true, HasWindow = true }, new() { Name = "chrome", Cpu = 30, HasWindow = true } };
+        Check("в игре: процессор 96 %, рядом Chrome 30 %, видеокарта свободна — «из-за процессора»",
+            Analyze(gmBg, true).Causes.FirstOrDefault(c => c.Kind == "cpu")?.Level == Severity.Bad);
+        var ramNoPage = Base(); ramNoPage.RamAvailGb = 1.6; ramNoPage.PagesIn = 0;
+        var rnp = Analyze(ramNoPage, true);
+        Check("памяти 1,6 из 16 ГБ без подкачки — к сведению, без «Освободить память», итог не «нехватка памяти»",
+            rnp.Causes.FirstOrDefault(c => c.Kind == "ram") is { Level: Severity.Info } rc2 && rc2.Actions.All(a => a.Kind != SlowAction.Free) && rnp.Level == Severity.Ok, rnp.Title);
 
         var idleGpu = Base(); idleGpu.Gpu = 98;
         Check("видеокарта 98 % без игры — замечание", Analyze(idleGpu, true).Causes.Any(c => c.Kind == "gpu"));

@@ -12,7 +12,10 @@ namespace PulsePC.Services;
 /// запомнено (настройку применила прежняя версия программы); null = удалить значение. Part — не всё значение, а одна пара
 /// «имя=значение» внутри строки вида «A=1;B=2;» (DirectXUserGlobalSettings): меняется и возвращается только она.
 /// </summary>
-public record RegValue(RegistryHive Hive, string Path, string Name, RegistryValueKind Kind, object Apply, object Default, string Part = null);
+/// <param name="AbsentIsApply">Значения нет — Windows и так ведёт себя как надо (игровой режим включён по умолчанию).</param>
+/// <param name="AbsentUnknown">Значения нет — как ведёт себя Windows, не видно (HAGS, оптимизации оконных игр зависят от версии и видеокарты).</param>
+public record RegValue(RegistryHive Hive, string Path, string Name, RegistryValueKind Kind, object Apply, object Default, string Part = null,
+                       bool AbsentIsApply = false, bool AbsentUnknown = false);
 
 /// <summary>
 /// Процессы, которые программа не трогает никогда — ни закрытием («Перед игрой»), ни сжатием памяти («Память в игре»):
@@ -62,18 +65,18 @@ public static class Tweaks
     };
     private static readonly RegValue[] GameMode =
     {
-        new(U, @"Software\Microsoft\GameBar", "AutoGameModeEnabled", D, 1, null),
-        new(U, @"Software\Microsoft\GameBar", "AllowAutoGameMode", D, 1, null),
+        new(U, @"Software\Microsoft\GameBar", "AutoGameModeEnabled", D, 1, null, AbsentIsApply: true),
+        new(U, @"Software\Microsoft\GameBar", "AllowAutoGameMode", D, 1, null, AbsentIsApply: true),
     };
     private static readonly RegValue[] Hags =
     {
-        new(M, @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", D, 2, null),
+        new(M, @"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", D, 2, null, AbsentUnknown: true),
     };
     // Внутри строки DirectXUserGlobalSettings могут быть и другие настройки (AutoHDR и пр.) — меняются только эти две пары.
     private static readonly RegValue[] Windowed =
     {
-        new(U, DxPath, "DirectXUserGlobalSettings", S, "1", null, "VRROptimizeEnable"),
-        new(U, DxPath, "DirectXUserGlobalSettings", S, "1", null, "SwapEffectUpgradeEnable"),
+        new(U, DxPath, "DirectXUserGlobalSettings", S, "1", null, "VRROptimizeEnable", AbsentUnknown: true),
+        new(U, DxPath, "DirectXUserGlobalSettings", S, "1", null, "SwapEffectUpgradeEnable", AbsentUnknown: true),
     };
     private static readonly RegValue[] Ads =
     {
@@ -206,6 +209,7 @@ public static class Tweaks
         Hint = hint,
         NeedsReboot = reboot,
         Check = () => values.All(IsSet),
+        Unclear = () => values.Any(v => v.AbsentUnknown && IsAbsent(v)),
         Apply = () =>
         {
             Backup(values, saveMouse: false);
@@ -214,6 +218,29 @@ public static class Tweaks
         Revert = () => RestoreBackup(values, restoreMouse: false),
     };
 
+    private static bool IsAbsent(RegValue v)
+    {
+        try
+        {
+            using var root = RegistryKey.OpenBaseKey(v.Hive, RegistryView.Registry64);
+            using var key = root.OpenSubKey(v.Path);
+            object current = key?.GetValue(v.Name);
+            return v.Part != null ? GetPart(current as string, v.Part) == null : current == null;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Идёт ли переключатель в счёт «игровые настройки: N из M» (осмотр, «Диагностика», «Здоровье ПК»). Реклама — не игровая
+    /// настройка; значение, которого нет и про которое не видно, как Windows ведёт себя по умолчанию, — не «выключено».
+    /// </summary>
+    public static bool Counts(TweakItem t)
+    {
+        if (t == null || t.Applied == null || t.Title.StartsWith("Реклама", StringComparison.Ordinal)) return false;
+        if (t.Applied == true) return true;
+        try { return t.Unclear?.Invoke() != true; } catch { return true; }
+    }
+
     private static bool IsSet(RegValue v)
     {
         try
@@ -221,6 +248,7 @@ public static class Tweaks
             using var root = RegistryKey.OpenBaseKey(v.Hive, RegistryView.Registry64);
             using var key = root.OpenSubKey(v.Path);
             object current = key?.GetValue(v.Name);
+            if (v.AbsentIsApply && (v.Part != null ? GetPart(current as string, v.Part) == null : current == null)) return true;
             if (v.Part != null) return GetPart(current as string, v.Part) == v.Apply.ToString();
             return current != null && string.Equals(current.ToString(), v.Apply.ToString(), StringComparison.Ordinal);
         }

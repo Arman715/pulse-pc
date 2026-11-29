@@ -358,7 +358,7 @@ public static class StabilityChecks
         var inst = now.AddDays(-5);
         var fl = new List<Failure> { new() { Time = now.AddDays(-12), Kind = "reset" } };
         fl.AddRange(Enumerable.Range(0, 7).Select(i => new Failure { Time = now.AddDays(-4).AddHours(i * 11), Kind = i % 3 == 0 ? "bsod" : i % 2 == 0 ? "crash" : "reset" }));
-        res.Add(DriverWorseFinding(inst, "621.24", fl, new List<(DateTime, double)>(), now));
+        res.Add(DriverWorseFinding(inst, "621.24", fl, new List<(DateTime, double)>(), now, "610.47"));
         var br = new BootReport { LastBoot = now };
         foreach (var x in new[] { 24.0, 22, 25, 23, 46, 51, 49 }) br.Boots.Add(new BootRecord { At = now.AddDays(-7 + br.Boots.Count), Seconds = x, MainSeconds = x * 0.6, PostSeconds = x * 0.4 });
         br.SlowAll = new List<BootSlowStat> { new() { Kind = L.T("программа"), Name = "Game Launcher Updater", Boots = 3, AvgSeconds = 11.5 } };
@@ -1037,12 +1037,19 @@ public static class StabilityChecks
     /// Чистая функция: сбоев после установки драйвера заметно больше, чем до неё. Сравниваются одинаковые отрезки времени
     /// до и после установки (до 30 дней); если в обоих есть игры (sessions) — частота на час игры, иначе на день.
     /// </summary>
-    public static DiagFinding DriverWorseFinding(DateTime installed, string version, IList<Failure> failures, IList<(DateTime Start, double Hours)> sessions, DateTime now)
+    /// <param name="previous">Версия драйвера до установки (из записанных игр); null — не видно, было ли обновление.</param>
+    /// <param name="logFrom">С какого времени есть записи в журнале System; позже начала отрезка «до» — сравнивать не с чем.</param>
+    public static DiagFinding DriverWorseFinding(DateTime installed, string version, IList<Failure> failures, IList<(DateTime Start, double Hours)> sessions, DateTime now,
+                                                 string previous, DateTime? logFrom = null)
     {
         double afterDays = (now - installed).TotalDays;
         if (afterDays < 1 || afterDays > 45) return null;
+        // Совет откатить — только при доказанном обновлении: событие установки бывает и при переустановке той же версии.
+        if (string.IsNullOrWhiteSpace(previous) || string.Equals(previous.Trim(), (version ?? "").Trim(), StringComparison.OrdinalIgnoreCase)) return null;
         double window = Math.Min(afterDays, 30);
         var from = installed.AddDays(-window);
+        // Журнал System перезаписывается: если он начинается позже отрезка «до», «до» было пусто только на бумаге.
+        if (logFrom != null && logFrom.Value > from.AddHours(12)) return null;
         var before = failures.Where(f => f.Time >= from && f.Time < installed).ToList();
         var after = failures.Where(f => f.Time >= installed && f.Time <= now).ToList();
         if (after.Count < 3) return null;
@@ -1061,10 +1068,26 @@ public static class StabilityChecks
             return parts.Count == 0 ? L.T("ни одного") : string.Join(", ", parts);
         }
         string span(double d) => Fmt.Plural((int)Math.Max(1, Math.Round(d)), "день", "дня", "дней");
-        string detail = L.F("Драйвер {0} стоит с {1}. За {2} до этого: {3}; за {4} после: {5}.", version, Day(installed), span(window), Count(before), span(afterDays), Count(after));
+        string detail = L.F("Драйвер {0} стоит с {1}, до него был {2}. За {3} до этого: {4}; за {5} после: {6}.", version, Day(installed), previous, span(window), Count(before), span(afterDays), Count(after));
         if (perHour) detail += " " + L.F("На час игры: было {0:0.##}, стало {1:0.##}.", rb, ra);
         detail += " " + L.T("Похоже, с новым драйвером стало хуже. Верните прошлую версию: «Диспетчер устройств» → «Видеоадаптеры» → ваша видеокарта → «Свойства» → «Драйвер» → «Откатить», или скачайте прошлую версию на сайте производителя. Программа сама драйвер не откатывает.");
         return new DiagFinding { Level = Severity.Warn, Title = L.T("После обновления драйвера видеокарты сбоев стало больше"), Detail = detail, Count = after.Count.ToString(), Link = "sys:Сбои драйвера", LinkText = L.T("Что это за записи и что делать — в разделе «Сбои драйвера»") };
+    }
+
+    /// <summary>Модуль вылета — графика: драйвер видеокарты или DirectX/Vulkan.</summary>
+    public static bool GpuModule(string module) =>
+        Regex.IsMatch(module ?? "", @"^(nv|amd|ati|igd|ig\d|intel.*gfx|d3d|dxgi|dxcore|vulkan|libvulkan|nvoglv|atio|amdxc|amdvlk)", RegexOptions.IgnoreCase);
+
+    /// <summary>Время самой старой записи журнала System (null — не прочитать).</summary>
+    private static DateTime? OldestSystemEvent()
+    {
+        try
+        {
+            using var reader = new EventLogReader(new EventLogQuery("System", PathType.LogName, "*"));
+            using var e = reader.ReadEvent();
+            return e?.TimeCreated;
+        }
+        catch { return null; }
     }
 
     private static DiagFinding DriverWorse(IReadOnlyList<GameSession> sessions)
@@ -1082,15 +1105,20 @@ public static class StabilityChecks
             for (EventRecord e = reader.ReadEvent(); e != null && fails.Count < 2000; e = reader.ReadEvent()) using (e) if (e.TimeCreated is DateTime t) fails.Add(new Failure { Time = t, Kind = "reset" });
         }
         catch { }
-        foreach (var b in ReadBsods(since)) fails.Add(new Failure { Time = b.Time, Kind = "bsod" });
+        // Только то, что касается видеодрайвера: синие экраны с кодами видеокарты и вылеты игр в модулях графики.
+        // Раньше считались все синие экраны и все вылеты — и новая капризная игра «доказывала», что виноват драйвер.
+        foreach (var b in ReadBsods(since)) if (Codes.TryGetValue(b.Code, out var bc) && bc.Item3 == "gpu") fails.Add(new Failure { Time = b.Time, Kind = "bsod" });
         var crashes = ReadCrashes(since);
         if (crashes.Count > 0)
         {
             var match = GameMatcher();
-            foreach (var c in crashes) if (!c.Hang && match(c.Path, c.App) != null) fails.Add(new Failure { Time = c.Time, Kind = "crash" });
+            foreach (var c in crashes) if (!c.Hang && GpuModule(c.Module) && match(c.Path, c.App) != null) fails.Add(new Failure { Time = c.Time, Kind = "crash" });
         }
-        var ss = (sessions ?? Array.Empty<GameSession>()).Select(s => (s.Start, s.Duration.TotalHours)).ToList();
-        return DriverWorseFinding(installed.Value, main.Version, fails, ss, DateTime.Now);
+        var list = sessions ?? Array.Empty<GameSession>();
+        var ss = list.Select(s => (s.Start, s.Duration.TotalHours)).ToList();
+        // Прошлая версия — из последней записанной игры до установки (в сессии записан драйвер).
+        string previous = list.Where(s => s.Start < installed.Value && !string.IsNullOrWhiteSpace(s.Driver)).OrderByDescending(s => s.Start).FirstOrDefault()?.Driver;
+        return DriverWorseFinding(installed.Value, main.Version, fails, ss, DateTime.Now, previous, OldestSystemEvent());
     }
 
     // ================================================================== 6. загрузка Windows
@@ -1344,13 +1372,13 @@ public static class StabilityChecks
             var inst = now.AddDays(-4);
             var fl = new List<Failure> { new() { Time = now.AddDays(-10), Kind = "reset" } };
             fl.AddRange(Enumerable.Range(0, 6).Select(i => new Failure { Time = now.AddDays(-3).AddHours(i * 9), Kind = i % 2 == 0 ? "reset" : "crash" }));
-            var dw = DriverWorseFinding(inst, "621.24", fl, new List<(DateTime, double)>(), now);
+            var dw = DriverWorseFinding(inst, "621.24", fl, new List<(DateTime, double)>(), now, "610.47");
             Check("1 сбой за 4 дня до, 6 после — совет вернуть прошлую версию со ссылкой на «Сбои драйвера» — " + dw?.Detail, dw != null && dw.Link == "sys:Сбои драйвера" && dw.Count == "6");
             var same = new List<Failure>(fl.Take(1));
             same.AddRange(Enumerable.Range(0, 5).Select(i => new Failure { Time = inst.AddDays(-3).AddHours(i * 9), Kind = "reset" }));
             same.AddRange(Enumerable.Range(0, 4).Select(i => new Failure { Time = now.AddDays(-3).AddHours(i * 9), Kind = "reset" }));
-            Check("до и после примерно поровну — вывода нет", DriverWorseFinding(inst, "621.24", same, new List<(DateTime, double)>(), now) == null);
-            Check("драйвер поставлен меньше суток назад — рано судить", DriverWorseFinding(now.AddHours(-5), "621.24", fl, new List<(DateTime, double)>(), now) == null);
+            Check("до и после примерно поровну — вывода нет", DriverWorseFinding(inst, "621.24", same, new List<(DateTime, double)>(), now, "610.47") == null);
+            Check("драйвер поставлен меньше суток назад — рано судить", DriverWorseFinding(now.AddHours(-5), "621.24", fl, new List<(DateTime, double)>(), now, "610.47") == null);
 
             // --- 6. загрузка Windows
             sb.AppendLine("Загрузка Windows:");

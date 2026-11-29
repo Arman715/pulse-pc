@@ -56,6 +56,27 @@ public static class RevisionChecks
             Check("диск: «healthy» маленькими буквами — исправен", new PhysDisk { Health = "healthy" }.Fine);
             Check("диск: Warning — сообщает о сбое", new PhysDisk { Health = "Warning" }.ReportsFailure);
 
+            // «Верните прошлую версию драйвера»: только при настоящей смене версии и если журнал покрывает время «до».
+            var now = DateTime.Now; var inst = now.AddDays(-4);
+            var fl = Enumerable.Range(0, 6).Select(i => new StabilityChecks.Failure { Time = now.AddDays(-3).AddHours(i * 9), Kind = "reset" }).ToList();
+            var none = new List<(DateTime, double)>();
+            Check("драйвер: переустановлена та же версия — совета откатить нет", StabilityChecks.DriverWorseFinding(inst, "621.24", fl, none, now, "621.24") == null);
+            Check("драйвер: прошлая версия не видна (игр до установки не было) — совета нет", StabilityChecks.DriverWorseFinding(inst, "621.24", fl, none, now, null) == null);
+            Check("драйвер: журнал начинается после установки — сравнивать не с чем, совета нет",
+                StabilityChecks.DriverWorseFinding(inst, "621.24", fl, none, now, "610.47", inst.AddHours(1)) == null);
+            Check("драйвер: 610.47 → 621.24, до — тихо, после — 6 сбросов — совет есть",
+                StabilityChecks.DriverWorseFinding(inst, "621.24", fl, none, now, "610.47", now.AddDays(-60)) != null);
+            Check("вылет в модуле графики — сбой видеодрайвера, в своём коде игры — нет",
+                StabilityChecks.GpuModule("nvwgf2umx.dll") && StabilityChecks.GpuModule("amdxc64.dll") && StabilityChecks.GpuModule("d3d12core.dll")
+                && !StabilityChecks.GpuModule("UnityPlayer.dll") && !StabilityChecks.GpuModule("ntdll.dll") && !StabilityChecks.GpuModule(""));
+
+            // «Игровые настройки Windows: N из M»: реклама — не игровая настройка; неизвестное — не «выключено».
+            Check("настройки: реклама не идёт в счёт игровых", !Tweaks.Counts(new TweakItem { Title = "Реклама и рекомендации Windows выключены", Applied = false }));
+            Check("настройки: значения нет и поведение Windows не видно — не «выключено»",
+                !Tweaks.Counts(new TweakItem { Title = "Аппаратное планирование видеокарты (HAGS)", Applied = false, Unclear = () => true }));
+            Check("настройки: выключено по-настоящему — в счёт", Tweaks.Counts(new TweakItem { Title = "Фоновая запись игр выключена", Applied = false, Unclear = () => false }));
+            Check("настройки: проверить не удалось — не в счёт", !Tweaks.Counts(new TweakItem { Title = "Игровой режим включён", Applied = null }));
+
             // DLSS — только RTX.
             nv = true; GameTuning.IsNvidia = true;
             GameTuning.GpuName = "NVIDIA GeForce GTX 1660 SUPER";

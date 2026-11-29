@@ -18,5 +18,13 @@
   "Программа читает его вскоре после запуска и не во время игры. Загляните сюда чуть позже.": "The program reads it shortly after start and not while you play. Check back a little later.",
   "неисправностей не видно": "no faults seen",
   "изношен": "worn out",
-  "Наработка {0:N0} ч.": "Power-on time {0:N0} h."
+  "Наработка {0:N0} ч.": "Power-on time {0:N0} h.",
+  "Драйвер {0} стоит с {1}, до него был {2}. За {3} до этого: {4}; за {5} после: {6}.": "Driver {0} has been installed since {1}; before it was {2}. In the {3} before: {4}; in the {5} after: {6}.",
+  "Процессор занят самой игрой, посторонней нагрузки не видно — это не неисправность.": "The CPU is busy with the game itself; no outside load is visible — this is not a fault.",
+  "Видеокарта при этом загружена на {0} — сейчас FPS ограничивает она.": "The GPU is at {0} at the same time — right now it is what limits FPS.",
+  "Windows пока не подгружает данные с диска вместо памяти — тормозить из-за этого не должно.": "Windows is not yet loading data from disk instead of memory — this shouldn’t cause slowdowns.",
+  "FPS ограничивает видеокарта": "FPS is limited by the GPU",
+  "Идёт игра «{0}», видеокарта загружена на {1} — в игре это норма: посторонние программы не мешают. Больше FPS дадут настройки графики.": "“{0}” is running and the GPU is at {1} — normal in a game: no outside programs are getting in the way. Graphics settings will give more FPS.",
+  "Серьёзных причин не видно. Ниже — то, что стоит знать.": "No serious causes visible. Below is what is worth knowing.",
+  "Состояние дисков не проверено — в оценку оно не вошло, и она может быть выше настоящей.": "Disk health wasn’t checked — it isn’t in the score, so the score may be higher than it really is."
 }

@@ -126,6 +126,9 @@ public class TweakItem : Notifier
     /// <summary>Применение на несколько секунд обрывает сеть — не делать во время игры.</summary>
     public bool DropsNetwork { get; set; }
     public Func<bool> Check { get; set; }
+    /// <summary>Значения нет в реестре, а что Windows делает по умолчанию, зависит от версии и видеокарты: в счёт «не включено»
+    /// это не идёт (переключатель при этом работает как обычно).</summary>
+    public Func<bool> Unclear { get; set; }
     public Action Apply { get; set; }
     public Action Revert { get; set; }
 
