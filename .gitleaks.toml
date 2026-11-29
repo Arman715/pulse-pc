@@ -1,0 +1,12 @@
+# Проверка на пароли и ключи (gitleaks) перед пушем. Правила по умолчанию + исключения ниже.
+# Исключения — только открытые данные, которые и должны лежать в коде.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Открытый ключ проверки подписи обновлений (закрытый в репозиторий не кладётся) и алфавит кода телефона"
+regexTarget = "line"
+regexes = [
+  '''private static readonly string SigningKey[XY] = "''',
+  '''private const string KeyAlphabet = "''',
+]
