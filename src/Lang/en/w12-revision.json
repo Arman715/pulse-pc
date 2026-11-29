@@ -26,5 +26,7 @@
   "FPS ограничивает видеокарта": "FPS is limited by the GPU",
   "Идёт игра «{0}», видеокарта загружена на {1} — в игре это норма: посторонние программы не мешают. Больше FPS дадут настройки графики.": "“{0}” is running and the GPU is at {1} — normal in a game: no outside programs are getting in the way. Graphics settings will give more FPS.",
   "Серьёзных причин не видно. Ниже — то, что стоит знать.": "No serious causes visible. Below is what is worth knowing.",
-  "Состояние дисков не проверено — в оценку оно не вошло, и она может быть выше настоящей.": "Disk health wasn’t checked — it isn’t in the score, so the score may be higher than it really is."
+  "Состояние дисков не проверено — в оценку оно не вошло, и она может быть выше настоящей.": "Disk health wasn’t checked — it isn’t in the score, so the score may be higher than it really is.",
+  "Не хватало памяти: в худший момент свободно было {0:0.0} ГБ. Кроме игры, больше всего занимали: {1} — перед игрой их стоит закрыть.": "Memory ran short: at the worst moment {0:0.0} GB was free. Besides the game, the most memory was used by: {1} — worth closing them before playing.",
+  "Не хватало памяти: в худший момент свободно было {0:0.0} ГБ. Других тяжёлых программ видно не было — память заняла сама игра вместе с Windows.": "Memory ran short: at the worst moment {0:0.0} GB was free. No other heavy programs were seen — the game itself and Windows took the memory."
 }

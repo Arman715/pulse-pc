@@ -895,7 +895,8 @@ public sealed class SessionRecorder
                     // Паузы в меню, на загрузке карты и у свёрнутой игры — не перебои связи.
                     if (netStats.GapTimes.Count == netStats.Gaps && netStats.GapSecs.Count == netStats.Gaps)
                     {
-                        var inGame = SessionAnalysis.GapsInGame(recorded, netStats.GapTimes);
+                        // Пауза дольше 10 с — смена сервера, конец матча, меню: не перебой связи.
+                        var inGame = SessionAnalysis.GapsInGame(recorded, netStats.GapTimes).Where(i => netStats.GapSecs[i] <= SessionAnalysis.MaxLagGapSec).ToList();
                         session.NetGaps = inGame.Count;
                         session.NetMaxGapSec = inGame.Count > 0 ? inGame.Max(i => netStats.GapSecs[i]) : 0;
                     }
@@ -949,7 +950,9 @@ public sealed class SessionRecorder
         if (SessionAnalysis.RoughLow(s))
             notes.Add(L.F("В среднем {0:0} FPS, а самые долгие кадры (худший 1 %) — как при {1:0} FPS.", s.AvgFps, s.Low1Fps));
         if (s.MinRamGb > 0 && s.MinRamGb < SessionAnalysis.LowRamGb)
-            notes.Add(L.F("Не хватало памяти: в худший момент свободно было {0:0.0} ГБ. Перед игрой закрывайте тяжёлые программы.", s.MinRamGb));
+            notes.Add(SessionAnalysis.MemoryOthers(s) is { Length: > 0 } others
+                ? L.F("Не хватало памяти: в худший момент свободно было {0:0.0} ГБ. Кроме игры, больше всего занимали: {1} — перед игрой их стоит закрыть.", s.MinRamGb, others)
+                : L.F("Не хватало памяти: в худший момент свободно было {0:0.0} ГБ. Других тяжёлых программ видно не было — память заняла сама игра вместе с Windows.", s.MinRamGb));
         if (s.Dips is { Count: > 0 })
         {
             var main = s.Dips.GroupBy(d => d.Cause).OrderByDescending(g => g.Count()).First();

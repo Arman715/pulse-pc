@@ -58,7 +58,7 @@ public static class SampleChecks
                     string who = $"{was.Game} {was.Start:dd.MM HH:mm}";
                     // Записи по нынешним правилам пересмотр не трогает: иначе каждый запуск менял бы старые отчёты.
                     if (was.Rules >= SessionAnalysis.RulesVersion)
-                        Check($"{who}: пересмотр по тем же правилам ничего не меняет", Brief(was) == Brief(now), $"было {Brief(was)}, стало {Brief(now)}");
+                        Check($"{who}: пересмотр по тем же правилам не меняет цифр", Brief(was) == Brief(now), $"было {Brief(was)}, стало {Brief(now)}");
                     // Владелец: «пишет предел температуры, а у нас 46/59/74 °C» — ни в одной игре видеокарта в предел не упиралась.
                     Check($"{who}: нет «предела температуры» (подтверждено владельцем: ни в одной игре не было)",
                         !(now.GpuThermalLimitPct >= SessionAnalysis.ThrottleNotePct) && !(now.GpuTempSignalPct >= SessionAnalysis.ThrottleNotePct)
@@ -72,6 +72,18 @@ public static class SampleChecks
                     Check("PUBG 25.11: просадок не больше 8 (было 21, из них 13 — лобби)", (pubg.Dips?.Count ?? 0) <= 8, $"{pubg.Dips?.Count}");
                 }
                 else Check("PUBG 25.11 есть среди образцов", false);
+
+                // Ответы владельца 29.11.
+                GameSession At(string game, string start) => again.FirstOrDefault(x => x.Game.StartsWith(game) && x.Start.ToString("yyyy-MM-dd HH:mm") == start);
+                // «VALORANT 28.11: лагов не было» — 11 пауз за 48 минут и одна на 174,6 с (смена сервера) не перебои связи.
+                if (At("VALORANT", "2026-11-28 21:28") is { } val)
+                    Check("VALORANT 28.11: нет «данные от сервера прерывались» (владелец: лагов не было)", !SessionAnalysis.NetTrouble(val), $"{val.NetGaps} пауз, до {val.NetMaxGapSec} с");
+                else Check("VALORANT 28.11 есть среди образцов", false);
+                // «FragPunk: ничего не было открыто» — память заняла сама игра, совета закрыть программы нет.
+                foreach (var fp in new[] { At("FragPunk", "2026-11-25 00:53"), At("FragPunk", "2026-11-23 00:07") }.Where(x => x != null))
+                    Check($"FragPunk {fp.Start:dd.MM}: память заняла сама игра — некого закрывать (владелец: ничего не было открыто)", SessionAnalysis.MemoryOthers(fp) == null);
+                // PUBG 25.11: во время игры были открыты две программы на 3,5 и 2 ГБ — тут совет закрыть их по делу.
+                if (pubg != null) Check("PUBG 25.11: при нехватке памяти названы другие программы", SessionAnalysis.MemoryOthers(pubg) is { Length: > 0 });
             }
 
             // ---------- сырые записи с ожиданиями
@@ -118,5 +130,5 @@ public static class SampleChecks
     }
 
     private static string Brief(GameSession s) =>
-        FormattableString.Invariant($"FPS {s.AvgFps:0.0}/{s.Low1Fps:0.0}, плавность {s.Smoothness}, просадок {s.Dips?.Count ?? 0}, лобби {s.LowInMenus}, выводов {s.Notes?.Count ?? 0}");
+        FormattableString.Invariant($"FPS {s.AvgFps:0.0}/{s.Low1Fps:0.0}, плавность {s.Smoothness}, просадок {s.Dips?.Count ?? 0}, лобби {s.LowInMenus}");
 }

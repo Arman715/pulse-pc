@@ -736,8 +736,48 @@ public static class SessionAnalysis
 
     /// <summary>Обрывы связи с сервером игры: не меньше пяти, не реже одного за 10 минут и хотя бы один дольше 0,5 с. Пара пауз
     /// по 0,3 с за вечер (смена карты, лобби) — обычное дело.</summary>
-    public static bool NetTrouble(GameSession s) =>
-        s?.NetGaps is int n && n >= 5 && n >= Math.Min(10, s.Duration.TotalMinutes / 10) && !(s.NetMaxGapSec < 0.5);
+    /// <summary>Пауза данных от сервера дольше этого — не «телепорт», а смена сервера, конец матча или меню.</summary>
+    public const double MaxLagGapSec = 10;
+
+    /// <summary>
+    /// Перебои связи с сервером игры. Владелец (VALORANT 28.11): «лагов не было», а отчёт писал «прерывались 11 раз, самая долгая
+    /// пауза — 174,6 с» — три минуты тишины это смена сервера между матчами, а 10 пауз за 48 минут игрок не заметил.
+    /// Паузы от секунды заметны («телепорты») — хватает пяти и одной на 10 минут, как раньше. Короткие (до секунды) игрок
+    /// не замечает, если они не идут чаще одной за 3 минуты. Если в записи есть пауза дольше 10 с, неизвестно, какие из
+    /// остальных длинные, и порог строже — одна в минуту.
+    /// </summary>
+    public static bool NetTrouble(GameSession s)
+    {
+        if (s?.NetGaps is not int n || n < 5 || s.NetMaxGapSec < 0.5) return false;
+        double minutes = s.Duration.TotalMinutes, perMin = n / Math.Max(1, minutes);
+        if (s.NetMaxGapSec > MaxLagGapSec) return perMin >= 1;
+        if (s.NetMaxGapSec >= 1 && n >= Math.Min(10, minutes / 10)) return true;
+        return perMin >= 1 / 3.0;
+    }
+
+    /// <summary>
+    /// Кто, кроме игры, занимал память при её нехватке (из разбора просадок «память»); null — не видно. Владелец (FragPunk 25.11):
+    /// «ничего не было открыто» — и совет «закрывайте тяжёлые программы» там был неверен: память заняла сама игра.
+    /// </summary>
+    public static string MemoryOthers(GameSession s)
+    {
+        if (s?.Dips == null) return null;
+        var tails = new List<string> { " Больше всего занимали: " };
+        try
+        {
+            string t = L.F("Свободной памяти оставалось {0:0.0} ГБ. Больше всего занимали: {1}.", 0.0, "\u0001");
+            int k = t.IndexOf('\u0001'), dot = k > 0 ? t.LastIndexOf(". ", k, StringComparison.Ordinal) : -1;
+            if (dot >= 0) tails.Add(t[(dot + 1)..k]);
+        }
+        catch { }
+        foreach (var d in s.Dips.Where(d => d?.Cause == "ram" && !string.IsNullOrEmpty(d.Detail)))
+            foreach (var tail in tails.Distinct())
+            {
+                int i = d.Detail.IndexOf(tail, StringComparison.Ordinal);
+                if (i >= 0) return d.Detail[(i + tail.Length)..].TrimEnd('.', ' ');
+            }
+        return null;
+    }
 
     /// <summary>Номера пауз сервера, которые пришлись на саму игру, а не на меню, загрузку или свёрнутое окно.</summary>
     public static List<int> GapsInGame(List<SessionSample> samples, List<DateTime> gaps)
