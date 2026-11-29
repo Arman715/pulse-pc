@@ -104,6 +104,31 @@ internal static class ReportTruthTest
         return (s, p.X, r);
     }
 
+    /// <summary>
+    /// Игра с просадками известной причины — для меры качества «разума» (MindChecks): каждые 70 замеров на 2 замера в самой игре
+    /// подмешивается одна и та же беда. truth: ram, disk, heat, power, cpu, gpu, scene (игра сама рисует меньше), noise (FPS упал,
+    /// датчики ничего не показали).
+    /// </summary>
+    internal static GameSession Labeled(int seed, string truth)
+    {
+        var p = Healthy(new Random(seed), 15);
+        Action hit = truth switch
+        {
+            "ram" => () => { box.Fps = 28; box.RamAvail = 0.4; box.PagesIn = 9000; },
+            "disk" => () => { box.Fps = 25; box.DiskBusy = 100; box.GameIoMBs = 150; box.Gpu = 40; box.RamAvail = 6; },
+            "heat" => () => { box.Fps = 50; box.LimitThermal = true; box.GpuTemp = 88; box.GpuClock *= 0.8; box.Gpu = 97; },
+            "power" => () => { box.Fps = 50; box.LimitHardware = true; box.GpuClock = 600; box.Gpu = 95; },
+            "cpu" => () => { box.Fps = 45; box.MaxCore = 100; box.Cpu = 92; box.Gpu = 55; },
+            "gpu" => () => { box.Fps = 55; box.Gpu = 99; },
+            "scene" => () => { box.Fps = 30; box.Gpu = 18; box.Cpu = 12; box.MaxCore = 30; box.DiskBusy = 3; box.GameIoMBs = 0.5; box.PagesIn = 20; box.LimitThermal = false; box.LimitHardware = false; },
+            _ => () => { box.Fps = 40; },
+        };
+        // «Тяжёлая сцена» — только в игре, где видеокарта обычно не у предела: иначе разница не видна никому.
+        if (truth == "gpu") for (int i = 0; i < p.X.Count; i++) { box = p.X[i]; if (box.Gpu > 85) box.Gpu = 70; box.LimitPower = false; p.X[i] = box; }
+        Each(p, i => i % 70 is 0 or 1 && i > 60 && i < p.X.Count - 30, hit);
+        return Build(p);
+    }
+
     private static (GameSession S, FpsResult R) Inputs(Play p)
     {
         // Кадры — через тот же разбор, что и настоящие (FpsCapture), по FPS из замеров и с долгими кадрами из списка.

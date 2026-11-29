@@ -76,7 +76,7 @@ public static class ProcessMemory
 }
 
 /// <summary>Разбор записанной сессии: просадки FPS, что ограничивало игру, снижения частот.</summary>
-public static class SessionAnalysis
+public static partial class SessionAnalysis
 {
     private const double Step = 1.5;     // секунд между замерами
 
@@ -115,6 +115,8 @@ public static class SessionAnalysis
             s.MinRamGb = Enumerable.Range(0, focusedRam.Count - 2).Min(i => Math.Max(focusedRam[i], Math.Max(focusedRam[i + 1], focusedRam[i + 2])));
         else if (focusedRam.Count > 0) s.MinRamGb = focusedRam.Min();
         s.Dips = FindDips(samples, memoryAtSample, netGaps ?? new List<DateTime>());
+        // «Разум» в теневом режиме: считает рядом, на экран не идёт (SessionMind.cs).
+        try { s.Mind = Judge(samples, s.Dips, netGaps); s.MindRules = MindVersion; } catch (Exception ex) { Log.Error("разум: просадки", ex); }
         s.Rules = RecordedRules;
     }
 

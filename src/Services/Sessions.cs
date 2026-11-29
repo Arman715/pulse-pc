@@ -298,6 +298,10 @@ public class GameSession
 
     // Разбор сессии (есть у сессий, записанных начиная с 18.11.2026).
     public List<FpsDip> Dips { get; set; }
+    /// <summary>«Разум» по каждой просадке — теневой режим: версии, улики, вывод (SessionAnalysis.Judge). На экран пока не идёт.</summary>
+    public List<MindVerdict> Mind { get; set; }
+    /// <summary>Версия «разума», которым посчитано Mind (0 — не считалось).</summary>
+    public int MindRules { get; set; }
     public double? BoundGpuPct { get; set; }
     public double? BoundCpuPct { get; set; }
     public double? BoundOtherPct { get; set; }
@@ -904,6 +908,10 @@ public sealed class SessionRecorder
             }
             try { SessionAnalysis.Apply(session, recorded, baseGhz, memory, netStats?.GapTimes); }
             catch (Exception ex) { Log.Error("разбор сессии " + session.Game, ex); }
+            // Теневой режим «разума»: что он думает о каждой просадке рядом со старым разбором — только в журнал.
+            if (session.Mind is { Count: > 0 } mind)
+                Log.Info($"разум (тень), {session.Game}: просадок {mind.Count}, совпало со старым {mind.Count(m => m.Cause == m.Old)}; "
+                         + string.Join(", ", mind.Where(m => m.Cause != m.Old).Take(8).Select(m => $"{m.At:HH:mm:ss} {m.Old}→{m.Cause} ({m.Level})")));
             try { SessionAnalysis.ApplyFrames(session, result, recorded); }
             catch (Exception ex) { Log.Error("время кадров " + session.Game, ex); }
             try { SessionCulprits.Apply(session, recorded, result); }
