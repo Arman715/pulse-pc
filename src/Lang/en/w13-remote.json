@@ -104,5 +104,7 @@
   "таймер отменён": "timer cancelled",
   "«{0}» хочет управлять компьютером. Разрешить можно в разделе «Пульт с телефона».": "“{0}” wants to control the computer. You can allow it in the Phone remote section.",
   "Управление с телефона выключено. Включите его на компьютере: «Система» → «Пульт с телефона».": "Remote control is off. Turn it on at the computer: System → Phone remote.",
-  "Пульт с телефона": "Phone remote"
+  "Пульт с телефона": "Phone remote",
+  "Для приложения на Android": "For the Android app",
+  "Если на телефоне стоит приложение «Пульт Пульс ПК», этот код откроет пульт сразу в нём. В приложении есть и кнопка «Включить компьютер» — когда он выключен или спит.": "If the Pulse PC Remote app is on your phone, this code opens the remote right in it. The app also has a “Turn on the computer” button for when it is off or asleep."
 }

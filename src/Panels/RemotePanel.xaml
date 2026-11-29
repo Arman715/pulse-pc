@@ -58,6 +58,18 @@
                                  FontFamily="{StaticResource Din}" FontSize="13" TextWrapping="Wrap" AutomationProperties.Name="Адрес пульта"/>
                     </StackPanel>
                 </Border>
+                <StackPanel x:Name="AppBlock" Visibility="Collapsed">
+                    <local:SectionHead Title="Для приложения на Android"/>
+                    <Border Style="{StaticResource PkCard}">
+                        <StackPanel>
+                            <Border x:Name="AppQrFrame" CornerRadius="6" ClipToBounds="True" HorizontalAlignment="Left" Margin="0,0,0,10">
+                                <p:QrView x:Name="AppQr"/>
+                            </Border>
+                            <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                       Text="Если на телефоне стоит приложение «Пульт Пульс ПК», этот код откроет пульт сразу в нём. В приложении есть и кнопка «Включить компьютер» — когда он выключен или спит."/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </StackPanel>
         </p:ToolsSplit>
     </StackPanel>

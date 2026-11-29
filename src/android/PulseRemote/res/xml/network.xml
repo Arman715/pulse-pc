@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Компьютер в домашней сети отвечает по http (сертификата у него нет). Разрешено только это: сам пульт ходит лишь на
+     сохранённый адрес компьютера, а всё остальное открывает в браузере. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

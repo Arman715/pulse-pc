@@ -1,0 +1,18 @@
+promo/
+design/
+dist/
+obj/
+bin/
+app/
+ios/
+screenshots/
+third-party/
+signing/
+Assets/
+Lang/
+bot/media/
+**/node_modules/
+*.zip
+
+# Пульт для Android: сборка
+android/PulseRemote/out/

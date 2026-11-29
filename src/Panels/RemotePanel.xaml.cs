@@ -126,6 +126,10 @@ public partial class RemotePanel : UserControl, ISystemPanel
             var code = url.Length > 0 ? QrCode.Encode(url) : null;
             Qr.Matrix = code;
             QrFrame.Visibility = code != null ? Visibility.Visible : Visibility.Collapsed;
+            // Код для приложения: тот же адрес со схемой pulsepc:// — камера Android откроет сразу приложение.
+            var appCode = url.Length > 0 ? QrCode.Encode("pulsepc://" + url["http://".Length..]) : null;
+            AppQr.Matrix = appCode;
+            AppBlock.Visibility = appCode != null ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
