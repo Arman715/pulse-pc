@@ -184,6 +184,7 @@ public static class SystemSections
         Section("ПРИБОРЫ", "Совет по апгрейду", "UpgradePanel"),
         Section("ПРИБОРЫ", "Электричество", "PowerCostPanel"),
         Section("ПРИБОРЫ", "Панель на телефоне", "PhonePanel"),
+        Section("ПРИБОРЫ", "Пульт с телефона", "RemotePanel"),
         Section("ПРИБОРЫ", "Замер до и после", "BenchPanel"),
         Section("ПРОЧЕЕ", "Язык · Language", "LanguagePanel"),
         Section("ПРОЧЕЕ", "Обновление программы", "VersionsPanel"),
@@ -192,7 +193,7 @@ public static class SystemSections
 
     private static readonly string[] Services =
     {
-        "PowerAuto", "UpdateGuard", "MemoryBoost", "DisplayCheck", "InputTuning", "AudioDevices", "GpuDriver", "NvidiaProfiles", "FanControl",
+        "PowerAuto", "Remote", "UpdateGuard", "MemoryBoost", "DisplayCheck", "InputTuning", "AudioDevices", "GpuDriver", "NvidiaProfiles", "FanControl",
         "VisualFx", "Pagefile", "VersionCheck", "UpgradeAdvisor", "PowerCost", "PhoneServer", "Bench",
         // Версия 1.5: службы подключаются по имени, отсутствующая просто пропускается.
         "HardwareChecks", "StabilityChecks", "LaptopCheck", "ProgramsList", "GameFinder", "HealthScore", "NetDiag",

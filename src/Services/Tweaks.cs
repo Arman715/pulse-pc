@@ -571,6 +571,10 @@ public static class GameApps
         return result;
     }
 
+    /// <summary>Программа из списка известных тяжёлых (браузеры и подобные) — её можно закрыть и с пульта.</summary>
+    public static bool Known(GameAppItem item) =>
+        item != null && Targets.Any(t => string.Join("|", t.Procs) == item.ProcessName);
+
     public static List<GameAppItem> Scan()
     {
         var list = new List<GameAppItem>();

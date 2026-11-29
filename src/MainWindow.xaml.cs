@@ -99,6 +99,8 @@ public partial class MainWindow : Window
         tray.ShowRequested += ShowFromTray;
         tray.ExitRequested += () => { exiting = true; Close(); };
         tray.SettingsChanged += ApplyFpsSetting;
+        // Пульт с телефона переключает запись FPS тем же путём, что меню у часов.
+        Services.Remote.SetRecordFps = on => { settings.RecordFps = on; settings.Save(); ApplyFpsSetting(); };
         alerts = new Alerts(tray, settings);
         ApplyFpsSetting();
         history.Load();

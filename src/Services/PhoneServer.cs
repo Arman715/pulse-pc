@@ -688,13 +688,53 @@ public static class PhoneServer
                 if (parts.Length != 3 || !parts[2].StartsWith("HTTP/1.", StringComparison.Ordinal))
                 { await Send(stream, 400, "Bad Request", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Непонятный запрос.")), false, timeout.Token); return; }
 
-                bool head = parts[0] == "HEAD";
-                if (parts[0] != "GET" && !head)
-                { await Send(stream, 405, "Method Not Allowed", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Страница только для чтения.")), false, timeout.Token, "Allow: GET, HEAD\r\n"); return; }
-
+                bool head = parts[0] == "HEAD", post = parts[0] == "POST";
                 string path = parts[1];
                 int query = path.IndexOf('?');
                 if (query >= 0) path = path[..query];
+
+                // Пульт (Remote): свои адреса после ключа — r, pair, pair/<номер>, b, apps, a. Только они принимают POST;
+                // команды требуют ключ телефона в заголовке X-Pulse-Token, а всё решает Remote.Handle.
+                string prefix = "/" + key + "/";
+                string sub = path.Length > prefix.Length && Same(path[..prefix.Length], prefix) ? path[prefix.Length..] : null;
+                bool pult = sub is "r" or "pair" or "b" or "apps" or "a" || (sub != null && System.Text.RegularExpressions.Regex.IsMatch(sub, "^pair/[0-9a-f]{16}$"));
+                if (pult && (parts[0] == "GET" || post))
+                {
+                    string headers = Encoding.ASCII.GetString(buffer, 0, end);
+                    string Header(string name)
+                    {
+                        foreach (var line in headers.Split("\r\n"))
+                            if (line.StartsWith(name + ":", StringComparison.OrdinalIgnoreCase)) return line[(name.Length + 1)..].Trim();
+                        return "";
+                    }
+                    string body = "";
+                    if (post)
+                    {
+                        if (!int.TryParse(Header("Content-Length"), out int len) || len < 0 || len > MaxRequestBytes)
+                        { await Send(stream, 413, "Payload Too Large", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Запрос слишком длинный.")), false, timeout.Token); return; }
+                        var payload = new byte[len];
+                        int have = Math.Min(len, length - (end + 4));
+                        Array.Copy(buffer, end + 4, payload, 0, have);
+                        while (have < len)
+                        {
+                            int read = await stream.ReadAsync(payload.AsMemory(have, len - have), timeout.Token);
+                            if (read == 0) return;
+                            have += read;
+                        }
+                        body = Encoding.UTF8.GetString(payload);
+                    }
+                    string ip = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?";
+                    var reply = await Task.Run(() => Remote.Handle(parts[0], sub, Header("X-Pulse-Token"), body, ip), timeout.Token);
+                    lock (clients) { clients[ip] = DateTime.UtcNow; lastRequest = DateTime.Now; }
+                    string reason = reply.Code switch { 200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 429 => "Too Many Requests", _ => "Error" };
+                    string extraHeaders = sub == "r"
+                        ? "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'\r\nCache-Control: no-store\r\n"
+                        : "Cache-Control: no-store\r\n";
+                    await Send(stream, reply.Code, reason, reply.Type, reply.Body, false, timeout.Token, extraHeaders);
+                    return;
+                }
+                if (parts[0] != "GET" && !head)
+                { await Send(stream, 405, "Method Not Allowed", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Страница только для чтения.")), false, timeout.Token, "Allow: GET, HEAD\r\n"); return; }
 
                 // Адрес сверяется целиком и за постоянное время; путь никогда не превращается в имя файла.
                 bool page = Same(path, "/" + key + "/") || Same(path, "/" + key);
