@@ -765,7 +765,7 @@ public static class SessionAnalysis
         var tails = new List<string> { " Больше всего занимали: " };
         try
         {
-            string t = L.F("Свободной памяти оставалось {0:0.0} ГБ. Больше всего занимали: {1}.", 0.0, "\u0001");
+            string t = L.F("Свободной памяти оставалось {0:0.0} ГБ. Больше всего занимали: {1}.", 0.0, "\u0001");
             int k = t.IndexOf('\u0001'), dot = k > 0 ? t.LastIndexOf(". ", k, StringComparison.Ordinal) : -1;
             if (dot >= 0) tails.Add(t[(dot + 1)..k]);
         }
