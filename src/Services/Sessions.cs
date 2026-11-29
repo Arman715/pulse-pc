@@ -1118,7 +1118,7 @@ public static class SessionStore
     /// Сессии, записанные до 1.5.1, могли содержать ложные выводы («не хватало памяти» при достатке свободной, «нагрев» при 70 °C
     /// или по сигналу питания). Исправляем их при чтении (в памяти; файл перезапишется при следующей записи сессии).
     /// </summary>
-    private static void RepairOld(List<GameSession> list)
+    internal static void RepairOld(List<GameSession> list)
     {
         // Пустые записи («null» в файле, правка вручную) отчёт и списки не переварили бы — их просто нет.
         list.RemoveAll(s => s == null);

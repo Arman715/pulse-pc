@@ -42,6 +42,10 @@
     <!-- Шрифты стилей (SIL Open Font License 1.1, тексты лицензий встроены рядом): Press Start 2P, Russo One, Unbounded, Oswald. -->
     <Resource Include="Styles\Fonts\*.ttf" />
     <EmbeddedResource Include="Styles\Fonts\*-OFL.txt" LogicalName="fonts.%(Filename).txt" />
+    <!-- Образцы настоящих игр для самопроверки (план надёжности, шаг 4): итоги сессий без личного (сервер, программы, заметки)
+         и сырые записи .pulsegame.gz с ожиданиями .expect.json — «что обязано и не обязано найтись». -->
+    <EmbeddedResource Include="Samples\*.json.gz" LogicalName="samples.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Samples\raw\*.pulsegame.gz;Samples\raw\*.expect.json" LogicalName="samples.raw.%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>
