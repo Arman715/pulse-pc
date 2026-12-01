@@ -22,6 +22,8 @@ public partial class MainWindow
     }
 
     private readonly List<SystemSection> sections = new();
+    private List<SystemSection> allSections = new();
+    private System.Windows.Data.ListCollectionView sectionsView;
     private PanelHost panelHost;
     private volatile LiveData live = new();
     private volatile IReadOnlyList<GameSession> sessionSnapshot = Array.Empty<GameSession>();
@@ -48,20 +50,27 @@ public partial class MainWindow
             Open = target => OnUi(() => OpenTarget(target)),
         };
 
-        sections.AddRange(SystemSections.Build());
+        // Разделы выключенных модулей не показываются (раздел «Модули программы»).
+        allSections = SystemSections.Build().ToList();
+        sections.AddRange(allSections.Where(s => !Modules.SectionHidden(settings, s.Title)));
         // Автозагрузка была отдельной вкладкой; её разметка лежит в окне и переносится в раздел.
         StartupHolder.Children.Remove(StartupBody);
         sections.Insert(sections.FindIndex(s => s.Group == "WINDOWS"), new SystemSection
         {
-            Group = "WINDOWS", Title = "Автозагрузка", Create = () => StartupBody,
+            Group = "WINDOWS", Title = "Автозагрузка", Create = () => { Panels.SelfAutostart.Attach(StartupBody); return StartupBody; },
             Shown = () => { if (!startupLoaded) LoadStartup(); },
         });
         var view = new System.Windows.Data.ListCollectionView(sections);
         view.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(SystemSection.Group)));
         SysList.ItemsSource = view;
+        sectionsView = view;
+        Modules.Changed += id => OnUi(() => SyncInstantSections(id));
 
         // Службы разделов: подписка на начало и конец игры, возврат временных изменений после сбоя.
         SystemSections.InitServices(panelHost);
+        // Запрос телефона на управление — окно «Разрешить» с кодом поверх всех, даже когда окно программы свёрнуто к часам.
+        PhonePairWindow.Watch(panelHost);
+        Remote.WindowShown = () => Dispatcher.Invoke(() => !Hidden, System.Windows.Threading.DispatcherPriority.Send, System.Threading.CancellationToken.None, TimeSpan.FromMilliseconds(300));
     }
 
     /// <summary>Снимок показаний для разделов и панели на телефоне (вызывается на каждом такте).</summary>
@@ -115,6 +124,8 @@ public partial class MainWindow
             // «comp:Cpu» (Gpu, Ram, Storage, Board) — подробный вид детали на «Обзоре».
             case "comp" when Enum.TryParse(name, out Comp c): OpenComp(c); break;
             case "theme": ShowThemePicker(); break;
+            case "scan": ShowScan(); break;                                                       // «Осмотреть» из капсулы и из справки
+            case "whyslow": WhySlow_Click(this, new RoutedEventArgs()); break;
             // служебные снимки: наведение на деталь общего вида, на часть детали, кнопка анимации
             case "hover" when Enum.TryParse(name, out PulsePC.Blueprint.Part hp): OnPartHovered(hp); break;
             case "hot": StyledScene.DebugHot(name); break;
@@ -127,12 +138,45 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// Модуль, который включается без перезапуска («Время в программах»), переключили: его раздел сразу появляется в списке
+    /// (на своём месте) или пропадает из него. Остальные модули меняют список после перезапуска — об этом говорит их раздел.
+    /// </summary>
+    private void SyncInstantSections(string id)
+    {
+        if (id != Modules.AppTime || sectionsView == null) return;
+        bool changed = false;
+        foreach (var s in allSections.Where(x => Modules.All.Any(m => m.Id == id && m.Sections.Contains(x.Title))))
+        {
+            bool hide = Modules.SectionHidden(settings, s.Title);
+            if (!hide && !sections.Contains(s))
+            {
+                // Место по исходному порядку: перед первым видимым разделом, который в полном списке стоит после него.
+                int order = allSections.IndexOf(s);
+                int at = sections.FindIndex(x => allSections.IndexOf(x) > order);
+                sections.Insert(at < 0 ? sections.Count : at, s);
+                changed = true;
+            }
+            else if (hide && sections.Contains(s) && !ReferenceEquals(SysList.SelectedItem, s))
+            {
+                sections.Remove(s);
+                changed = true;
+            }
+        }
+        if (changed) sectionsView.Refresh();
+    }
+
     /// <summary>Открыть вкладку «Система» на нужном разделе (из уведомлений и подсказок).</summary>
     private void ShowSystemSection(string title)
     {
         SelectTab(PgSystem);
         var s = sections.FirstOrDefault(x => x.Title == title);
-        if (s != null) SysList.SelectedItem = s;
+        if (s != null)
+        {
+            SysList.SelectedItem = s;
+            // Переход по ссылке со страницы: выбранный раздел может быть ниже видимой части списка — показать его.
+            try { SysList.ScrollIntoView(s); } catch { }
+        }
     }
 
     private void SysList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -168,6 +212,8 @@ public static class SystemSections
         Section("ИГРА", "Обновления Windows", "UpdatesPanel"),
         Section("ИГРА", "Память в игре", "MemoryPanel"),
         Section("ИГРА", "Монитор", "DisplayPanel"),
+        // 1.6: что сделать при запуске игры и вернуть после (второй монитор, частота, экран).
+        Section("ИГРА", "Сценарии", "ScenariosPanel"),
         Section("ИГРА", "Клавиатура и мышь", "InputPanel"),
         Section("ИГРА", "Звук", "SoundPanel"),
         Section("ИГРА", "Оверлей", "OverlayPanel"),
@@ -179,14 +225,19 @@ public static class SystemSections
         Section("WINDOWS", "Оформление", "VisualPanel"),
         Section("WINDOWS", "Файл подкачки", "PagefilePanel"),
         Section("WINDOWS", "Драйверы", "DriversPanel"),
+        // 1.6: проверка и исправление дисков средствами Windows (просьба 29.11.2026).
+        Section("WINDOWS", "Проверка дисков", "DisksPanel"),
         Section("WINDOWS", "Установленные программы", "ProgramsPanel"),
         Section("ПРИБОРЫ", "Ноутбук", "LaptopPanel", onlyIf: "LaptopCheck"),
         Section("ПРИБОРЫ", "Совет по апгрейду", "UpgradePanel"),
         Section("ПРИБОРЫ", "Электричество", "PowerCostPanel"),
-        Section("ПРИБОРЫ", "Панель на телефоне", "PhonePanel"),
-        Section("ПРИБОРЫ", "Пульт с телефона", "RemotePanel"),
+        // 1.6: «Панель на телефоне» и «Пульт с телефона» — один раздел и одна страница на телефоне.
+        Section("ПРИБОРЫ", "Телефон", "PhoneSuitePanel"),
         Section("ПРИБОРЫ", "Замер до и после", "BenchPanel"),
+        Section("ПРИБОРЫ", "Время в программах", "AppTimePanel"),
         Section("ПРОЧЕЕ", "Язык · Language", "LanguagePanel"),
+        Section("ПРОЧЕЕ", "Модули программы", "ModulesPanel"),
+        Section("ПРОЧЕЕ", "Капсула", "CapsulePanel"),
         Section("ПРОЧЕЕ", "Обновление программы", "VersionsPanel"),
         Section("ПРОЧЕЕ", "Состояние программы", "StatusPanel"),
     }.Where(s => s != null).ToList();
@@ -200,6 +251,10 @@ public static class SystemSections
         "Overlay", "DeviceBattery",
         // Версия 1.6: подсветка (ставит выбранный цвет при запуске, только если пользователь это включил).
         "Lighting",
+        // 1.6: сценарии при запуске игры и время в программах.
+        "GameScenario", "AppTime",
+        // 1.6: капсула у края экрана.
+        "Capsule",
     };
 
     // Пока разделы пишутся, они подключаются по имени: отсутствующий раздел показывает заглушку, а не ломает сборку.
@@ -234,6 +289,7 @@ public static class SystemSections
     {
         foreach (var name in Services)
         {
+            if (Modules.ServiceSkipped(host.Settings, name)) { Log.Info("модуль выключен, служба не запускается: " + name); continue; }
             try
             {
                 var type = typeof(SystemSections).Assembly.GetType("PulsePC.Services." + name);

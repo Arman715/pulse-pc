@@ -1,0 +1,196 @@
+/* Пульс ПК — редактор раскладки на ПК (план 3): обвязка в цветах программы (макет телефон-вкладки.html, «Раскладка»).
+ * Три карточки: плитки по группам со значками │ телефон на чертёжной сетке, страницы-метки под ним │ «Выбранная плитка».
+ * Цвета — переменные темы программы: окно программы (PhoneEditorHost) передаёт их по мосту WebView2 при открытии и при смене
+ * темы или стиля (editor.js: theme); ниже — тёмные значения по умолчанию для запасного режима «в браузере».
+ * Сам телефон (фрейм phone.html, panel.css) не перекрашивается: он в виде «Стойки», как на настоящем телефоне.
+ * Шрифты программы: Segoe UI Variable — текст, Cascadia Mono — размеры. */
+:root{
+  --base:#1C1B19;--raised:#24231F;--line:#3E3B35;
+  --ink1:#EEE9DF;--ink2:#CBC4B7;--ink3:#9E978B;--ink4:#6E685E;
+  --accent:#E2583B;--good:#5BC98A;--warn:#DDA24B;--bad:#EC6479;
+  /* производные — из тех же переменных, поэтому следуют теме сами */
+  --track:color-mix(in srgb,var(--ink1) 7%,var(--raised));
+  --lineS:color-mix(in srgb,var(--line) 55%,var(--ink3));
+  --warnT:color-mix(in srgb,var(--warn) 16%,var(--base));
+  --badT:color-mix(in srgb,var(--bad) 16%,var(--base));
+  --gridMinor:color-mix(in srgb,var(--line) 42%,var(--base));
+  --gridMajor:color-mix(in srgb,var(--line) 85%,var(--base));
+  /* цвета групп плиток — те же, что у плиток «Стойки» на телефоне */
+  --sys:#2B2C29;--snd:#30362A;--run:#3B3732;--mus:#3A2F21;--live:#6A2717;--obs:#3A2521;--etc:#2A2F31;
+  --ui:'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;--disp:'Segoe UI Variable Display','Segoe UI',system-ui,sans-serif;
+  --mono:'Cascadia Mono',Consolas,monospace;
+  color-scheme:dark;
+}
+:root.light{color-scheme:light}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--base);color:var(--ink1);font-family:var(--ui);overflow:hidden;-webkit-font-smoothing:antialiased}
+[hidden]{display:none!important}
+svg.defs{position:absolute;width:0;height:0;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+*{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+
+.ed{position:absolute;inset:0;padding:12px 24px 16px;display:flex;flex-direction:column}
+
+/* шапка (в браузере): строка о телефоне, сообщение, выбор телефона */
+.head{display:flex;align-items:center;gap:14px;min-height:34px;flex:none;margin-bottom:12px}
+.verd{font:400 13.5px/20px var(--ui);color:var(--ink2);margin:0;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.verd b{font-weight:600;color:var(--ink1)}
+.msg{margin:0;font:400 13px/18px var(--ui);color:var(--ink1);background:var(--warnT);border-left:2px solid var(--warn);padding:5px 10px;white-space:nowrap;border-radius:0 4px 4px 0}
+.msg.bad{background:var(--badT);border-left-color:var(--bad)}
+.fld{height:30px;border:1px solid var(--line);background:var(--base);display:flex;align-items:center;gap:8px;padding:0 10px;font:400 13px/1 var(--ui);color:var(--ink1);border-radius:4px;min-width:0}
+.fld svg{width:14px;height:14px;color:var(--ink3);flex:none}
+.fld .chev{margin-left:auto;width:12px;height:12px;color:var(--ink2)}
+.fld input,.fld select{border:0;background:transparent;outline:0;padding:0;min-width:0;flex:1;height:100%;font:400 13px/1 var(--ui)}
+.fld select option{background:var(--raised);color:var(--ink1)}
+.fld input::placeholder,input.fld::placeholder{color:var(--ink4);opacity:1}
+input.fld{width:100%;outline:0}
+input.fld.sm{font-size:12.5px}
+.fld:focus-within,input.fld:focus{border-color:var(--ink3)}
+.dev{width:230px;margin-left:auto;flex:none;position:relative;cursor:pointer;background:var(--raised)}
+.dev select{appearance:none;-webkit-appearance:none;cursor:pointer;padding-right:18px;margin-right:-22px;position:relative;z-index:1}
+
+/* В окне программы выбор телефона и поворот — строка WPF над редактором; сообщение всплывает над сеткой. */
+.hosted .ed{padding:0 1px 1px}
+.hosted .verd,.hosted .dev,.hosted #rotate{display:none!important}
+.hosted .head{position:absolute;top:10px;left:0;right:0;justify-content:center;min-height:0;margin:0;z-index:30;pointer-events:none}
+.hosted .head .msg{pointer-events:auto;box-shadow:0 6px 18px rgba(0,0,0,.25)}
+
+/* три карточки: плитки │ телефон на сетке │ выбранная плитка */
+.cols{display:flex;gap:12px;flex:1;min-height:0}
+.colx{min-width:0;min-height:0}
+.card{background:var(--raised);border:1px solid var(--line);border-radius:6px}
+.hd{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0 0 10px}
+.hd .h1{font:600 12.5px/16px var(--ui);color:var(--ink2);white-space:nowrap}
+.hd .note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.lbl{display:block;font:400 12.5px/16px var(--ui);color:var(--ink3);margin:0 0 5px}
+.note{font:400 12px/16px var(--ui);color:var(--ink3);margin:0}
+.note.ink{color:var(--ink2)}
+
+/* слева: плитки по группам, со значками и поиском */
+.lib{width:214px;flex:none;display:flex;flex-direction:column;padding:12px 10px 0 12px}
+.lib .find{margin:0 2px 8px 0;flex:none}
+.list{overflow-y:auto;overflow-x:hidden;flex:1;min-height:0;padding:0 2px 12px 0}
+.list .lbl{font-size:11.5px;color:var(--ink4);margin:10px 0 6px}
+.list .lbl:first-child{margin-top:2px}
+.trow2{display:flex;align-items:center;gap:9px;height:30px;font:400 12.5px/1 var(--ui);color:var(--ink2);background:var(--base);border:1px solid var(--line);border-radius:4px;
+  padding:0 8px;margin-bottom:5px;cursor:grab;user-select:none;white-space:nowrap}
+.trow2 > span:first-of-type{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.trow2 svg{width:16px;height:16px;flex:none;color:var(--ink3)}
+.trow2 .sz{margin-left:auto;font:400 10px/1 var(--mono);color:var(--ink4);flex:none;display:none}
+.trow2:hover .sz{display:inline}
+.trow2:hover,.trow2.hov{background:var(--track);border-color:var(--lineS);color:var(--ink1)}
+.trow2:hover svg{color:var(--ink2)}
+.list .none{font:400 12.5px/18px var(--ui);color:var(--ink3);margin:6px 4px}
+.g-sys{background:var(--sys)}.g-snd{background:var(--snd)}.g-run{background:var(--run)}.g-mus{background:var(--mus)}
+.g-live{background:var(--live)}.g-obs{background:var(--obs)}.g-etc{background:var(--etc)}
+
+/* в центре: телефон на чертёжной сетке, свойства страницы, страницы-метки под телефоном */
+.mid{flex:1;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:6px;padding:14px 14px 10px;
+  background-color:var(--base);
+  background-image:linear-gradient(var(--gridMinor) 1px,transparent 1px),linear-gradient(90deg,var(--gridMinor) 1px,transparent 1px),
+    linear-gradient(var(--gridMajor) 1px,transparent 1px),linear-gradient(90deg,var(--gridMajor) 1px,transparent 1px);
+  background-size:12px 12px,12px 12px,60px 60px,60px 60px;background-position:-1px -1px}
+.stage{display:flex;gap:18px;align-items:center;justify-content:center;flex:1;min-height:0;overflow:hidden}
+/* --k — во сколько раз телефон уменьшен, чтобы целиком влезть в центр (editor.js: fitPreview) */
+.preview{position:relative;flex:none;width:calc(246px*var(--k,1));height:calc(518px*var(--k,1))}
+.preview.l{width:calc(518px*var(--k,1));height:calc(246px*var(--k,1))}
+.phone{position:absolute;left:0;top:0;transform:scale(calc(.6*var(--k,1)));transform-origin:0 0;background:#111;border-radius:54px;padding:10px;
+  box-shadow:0 0 0 2px var(--lineS),0 30px 60px -30px rgba(0,0,0,.6)}
+.scr{position:relative;width:390px;height:844px;border-radius:44px;overflow:hidden;background:#000}
+.preview.l .scr{width:844px;height:390px}
+.scr iframe{display:block;border:0;width:100%;height:100%;pointer-events:none;background:#000}
+.punch{position:absolute;width:11px;height:11px;border-radius:50%;background:#000;box-shadow:0 0 0 2px #151515;z-index:3;top:13px;left:50%;margin-left:-5px}
+.preview.l .punch{left:13px;top:50%;margin-left:0;margin-top:-5px}
+.hit{position:absolute;inset:0;z-index:4;touch-action:none}
+.hit.on-tile{cursor:grab}
+.hit.dragging,body.dragging,body.dragging *{cursor:grabbing!important}
+.rh{position:absolute;width:18px;height:18px;background:var(--accent);border:3px solid var(--raised);border-radius:3px;z-index:6;cursor:nwse-resize;touch-action:none}
+.side{width:150px;flex:none;display:flex;flex-direction:column;gap:12px;padding:10px 10px 4px;background:var(--raised);border:1px solid var(--line);border-radius:6px}
+.side .prop{margin-bottom:0}
+.side .lbl{font-size:12px;margin-bottom:3px}
+
+.bar{display:flex;align-items:center;justify-content:center;gap:10px;margin-top:10px;flex:none;position:relative;min-height:28px}
+.ptabs{display:flex;min-width:0;flex-wrap:wrap;justify-content:center;gap:6px}
+.ptabs button{height:26px;padding:0 11px;font:400 12px/1 var(--ui);color:var(--ink3);border:1px solid var(--line);background:var(--base);border-radius:13px;
+  white-space:nowrap;max-width:160px;overflow:hidden;text-overflow:ellipsis;display:inline-flex;align-items:center;gap:4px}
+.ptabs button:hover{color:var(--ink1);border-color:var(--lineS)}
+.ptabs button svg{width:12px;height:12px;flex:none}
+.ptabs button.on{color:var(--ink1);border-color:var(--ink2);background:var(--raised);font-weight:600}
+.ptabs button.add{color:var(--ink3);border-style:dashed}
+.bar #rotate{position:absolute;right:0;height:28px}
+
+/* кнопки */
+.pbtn{height:30px;padding:0 12px;border-radius:4px;display:inline-flex;align-items:center;gap:7px;font:400 13px/1 var(--ui);border:1px solid var(--lineS);background:transparent;color:var(--ink1);white-space:nowrap}
+.pbtn svg{width:15px;height:15px}
+.pbtn:hover{border-color:var(--ink2);background:var(--track)}
+.pbtn.bad{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,var(--base))}
+.pbtn.bad.sure{background:var(--bad);border-color:var(--bad);color:var(--base);font-weight:600}
+.pbtn.sm{height:26px;padding:0 9px;font-size:12.5px;margin-top:4px;align-self:flex-start}
+
+/* справа: выбранная плитка */
+.props{width:250px;flex:none;overflow-y:auto;overflow-x:hidden;padding:14px 14px 16px}
+.prop{display:flex;flex-direction:column;gap:0;margin-bottom:12px;position:relative}
+.selhd{display:flex;align-items:center;gap:10px;margin:2px 0 14px}
+.selhd .ico{width:34px;height:34px;flex:none;border-radius:6px;background:var(--track);display:grid;place-items:center;color:var(--ink2)}
+.selhd .ico svg{width:18px;height:18px}
+.selhd .t1{font:600 15px/20px var(--disp);color:var(--ink1)}
+.selhd .note{display:flex;align-items:center;gap:6px}
+.selhd .note i{width:9px;height:9px;border-radius:2px;flex:none;box-shadow:0 0 0 1px var(--line)}
+.seg2{display:flex;border:1px solid var(--line);border-radius:4px;overflow:hidden;background:var(--base)}
+.seg2 button{flex:1;height:28px;display:flex;align-items:center;justify-content:center;font:400 12.5px/1 var(--ui);color:var(--ink3);border:0;border-left:1px solid var(--line);
+  padding:0 8px;white-space:nowrap;background:transparent;border-radius:0;min-width:0}
+.seg2 button:first-child{border-left:0}
+.seg2 button:not(:disabled):not(.on):hover{color:var(--ink1);background:var(--track)}
+.seg2 button.on{background:var(--ink1);color:var(--base);font-weight:600}
+.seg2 button:disabled{color:var(--ink4);cursor:default}
+.fld.pick{cursor:pointer;width:100%;text-align:left}
+.fld.pick .ap,.opt .ap{width:16px;height:16px;border-radius:4px;flex:none;object-fit:contain}
+.fld.pick .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fld.pick.miss .nm{color:var(--bad)}
+.fld.ro{color:var(--ink2);font-size:12.5px;height:auto;min-height:30px;padding:6px 10px;line-height:17px}
+.drop{position:absolute;left:0;right:0;top:100%;margin-top:2px;z-index:20;background:var(--raised);border:1px solid var(--lineS);border-radius:4px;overflow:hidden;
+  box-shadow:0 10px 28px rgba(0,0,0,.3);display:flex;flex-direction:column;max-height:300px}
+.drop .fld{border:0;border-bottom:1px solid var(--line);flex:none;border-radius:0}
+.drop .opts{overflow-y:auto;flex:1;min-height:0}
+.opt{display:flex;align-items:center;gap:8px;width:100%;height:30px;padding:0 10px;border:0;border-bottom:1px solid var(--line);background:transparent;text-align:left;font:400 13px/1 var(--ui);color:var(--ink1);border-radius:0}
+.opt span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.opt small{margin-left:auto;font:400 11.5px/1 var(--ui);color:var(--ink3);flex:none}
+.opt:hover,.opt.cur{background:var(--track)}
+.opt.cur{box-shadow:inset 2px 0 0 var(--accent)}
+.opt.add{color:var(--accent);border-bottom:0;flex:none;border-top:1px solid var(--line)}
+.opt svg{width:16px;height:16px;flex:none;color:var(--ink2)}
+.opt.add svg{color:var(--accent)}
+.drop .note{padding:6px 10px}
+.rrow{display:flex;align-items:center;gap:14px;padding:5px 0;border-bottom:1px solid var(--line);border-top:1px solid var(--line);min-height:44px}
+.rrow .t1{font:600 13.5px/20px var(--ui);color:var(--ink1)}
+.rrow .t2{font:400 12.5px/17px var(--ui);color:var(--good)}
+.rrow .t2.bad{color:var(--bad)}
+.props .del{margin-top:16px}
+.props .live{margin-top:14px}
+
+/* пусто: телефонов нет, ключ не подошёл, нет связи */
+.empty{max-width:520px;margin-top:40px;border-left:2px solid var(--warn);background:var(--warnT);padding:14px 16px;border-radius:0 6px 6px 0}
+.empty .lbl{font-weight:600;color:var(--ink1);font-size:13.5px}
+.empty .txt{font:400 13.5px/20px var(--ui);color:var(--ink1);margin:0 0 10px}
+.empty .txt:last-child{margin-bottom:0}
+
+/* плитка, которую тянут из списка: ярлык едет transform'ом (editor.js: dragFrame) */
+.floating{position:fixed;left:0;top:0;will-change:transform;animation:ed-fade .12s ease-out;z-index:50;pointer-events:none;font:600 12.5px/1 var(--ui);color:var(--base);background:var(--ink1);padding:6px 9px;border-radius:4px;white-space:nowrap;
+  box-shadow:0 6px 16px rgba(0,0,0,.25)}
+
+/* узкое окно: колонки уже, телефону остаётся место рядом со свойствами страницы */
+@media (max-width:960px){
+  .lib{width:184px}.props{width:224px}.side{width:128px}
+  .hd .note{display:none}
+}
+
+/* движение (доводка): отклик строк и кнопок, выпадающий список, сообщение — 120–180 мс, только цвет фона, opacity и transform */
+.trow2,.opt,.pbtn,.seg2 button,.ptabs button{transition:background-color .12s ease-out,border-color .12s ease-out,color .12s ease-out}
+.trow2:active{background:var(--line)}
+.drop{animation:ed-drop .16s cubic-bezier(.2,.8,.2,1);transform-origin:50% 0}
+.msg{animation:ed-fade .18s ease-out}
+@keyframes ed-fade{from{opacity:0}to{opacity:1}}
+@keyframes ed-drop{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.trow2,.opt,.pbtn,.seg2 button,.ptabs button,.drop,.msg,.floating{transition:none;animation:none}}

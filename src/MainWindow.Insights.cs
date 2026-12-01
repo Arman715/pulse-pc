@@ -118,7 +118,7 @@ public partial class MainWindow
     /// <summary>
     /// «Поделиться отчётом»: карточка сессии 1080×1350 в «Изображения\Пульс ПК» и в буфер обмена — вставить в чат или соцсеть.
     /// </summary>
-    private void BtnShare_Click(object sender, RoutedEventArgs e)
+    private async void BtnShare_Click(object sender, RoutedEventArgs e)
     {
         if (SessionList.SelectedItem is not GameSession s) return;
         BtnShare.IsEnabled = false;
@@ -126,7 +126,7 @@ public partial class MainWindow
         {
             var (path, image) = ShareCard.Save(Trimmed(s));
             sharedPath = path;
-            bool copied = CopyImage(image, path);
+            bool copied = await CopyImage(image, path);
             ShareResult.Text = copied
                 ? L.T("Картинка сохранена в «Изображения\\Пульс ПК» и скопирована: её можно вставить в чат (Ctrl+V).")
                 : L.T("Картинка сохранена в «Изображения\\Пульс ПК». Скопировать не вышло: буфер обмена занят другой программой.");
@@ -145,8 +145,11 @@ public partial class MainWindow
         Motion.Reveal(ShareDone, 0, 4);
     }
 
-    /// <summary>В буфер — и сама картинка (для чатов и редакторов), и файл (для Проводника и мессенджеров, которые берут файлы).</summary>
-    private static bool CopyImage(System.Windows.Media.Imaging.BitmapSource image, string path)
+    /// <summary>
+    /// В буфер — и сама картинка (для чатов и редакторов), и файл (для Проводника и мессенджеров, которые берут файлы).
+    /// Буфер занят другой программой — повтор через 60 мс без остановки окна (разбор Михаила, P-18).
+    /// </summary>
+    private static async Task<bool> CopyImage(System.Windows.Media.Imaging.BitmapSource image, string path)
     {
         for (int i = 0; i < 5; i++)
         {
@@ -158,7 +161,7 @@ public partial class MainWindow
                 Clipboard.SetDataObject(data, true);
                 return true;
             }
-            catch { Thread.Sleep(60); }
+            catch { await Task.Delay(60); }
         }
         return false;
     }

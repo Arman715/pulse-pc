@@ -21,19 +21,28 @@ internal static class AudioQuiet
     /// </summary>
     public static bool? IsQuiet(string nameMark)
     {
+        // Все объекты Core Audio отпускаются сразу, а не сборщиком мусора когда-нибудь потом (разбор Михаила, P-16).
         var meters = new List<IAudioMeterInformation>();
+        var com = new List<object>();
         try
         {
-            var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+            var enumerator = (IMMDeviceEnumerator)AudioDevices.NewEnumerator();
+            com.Add(enumerator);
             if (enumerator.EnumAudioEndpoints(2 /* eAll */, 1 /* ACTIVE */, out var devices) != 0 || devices == null) return null;
+            com.Add(devices);
             devices.GetCount(out int count);
             for (int i = 0; i < count; i++)
             {
                 if (devices.Item(i, out var device) != 0 || device == null) continue;
+                com.Add(device);
                 string name = FriendlyName(device);
                 if (name == null || name.IndexOf(nameMark, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 var iid = typeof(IAudioMeterInformation).GUID;
-                if (device.Activate(ref iid, 0x17 /* CLSCTX_ALL */, IntPtr.Zero, out object meter) == 0 && meter is IAudioMeterInformation m) meters.Add(m);
+                if (device.Activate(ref iid, 0x17 /* CLSCTX_ALL */, IntPtr.Zero, out object meter) == 0 && meter != null)
+                {
+                    com.Add(meter);
+                    if (meter is IAudioMeterInformation m) meters.Add(m);
+                }
             }
             if (meters.Count == 0) return null;
             for (int sample = 0; sample < 6; sample++)
@@ -45,6 +54,11 @@ internal static class AudioQuiet
             return true;
         }
         catch { return null; }
+        finally
+        {
+            for (int i = com.Count - 1; i >= 0; i--)
+                try { if (Marshal.IsComObject(com[i])) Marshal.ReleaseComObject(com[i]); } catch { }
+        }
     }
 
     private static string FriendlyName(IMMDevice device)
@@ -57,7 +71,11 @@ internal static class AudioQuiet
             if (store.GetValue(ref key, out pv) != 0) return null;
             return pv.Vt == 31 /* VT_LPWSTR */ ? Marshal.PtrToStringUni(pv.Pointer) : null;
         }
-        finally { PropVariantClear(ref pv); }
+        finally
+        {
+            PropVariantClear(ref pv);
+            try { if (Marshal.IsComObject(store)) Marshal.ReleaseComObject(store); } catch { }
+        }
     }
 
     // ───────────────────────── Core Audio ─────────────────────────
@@ -74,8 +92,6 @@ internal static class AudioQuiet
 
     [DllImport("ole32.dll")] private static extern int PropVariantClear(ref PropVariant pv);
 
-    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-    private class MMDeviceEnumerator { }
 
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMDeviceEnumerator

@@ -103,6 +103,10 @@ public static class DpcLatency
     // ---------- разбор записи ETW (EVENT_RECORD, x64) ----------
     private static readonly Guid PerfInfo = new("ce1dbfb4-137e-4da6-87b0-3f59aa102cbc");
     private static readonly Guid ImageLoad = new("2cb15d1d-5fc1-11d2-abe1-00a0c911f518");
+    // Поставщик сравнивается двумя числами прямо в записи: событий ядра десятки тысяч в секунду, массив и Guid на каждое
+    // давали лишнюю работу сборщику мусора (разбор Михаила, P-01).
+    private static readonly long PerfInfoLo = BitConverter.ToInt64(PerfInfo.ToByteArray(), 0), PerfInfoHi = BitConverter.ToInt64(PerfInfo.ToByteArray(), 8);
+    private static readonly long ImageLoadLo = BitConverter.ToInt64(ImageLoad.ToByteArray(), 0), ImageLoadHi = BitConverter.ToInt64(ImageLoad.ToByteArray(), 8);
     private const byte OpThreadDpc = 66, OpIsr = 67, OpDpc = 68, OpTimerDpc = 69;
     private const byte OpImageLoad = 10, OpImageDcStart = 3, OpImageDcEnd = 4;
 
@@ -112,12 +116,14 @@ public static class DpcLatency
     /// </summary>
     public static void Feed(IntPtr rec, Aggregator agg, double freq)
     {
-        var provider = new Guid(ReadBytes(rec, 24, 16));
+        long lo = Marshal.ReadInt64(rec, 24), hi = Marshal.ReadInt64(rec, 32);
+        bool perf = lo == PerfInfoLo && hi == PerfInfoHi;
+        if (!perf && !(lo == ImageLoadLo && hi == ImageLoadHi)) return;
         byte opcode = Marshal.ReadByte(rec, 45);
         int len = (ushort)Marshal.ReadInt16(rec, 86);
         IntPtr data = Marshal.ReadIntPtr(rec, 96);
         if (data == IntPtr.Zero) return;
-        if (provider == PerfInfo)
+        if (perf)
         {
             if (opcode is not (OpThreadDpc or OpIsr or OpDpc or OpTimerDpc) || len < 16) return;
             long stamp = Marshal.ReadInt64(rec, 16);
@@ -126,7 +132,7 @@ public static class DpcLatency
             double us = (stamp - initial) * 1e6 / freq;
             agg.Add(us, routine, opcode == OpIsr);
         }
-        else if (provider == ImageLoad)
+        else
         {
             if (opcode is not (OpImageLoad or OpImageDcStart or OpImageDcEnd) || len < 58) return;
             ulong imageBase = (ulong)Marshal.ReadInt64(data, 0);
@@ -139,13 +145,6 @@ public static class DpcLatency
             if (z >= 0) file = file[..z];
             agg.AddModule(imageBase, size, file);
         }
-    }
-
-    private static byte[] ReadBytes(IntPtr p, int off, int n)
-    {
-        var b = new byte[n];
-        Marshal.Copy(p + off, b, 0, n);
-        return b;
     }
 
     // ---------- запуск проверки ----------

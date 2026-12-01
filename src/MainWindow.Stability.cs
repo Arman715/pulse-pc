@@ -45,6 +45,8 @@ public partial class MainWindow
         bool demo = StabilityChecks.Demo;     // PULSEPC_TEST_STABILITY=1 — подставные итоги для снимков
         var dism = demo ? StabilityChecks.DemoDism() : StabilityChecks.LastDism(settings);
         if (dism != null) ShowDism(dism);
+        // После «повреждено» DISM запускали снова (человек выполнил /RestoreHealth) — проверить заново, не дожидаясь нажатия.
+        if (!demo && admin && !GameHooks.InGame && StabilityChecks.DismStale(dism)) BtnStabDism_Click(BtnStabDism, null);
         var dpc = demo ? StabilityChecks.DemoDpc() : DpcLatency.Last(settings);
         if (dpc != null) ShowDpc(dpc);
         Task.Run(() =>
@@ -87,7 +89,7 @@ public partial class MainWindow
             var r = await Task.Run(StabilityChecks.RunDism);
             StabilityChecks.SaveDism(settings, r);
             ShowDism(r);
-            UpsertDiag(StabilityChecks.DismFinding(r), x => x.Title == L.T("Целостность Windows в порядке") || x.Title == L.T("Файлы Windows повреждены"));
+            UpsertDiag(StabilityChecks.DismFinding(r), x => x.Title == L.T("Целостность Windows в порядке") || x.Title == L.T("Файлы Windows повреждены") || x.Title == L.T("Целостность Windows: проверьте заново"));
         }
         finally
         {

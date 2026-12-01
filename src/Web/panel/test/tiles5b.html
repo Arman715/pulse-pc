@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="link.css">
+<title>Тест плиток OBS, музыки, часов и погоды</title>
+</head>
+<body>
+<!-- Тесты плиток плана 5б: OBS, «Сейчас играет», часы, погода, ночной режим. Только проверочный сервер:
+     PULSEPC_PROBE=1 PulsePC.exe --panel-probe-server <сек> <out.json> --web <Web\panel>. OBS — подставной сервер obs-websocket v5,
+     плеер — выдуманный (управление только записывается), погода — подставной ответ Open-Meteo (сеть не трогается).
+     Затем /<ключ>/p/test/tiles5b.html. Снимки: ?shot=stream|work|more|night|studio[&land=1]. -->
+<h1 id="sum">идёт…</h1>
+<div id="box"></div>
+<pre id="out"></pre>
+<script src="tiles5b-test.js"></script>
+</body>
+</html>

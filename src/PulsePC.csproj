@@ -35,6 +35,9 @@
     <Resource Include="Assets\scene\*.jpg" />
     <!-- Значок панели на телефоне: «на экран Домой» и профиль для iPhone. -->
     <EmbeddedResource Include="Assets\apple-touch-icon.png" LogicalName="apple-touch-icon.png" />
+    <!-- Страница панели на телефоне (план 2): HTML, CSS, JS и шрифт Geologica (SIL OFL 1.1), отдаёт PanelWeb.
+         Тестовые страницы Web\panel\test в программу не входят — их отдаёт с диска только проверочный сервер. -->
+    <EmbeddedResource Include="Web\panel\**" Exclude="Web\panel\test\**" LogicalName="panel.%(RecursiveDir)%(Filename)%(Extension)" />
     <!-- Английский интерфейс: словари «русская строка → английская» (см. L.cs). -->
     <EmbeddedResource Include="Lang\en\*.json" LogicalName="lang.en.%(Filename).json" />
     <!-- Стили оформления (Аркада, Сакура, Вулкан, Орбита): палитры и сцены «Обзора», выгружаются из мастерской макетов (export_app.mjs). -->
@@ -55,6 +58,17 @@
     <EmbeddedResource Include="third-party\PresentMon\LICENSE.txt" LogicalName="PresentMon.LICENSE.txt" />
     <None Remove="third-party\**" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- Редактор раскладок телефона в разделе «Телефон» (план 3): Microsoft Edge WebView2 (BSD-3, Microsoft).
+         WebView2Loader.dll лежит рядом с PulsePC.exe (сборка без распаковки) и входит в установщик вместе с ним.
+         Без среды WebView2 на компьютере редактор открывается в браузере. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+  </ItemGroup>
+  <PropertyGroup>
+    <!-- Описания библиотек WebView2 (*.xml) в публикацию не нужны: установщик берёт только exe и dll. -->
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+  </PropertyGroup>
 
   <!-- Только для установщика (build-release.ps1, -p:AppPayload=…): архив установленной программы — PulsePC.exe без распаковки
        библиотек и библиотеки WPF рядом с ним. Установщик кладёт их в закрытую от записи папку установки (см. Installer). -->

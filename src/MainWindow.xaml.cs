@@ -18,7 +18,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<ProcVm> procs = new();
     private readonly ObservableCollection<DriveVm> drives = new();
     private readonly ObservableCollection<DiagItem> diagAttention = new(), diagInfo = new(), diagOk = new();
-    private readonly List<CleanItem> cleanAll;
+    private List<CleanItem> cleanAll;
     private readonly ObservableCollection<CleanItem> cleanShown = new(), cleanEmpty = new();
     private readonly ObservableCollection<TweakItem> tweaks = new();
     private readonly ObservableCollection<GameAppItem> apps = new();
@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     private int page, tick, busy, histMinutes = 360;
     private bool scanned, disksShown, syncingTweaks, applyingTweaks, exiting, detecting, startupLoaded, watching, histOpened, recBlinking;
     private volatile DetectedGame detectedGame;
+    private long nextDetect, nextFullDetect;      // Environment.TickCount64: следующий поиск игры и следующий полный проход во время игры
 
     /// <summary>Скрытый запуск (автозапуск): окно ещё за краем экрана.</summary>
     private bool startingHidden;
@@ -71,12 +72,8 @@ public partial class MainWindow : Window
         DiagInfo.ItemsSource = diagInfo;
         DiagOk.ItemsSource = diagOk;
 
-        cleanAll = Cleaner.BuildItems();
-        foreach (var item in cleanAll)
-        {
-            item.PropertyChanged += (_, e) => { if (e.PropertyName is nameof(CleanItem.Selected) or nameof(CleanItem.Bytes)) OnUi(UpdateCleanSelection); };
-            cleanShown.Add(item);
-        }
+        LoadCleanItems();
+        BuildCleanDrives();
         CleanList.ItemsSource = cleanShown;
         CleanEmptyList.ItemsSource = cleanEmpty;
 
@@ -99,8 +96,11 @@ public partial class MainWindow : Window
         tray.ShowRequested += ShowFromTray;
         tray.ExitRequested += () => { exiting = true; Close(); };
         tray.SettingsChanged += ApplyFpsSetting;
+        Modules.RecordChanged += () => Dispatcher.BeginInvoke(() => ApplyFpsSetting());
         // Пульт с телефона переключает запись FPS тем же путём, что меню у часов.
         Services.Remote.SetRecordFps = on => { settings.RecordFps = on; settings.Save(); ApplyFpsSetting(); };
+        // Телефон управляет мышью: значок с точкой, уведомление «Стоп» и Ctrl+Alt+Pause (план 5а).
+        Panels.InputNotice.Watch(tray, ShowFromTray);
         alerts = new Alerts(tray, settings);
         ApplyFpsSetting();
         history.Load();
@@ -110,6 +110,8 @@ public partial class MainWindow : Window
         net.Sampled += () => Dispatcher.BeginInvoke(new Action(UpdateNetPage));
 
         StateChanged += (_, _) => OnStateChanged();
+        // Окно показали — показания видеокарты нужны сразу (в покое они снимаются редко), а не через такт.
+        IsVisibleChanged += (_, _) => { if (IsVisible && !startingHidden) { heavyDeferred = false; metrics.Interest = true; metrics.Shown = true; } };
         // Возврат фокуса: начатые прорисовки не доигрываются, а сразу показываются готовыми.
         Activated += (_, _) => { Drawing.Finish(); RouterDrawing.Finish(); PadDrawing.Finish(); };
         SizeChanged += (_, _) => { if (busy > 0) UpdateActivity(); };
@@ -120,7 +122,10 @@ public partial class MainWindow : Window
             closed = true;
             FlushForShutdown(resume: false);
             PhoneServer.Stop();
+            try { Capsule.Shutdown(); } catch (Exception ex) { Log.Error("выход: капсула", ex); }
             net.Dispose(); metrics.Dispose(); tray.Dispose();
+            // Программа завершается, когда закрыто последнее окно; окна капсулы и оверлея не должны держать её после выхода.
+            try { Application.Current?.Shutdown(); } catch (InvalidOperationException) { /* уже завершается */ }
         };
 
         // Сеансы трассировки «PulsePC…», оставшиеся от упавших прошлых запусков, — убрать (свои живые не трогаются).
@@ -280,6 +285,7 @@ public partial class MainWindow : Window
         WindowStartupLocation = WindowStartupLocation.Manual;
         Left = -32000; Top = -32000;
         startingHidden = true;
+        heavyDeferred = true;
         Motion.StartedHidden();
         ShowInTaskbar = false; ShowActivated = false;
         RoutedEventHandler done = null;
@@ -296,11 +302,39 @@ public partial class MainWindow : Window
                 Left = area.Left + Math.Max(0, (area.Width - ActualWidth) / 2);
                 Top = area.Top + Math.Max(0, (area.Height - ActualHeight) / 2);
                 placeWindow();
+                metrics.Interest = false;
+                metrics.Shown = false;
+                TrimAfterHiddenStart();
             }), System.Windows.Threading.DispatcherPriority.Background);
         };
         Loaded += done;
         Show();
     }
+
+    /// <summary>
+    /// Автозапуск в трей: окно один раз строилось невидимым, и его страницы, чертежи и поверхности отрисовки остались в рабочем
+    /// наборе (≈100 МБ). Через 30 с, если окно так и не открыли, Windows забирает неиспользуемые страницы памяти программы
+    /// (SetProcessWorkingSetSize −1, −1: ничего не освобождается и не ломается — нужное вернётся с диска или из кэша при открытии).
+    /// Один раз за запуск.
+    /// </summary>
+    private void TrimAfterHiddenStart()
+    {
+        var once = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        once.Tick += (_, _) =>
+        {
+            once.Stop();
+            if (!Hidden || closed || recorder.IsRecording) return;     // игра уже идёт — не трогать память посреди неё
+            try { SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, -1, -1); }
+            catch (Exception ex) { Log.Info("память после запуска в трей: " + ex.Message); }
+        };
+        once.Start();
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
+
+    /// <summary>Запуск в трей: тяжёлое чтение паспорта железа (WMI) отложено, пока окно не откроют (не дольше 25 с).</summary>
+    private volatile bool heavyDeferred;
 
     public void ShowFromTray()
     {
@@ -333,7 +367,7 @@ public partial class MainWindow : Window
         // Подсказка и имя для экранного диктора — по состоянию окна.
         MaxButton.ToolTip = WindowState == WindowState.Maximized ? L.T("Восстановить") : L.T("Развернуть");
         System.Windows.Automation.AutomationProperties.SetName(MaxButton, (string)MaxButton.ToolTip);
-        if (WindowState != WindowState.Minimized) UpdateOverview();   // после сворачивания сразу показать свежие данные
+        if (WindowState != WindowState.Minimized) { metrics.Interest = true; metrics.Shown = true; UpdateOverview(); }   // после сворачивания сразу показать свежие данные
     }
 
     // ================================================================== вкладки
@@ -469,16 +503,41 @@ public partial class MainWindow : Window
     private void OnTick()
     {
         tick++;
-        (load, ghz) = metrics.ReadCpu();
+        // Кто смотрит на показания: окно, раскрытая капсула, оверлей на экране, панель или пульт телефона, полноэкранная программа,
+        // которую поиск по поведению проверяет на «игру». Никто и игры нет —
+        // видеокарта опрашивается редко, nvidia-smi стоит, частота процессора не читается (Metrics.Interest).
+        bool inGame = recorder.IsRecording || detectedGame != null;
+        bool looked = !Hidden || Capsule.Watched || Overlay.Showing || PanelHub.Watched().Count > 0 || PhoneServer.Watching || GameFinder.FullscreenCandidate;
+        metrics.Interest = looked;
+        // Программа на экране (окно, карточка, оверлей): только тогда на гибридном ноутбуке будится отдельная видеокарта.
+        metrics.Shown = !Hidden || Capsule.CardOpen || Overlay.Showing;
+        (load, ghz) = metrics.ReadCpu(wantGhz: looked || inGame);
         gpu = metrics.Gpu;
-        gpuOk = (DateTime.Now - gpu.At).TotalSeconds < 10 && (!double.IsNaN(gpu.Temp) || !double.IsNaN(gpu.Load));     // у AMD/Intel температуры нет, но загрузка есть
+        // У AMD/Intel температуры нет, но загрузка есть. В покое показание живёт дольше: видеокарта опрашивается реже.
+        gpuOk = (DateTime.Now - gpu.At).TotalSeconds < metrics.GpuMaxAgeSeconds && (!double.IsNaN(gpu.Temp) || !double.IsNaN(gpu.Load));
         (total, avail) = Metrics.ReadRam();
 
-        // Поиск запущенной игры - раз в 4,5 секунды в фоне: перебор процессов не должен задерживать интерфейс.
-        if (tick % 3 == 1 && !detecting)
+        // Поиск запущенной игры — в фоне: перебор процессов не должен задерживать интерфейс. Окно открыто или идёт игра — раз в 4,5 с,
+        // окно у часов — раз в 6 с (на батарее — 12 с). Во время игры — только проверка, жив ли её процесс; полный проход
+        // (другая игра тяжелее, смена игры) — раз в 30 с или сразу, как только процесс игры завершился.
+        long nowMs = Environment.TickCount64;
+        if (!detecting && nowMs >= nextDetect)
         {
             detecting = true;
-            Task.Run(() => { try { detectedGame = GameDetector.Find(); } catch { } finally { detecting = false; } });
+            var known = detectedGame;
+            bool fullPass = known == null || nowMs >= nextFullDetect;
+            nextDetect = nowMs + GameDetector.PeriodMs(Hidden, PowerWatch.OnBattery, inGame) - 200;
+            Task.Run(() =>
+            {
+                try
+                {
+                    if (!fullPass && GameDetector.StillRunning(known)) { AntiCheat.Observe(known.Name, known.Path); return; }
+                    detectedGame = GameDetector.Find();
+                    nextFullDetect = Environment.TickCount64 + GameDetector.FullPassInGameMs;
+                }
+                catch { }
+                finally { detecting = false; }
+            });
         }
 
         // Игра идёт: диски не опрашиваются, а на ноутбуке включается nvidia-smi.
@@ -504,6 +563,7 @@ public partial class MainWindow : Window
         {
             CheckMemoryAtGameStart();
             QueueHooks(() => GameHooks.RaiseStarted(nowGame, nowPid));
+            Overlay.Wake();         // оверлей — сразу, не после обработчиков начала игры
         }
         else if (wasRecording && recorder.IsRecording && (wasGame != nowGame || wasPid != nowPid))
         {
@@ -548,9 +608,11 @@ public partial class MainWindow : Window
 
         if (tick % 2 == 1 && onOverview) UpdateTopProcesses();
         if (tick % 10 == 1 && !Hidden) UpdateDrives();
-        // Диски опрашиваются раз в 30 минут; открыли чертёж дисков — свежие сведения по запросу (не чаще раза в 2 минуты).
+        // Диски опрашиваются раз в 6 часов; открыли чертёж дисков — свежие сведения по запросу (не чаще раза в 2 минуты).
         bool diskView = onOverview && detail && comp == Comp.Storage;
         if (diskView && !diskViewShown) metrics.RequestDiskRefresh();
+        // Первый опрос дисков — через 5 минут после запуска; окно открыли раньше — «Обзору» нужны сведения сейчас.
+        if (!Hidden && !metrics.DisksLoaded && tick % 20 == 1) metrics.RequestDiskRefresh();
         diskViewShown = diskView;
         UpdateOverview();
     }
@@ -615,7 +677,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void CheckMemoryAtGameStart()
     {
-        if (!settings.AlertsEnabled || avail <= 0 || avail >= 2.0) return;
+        if (!settings.AlertsEnabled || !settings.GetBool(AppSettings.LowRamAlertKey, true) || !Modules.On(settings, Modules.Memory) || avail <= 0 || avail >= 2.0) return;
         string game = recorder.CurrentGame;
         int pid = recorder.GamePid;
         double free = avail;
@@ -626,7 +688,7 @@ public partial class MainWindow : Window
             {
                 string who = top.Count > 0 ? L.F(" Больше всего занимают: {0}.", ProcessMemory.Describe(top)) : "";
                 tray.Notify(L.F("Мало памяти для {0}", game), L.F("Свободно {0:0.0} ГБ.{1} Нажмите, чтобы выбрать, что закрыть.", free, who), true,
-                    () => { ShowFromTray(); SelectTab(PgTweaks); });
+                    () => { ShowFromTray(); SelectTab(PgTweaks); }, "games");
             });
         });
     }
@@ -641,9 +703,9 @@ public partial class MainWindow : Window
         if (session.SaveError != null)
             // Отчёт виден до выхода из программы, но на диск не лёг — говорим об этом сразу, а не «Сессия записана».
             tray.Notify(L.T("Сессия не сохранена"), L.F("{0}: отчёт есть на вкладке «Сессии», но не сохранился на диск ({1}) и пропадёт после перезапуска.",
-                session.Game, session.SaveError), true, () => { ShowFromTray(); SelectTab(PgSessions); });
+                session.Game, session.SaveError), true, () => { ShowFromTray(); SelectTab(PgSessions); }, "games");
         else if (settings.AlertsEnabled)
-            tray.Notify(L.T("Сессия записана"), L.F("{0}, {1}. Отчёт — на вкладке «Сессии».", session.Game, Fmt.Duration(session.Duration)));
+            tray.Notify(L.T("Сессия записана"), L.F("{0}, {1}. Отчёт — на вкладке «Сессии».", session.Game, Fmt.Duration(session.Duration)), false, null, "games");
     }
 
     private void SessionList_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
@@ -1102,16 +1164,11 @@ public partial class MainWindow : Window
     private static List<(string Name, int Count, long Bytes)> TopProcesses(int count)
     {
         var all = new Dictionary<string, (int Count, long Bytes)>();
-        foreach (var p in Process.GetProcesses())
-            using (p)
-            {
-                try
-                {
-                    all.TryGetValue(p.ProcessName, out var v);
-                    all[p.ProcessName] = (v.Count + 1, v.Bytes + p.WorkingSet64);
-                }
-                catch { }
-            }
+        foreach (var p in ProcessSnapshot.Get())
+        {
+            all.TryGetValue(p.Name, out var v);
+            all[p.Name] = (v.Count + 1, v.Bytes + p.Memory);
+        }
         return all.OrderByDescending(x => x.Value.Bytes).Take(count).Select(x => (x.Key, x.Value.Count, x.Value.Bytes)).ToList();
     }
 
@@ -1348,9 +1405,10 @@ public partial class MainWindow : Window
         var shown = cleanAll.Where(i => !i.IsEmpty).ToList();
         long total = cleanAll.Where(i => !i.SizeUnknown && i.Bytes > 0).Sum(i => i.Bytes);
         string verdict; string pill = null; PkKind kind = PkKind.Accent;
-        if (cleanScanning) { verdict = L.T("Мусор на диске"); pill = L.T("считаю…"); }
-        else if (!scanned) verdict = L.T("Мусор на диске");
-        else if (cleanGained >= 0) { verdict = L.T("Готово.").TrimEnd('.'); pill = L.F("{0} +{1}", SystemLetter(), Fmt.Size(cleanGained)); kind = PkKind.Good; }
+        string junk = cleanDrive == Cleaner.SystemDrive ? L.T("Мусор на диске") : L.F("Мусор на диске {0}", cleanDrive + ":");
+        if (cleanScanning) { verdict = junk; pill = L.T("считаю…"); }
+        else if (!scanned) verdict = junk;
+        else if (cleanGained >= 0) { verdict = L.T("Готово.").TrimEnd('.'); pill = L.F("{0} +{1}", cleanDrive + ":", Fmt.Size(cleanGained)); kind = PkKind.Good; }
         else if (total > 0) { verdict = L.F("Всего найдено {0}", Fmt.Size(total)); pill = L.F("отмечено {0} из {1}", shown.Count(i => i.Selected), shown.Count); }
         else verdict = L.T("Мусора не найдено.").TrimEnd('.');
         if (CleanVerdict.Text != verdict) Motion.SetText(CleanVerdict, verdict);
@@ -1370,10 +1428,10 @@ public partial class MainWindow : Window
     {
         try
         {
-            string root = Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
+            string root = cleanDrive + @":\";
             var d = new DriveInfo(root);
             double free = d.AvailableFreeSpace, size = d.TotalSize;
-            DiskLabel.Source = L.F("СИСТЕМНЫЙ ДИСК {0} · {1}", root.TrimEnd('\\'), (size / Fmt.Gib).ToString("0", L.Culture) + " " + Fmt.GbUnit);
+            DiskLabel.Source = L.F(cleanDrive == Cleaner.SystemDrive ? "СИСТЕМНЫЙ ДИСК {0} · {1}" : "ДИСК {0} · {1}", root.TrimEnd('\\'), (size / Fmt.Gib).ToString("0", L.Culture) + " " + Fmt.GbUnit);
             DiskNow.Text = Fmt.Gb(free / Fmt.Gib);
             bool gain = scanned && selected > 0;
             DiskAfter.Text = Fmt.Gb((free + selected) / Fmt.Gib);
@@ -1466,7 +1524,7 @@ public partial class MainWindow : Window
 
         BtnScan.IsEnabled = false; BtnClean.IsEnabled = false;
         BeginBusy();
-        long before = Cleaner.SystemDriveFree();
+        long before = Cleaner.DriveFree(cleanDrive);
         try
         {
             foreach (var item in selected)
@@ -1477,9 +1535,10 @@ public partial class MainWindow : Window
             }
             await ScanAllAsync();
             ArrangeCleanLists();
-            long gained = Math.Max(0, Cleaner.SystemDriveFree() - before);
+            long gained = Math.Max(0, Cleaner.DriveFree(cleanDrive) - before);
             cleanGained = gained;
-            Motion.SetText(CleanSummary, L.F("Готово. На системном диске прибавилось {0}.", Fmt.Size(gained)));
+            Motion.SetText(CleanSummary, cleanDrive == Cleaner.SystemDrive ? L.F("Готово. На системном диске прибавилось {0}.", Fmt.Size(gained))
+                                                                           : L.F("Готово. На диске {0} прибавилось {1}.", cleanDrive + ":", Fmt.Size(gained)));
             UpdateDrives();
         }
         finally

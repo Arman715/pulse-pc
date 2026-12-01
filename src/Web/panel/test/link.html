@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="link.css">
+<title>Тест связи панели</title>
+</head>
+<body>
+<!-- Тесты страницы панели (задача 2 плана 2): связь, экраны, сопряжение. Только проверочный сервер:
+     PULSEPC_PROBE=1 PulsePC.exe --panel-probe-server <сек> <out.json> --web <Web\panel>, затем /<ключ>/p/test/link.html.
+     Страница панели открывается во фрейме (тот же адрес, то же localStorage); действия «компьютера» — /<ключ>/p/test/do/<действие>. -->
+<h1 id="sum">идёт…</h1>
+<div id="box"></div>
+<pre id="out"></pre>
+<script src="link-test.js"></script>
+</body>
+</html>

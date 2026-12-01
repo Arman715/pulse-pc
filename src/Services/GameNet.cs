@@ -72,6 +72,14 @@ public sealed class GameNetMonitor : IDisposable
         public bool WasServer;
         public IPAddress Ip;
         public PingTarget Ping;
+        /// <summary>
+        /// Сервер не отвечает на ping (VALORANT, PUBG, REMATCH — обычное дело): последний узел маршрута перед ним, обычно
+        /// в том же дата-центре. Его пинг — приблизительный пинг до сервера («≈» в оверлее). Ищется один раз.
+        /// </summary>
+        public IPAddress Near;
+        public PingTarget NearPing;
+        public int Silent;
+        public bool Traced;
     }
 
     private readonly object gate = new();
@@ -183,26 +191,67 @@ public sealed class GameNetMonitor : IDisposable
     /// Последний пинг до сервера игры, мс (для оверлея): лёгкое чтение без сводки. NaN — сервер не найден
     /// или последние три ping остались без ответа (многие игровые серверы на ping не отвечают вовсе).
     /// </summary>
-    public double ServerPingNow()
+    public double ServerPingNow() => ServerPingFull().Ms;
+
+    /// <summary>
+    /// Пинг до сервера для оверлея: Ms — последний ответ (NaN — нет), Near — это пинг узла перед сервером (сервер сам молчит),
+    /// Found — сервер игры найден (тогда пинг до интернета вместо него не показывается: это была бы чужая цифра).
+    /// </summary>
+    public (double Ms, bool Near, bool Found) ServerPingFull()
     {
         try
         {
-            PingTarget ping;
+            PingTarget ping, near;
             lock (gate)
             {
                 Remote r = current is { WasServer: true } ? current : null;
                 if (r == null)
                     foreach (var x in remotes.Values)
                         if (x.WasServer && (r == null || x.In + x.Out > r.In + r.Out)) r = x;
-                ping = r?.Ping;
+                if (r == null) return (double.NaN, false, false);
+                ping = r.Ping; near = r.NearPing;
             }
-            if (ping == null) return double.NaN;
-            double[] v = ping.Snapshot();
-            for (int i = v.Length - 1; i >= Math.Max(0, v.Length - 3); i--)
-                if (!double.IsNaN(v[i])) return v[i];
-            return double.NaN;
+            double own = Last(ping);
+            if (!double.IsNaN(own)) return (own, false, true);
+            double n = Last(near);
+            return (n, !double.IsNaN(n), true);
         }
-        catch { return double.NaN; }
+        catch { return (double.NaN, false, false); }
+    }
+
+    private static double Last(PingTarget p)
+    {
+        if (p == null) return double.NaN;
+        double[] v = p.Snapshot();
+        for (int i = v.Length - 1; i >= Math.Max(0, v.Length - 3); i--)
+            if (!double.IsNaN(v[i])) return v[i];
+        return double.NaN;
+    }
+
+    /// <summary>
+    /// Маршрут до сервера (как tracert): последний внешний узел, который ответил. Только обычные ping с ограниченным
+    /// временем жизни — в игру и её пакеты ничего не встраивается. Не больше 30 узлов, ожидание ответа 700 мс.
+    /// </summary>
+    private static async Task<IPAddress> FindNear(IPAddress server, CancellationToken token)
+    {
+        IPAddress last = null;
+        int quiet = 0;
+        using var ping = new Ping();
+        var data = new byte[32];
+        for (int ttl = 1; ttl <= 30 && !token.IsCancellationRequested; ttl++)
+        {
+            PingReply reply;
+            try { reply = await ping.SendPingAsync(server, 700, data, new PingOptions(ttl, true)); }
+            catch { break; }
+            if (reply.Status == IPStatus.TtlExpired && reply.Address != null)
+            {
+                quiet = 0;
+                if (IsPublic(FromIp(reply.Address))) last = reply.Address;
+            }
+            else if (reply.Status == IPStatus.Success) return server;    // сервер ответил сам — он и есть ближайший
+            else if (last != null && ++quiet >= 4) break;               // дальше узлы молчат: дата-центр сервера
+        }
+        return last;
     }
 
     public GameNetStats Snapshot()
@@ -405,6 +454,21 @@ public sealed class GameNetMonitor : IDisposable
                 }
                 catch { ms = double.NaN; }
                 if (!token.IsCancellationRequested) target.Ping.Add(ms);
+                // Сервер молчит три раза подряд — один раз ищем узел перед ним и дальше пингуем его.
+                target.Silent = double.IsNaN(ms) ? target.Silent + 1 : 0;
+                if (target.Silent >= 3 && !target.Traced)
+                {
+                    target.Traced = true;
+                    var near = await FindNear(target.Ip, token);
+                    if (near != null && !near.Equals(target.Ip)) { target.Near = near; target.NearPing = new PingTarget { Host = near.ToString() }; Log.Info($"сервер игры не отвечает на ping, пингую узел перед ним: {near}"); }
+                }
+                if (target.Near != null && double.IsNaN(ms))
+                {
+                    double nm;
+                    try { var r2 = await ping.SendPingAsync(target.Near, 1000); nm = r2.Status == IPStatus.Success ? Math.Max(r2.RoundtripTime, 0.5) : double.NaN; }
+                    catch { nm = double.NaN; }
+                    if (!token.IsCancellationRequested) target.NearPing.Add(nm);
+                }
             }
             catch { }
         }

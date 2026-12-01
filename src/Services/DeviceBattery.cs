@@ -77,6 +77,9 @@ public static class DeviceBattery
 
     /// <summary>Последний опрос (новые сначала — с известным зарядом, от меньшего к большему).</summary>
     public static IReadOnlyList<DeviceCharge> Current => current;
+
+    /// <summary>Подставной список для снимков (--render-panel … --sample): настоящие устройства не опрашиваются.</summary>
+    internal static void TestSet(IReadOnlyList<DeviceCharge> list) => current = list ?? Array.Empty<DeviceCharge>();
     public static DateTime LastScan { get; private set; } = DateTime.MinValue;
     /// <summary>Хотя бы у одного устройства известен заряд.</summary>
     public static bool AnyKnown => overlay.Length > 0;
@@ -90,8 +93,31 @@ public static class DeviceBattery
         host = panelHost;
         GameHooks.Started += OnGameStarted;
         GameHooks.Ended += () => { lock (noteGate) criticalNotified.Clear(); };
-        // Первый опрос — не сразу после запуска программы, чтобы не задерживать её старт.
-        timer = new Timer(_ => Poll(), null, TimeSpan.FromSeconds(25), TimeSpan.FromMinutes(PollMinutes));
+        // Первый опрос — не сразу после запуска программы, чтобы не задерживать её старт. Дальше период выбирает сам опрос
+        // (PollDelayMinutes): устройств нет — реже, в игре — раз в 6 минут, на батарее вне игры — вдвое реже.
+        timer = new Timer(_ => Poll(), null, TimeSpan.FromSeconds(25), Timeout.InfiniteTimeSpan);
+        // После сна заряд за 4+ минуты устарел бы: опрос через 5 с после пробуждения (устройства успевают подключиться).
+        // Идёт опрос — его конец не перезапишет этот срок (resumePending).
+        PowerWatch.Resumed += () =>
+        {
+            resumePending = true;
+            try { timer?.Change(TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
+        };
+        PowerWatch.Hook();
+    }
+
+    private static int emptyPolls;
+    private static volatile bool resumePending;
+
+    /// <summary>
+    /// Пауза до следующего опроса, минуты (чистая функция). Устройств нет два опроса подряд — 30 минут (обычный ПК без беспроводной
+    /// мыши не опрашивается зря); в игре — 6 минут, всеми протоколами, как раньше (уведомление «скоро выключится» успевает);
+    /// иначе — <see cref="PollMinutes"/>. На батарее вне игры — вдвое реже. Начало игры и «Обновить» опрашивают сразу.
+    /// </summary>
+    internal static double PollDelayMinutes(int devices, int emptyPolls, bool inGame, bool onBattery)
+    {
+        double m = devices == 0 ? (emptyPolls >= 2 ? 30 : PollMinutes) : inGame ? 6 : PollMinutes;
+        return onBattery && !inGame ? m * 2 : m;
     }
 
     /// <summary>Устройства для оверлея: с известным зарядом, самые разряженные первыми, не больше трёх. Дёшево — из памяти.</summary>
@@ -125,15 +151,24 @@ public static class DeviceBattery
 
     private static void Poll()
     {
+        bool inGame = GameHooks.InGame;
+        resumePending = false;
         try
         {
             var list = ScanNow();
-            if (host == null || !GameHooks.InGame || !host.Settings.GetBool(KInGame, true)) return;
+            emptyPolls = list.Count == 0 ? emptyPolls + 1 : 0;
+            if (host == null || !inGame || !host.Settings.GetBool(KInGame, true)) return;
             List<(string Key, string Title, string Text)> alerts;
             lock (noteGate) alerts = CriticalAlerts(list, criticalNotified);
             foreach (var a in alerts) host.Notify(a.Title, a.Text, true, () => host.Open("sys:" + SectionTitle));
         }
         catch (Exception ex) { Log.Error("заряд устройств: опрос", ex); }
+        finally
+        {
+            double min = PollDelayMinutes(current.Count, emptyPolls, inGame, PowerWatch.OnBattery);
+            var next = resumePending ? TimeSpan.FromSeconds(5) : TimeSpan.FromMinutes(min);     // проснулись посреди опроса — ещё раз скоро
+            try { timer?.Change(next, Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
+        }
     }
 
     private static void OnGameStarted(string game, int pid)
@@ -388,6 +423,7 @@ public static class DeviceBattery
             bool pad = cols.Any(c => c.UsagePage == 1 && c.Usage is 4 or 5), phone = cols.Any(c => c.UsagePage == 0x0B);
             bool vendorChannel = cols.Any(c => c.UsagePage >= 0xFF00 || c.UsagePage == 0x00FF);
             bool wireless = LooksWireless(product) || g.Any(d => d.Bluetooth);
+            if (LightingName(product) && !mouse && !keyboard) continue;   // контроллер подсветки — ни заряда, ни «Предложить»
             var kind = KindFromName(product);
             if (kind == DeviceKind.Other) kind = mouse && keyboard ? DeviceKind.Other : KindFromCollections(cols, product);
             bool candidate = wireless ? kind != DeviceKind.Other || mouse || keyboard || pad || phone
@@ -521,8 +557,21 @@ public static class DeviceBattery
             return DeviceKind.Headset;
         if (Regex.IsMatch(n, @"mouse|мыш|pulsefire|deathadder|viper|basilisk|superlight|g502|g305|g703|g903|rival|aerox")) return DeviceKind.Mouse;
         if (Regex.IsMatch(n, @"keyboard|клавиатур|alloy|huntsman|apex|k\d{2,3}\b")) return DeviceKind.Keyboard;
+        if (LightingName(n)) return DeviceKind.Other;
         if (Regex.IsMatch(n, @"controller|gamepad|геймпад|джойстик|joystick|xbox|dualsense|dualshock|8bitdo|pro controller")) return DeviceKind.Gamepad;
         return DeviceKind.Other;
+    }
+
+    /// <summary>
+    /// Контроллер подсветки или вентиляторов («Razer Chroma Addressable RGB Controller», «ARGB Hub», «Lighting Node»): слово
+    /// «controller» в названии не делает его геймпадом, а заряда у него нет (жалоба 26.11.2026).
+    /// </summary>
+    internal static bool LightingName(string name)
+    {
+        string n = name ?? "";
+        if (Regex.IsMatch(n, @"gamepad|геймпад|joystick|джойстик|xbox|dualsense|dualshock|8bitdo|wolverine|raiju|kishi|wireless controller|pro controller", RegexOptions.IgnoreCase))
+            return false;
+        return Regex.IsMatch(n, @"(?<![a-z])(a?rgb|lighting|led|fan|hub|commander|polychrome|mystic light)(?![a-z])|подсветк|вентилятор|chroma.*addressable|addressable.*chroma", RegexOptions.IgnoreCase);
     }
 
     private static List<DeviceCharge> ReadWindowsProperty(List<string> log)
@@ -807,6 +856,7 @@ public static class DeviceBattery
     {
         var byName = KindFromName(product);
         if (byName != DeviceKind.Other) return byName;
+        if (LightingName(product)) return DeviceKind.Other;
         var set = cols.ToList();
         if (set.Any(c => c.Page == 1 && c.Usage == 2)) return DeviceKind.Mouse;
         if (set.Any(c => c.Page == 1 && c.Usage is 4 or 5)) return DeviceKind.Gamepad;
@@ -1344,8 +1394,26 @@ public static class DeviceBattery
         return res;
     }
 
-    /// <summary>Имена установленных программ и пакетов Microsoft Store (одной строкой, для поиска). Только чтение реестра.</summary>
+    private static string appsCache;
+    private static DateTime appsAt = DateTime.MinValue;
+    private static readonly object AppsGate = new();
+
+    /// <summary>
+    /// Имена установленных программ и пакетов Microsoft Store (одной строкой, для поиска). Только чтение реестра.
+    /// Список почти не меняется, а опрос заряда идёт каждые 4 минуты — чтение реестра раз в час (разбор Михаила, P-11).
+    /// </summary>
     internal static string InstalledApps()
+    {
+        lock (AppsGate)
+        {
+            if (appsCache != null && (DateTime.UtcNow - appsAt).TotalMinutes < 60) return appsCache;
+            appsCache = ReadInstalledApps();
+            appsAt = DateTime.UtcNow;
+            return appsCache;
+        }
+    }
+
+    private static string ReadInstalledApps()
     {
         var sb = new StringBuilder();
         foreach (var (hive, path) in new[]
@@ -1417,6 +1485,19 @@ public static class DeviceBattery
         // 0. Протоколы марок (HyperX, Logitech G435 и др.)
         foreach (var (name, ok) in VendorBattery.Checks()) Check(name, ok);
 
+        // 0а. Частота опроса (план оптимизации 01.12.2026)
+        Check("период: устройства есть — 4 мин, в игре — 6 мин (все протоколы), на батарее вне игры — 8 мин",
+              PollDelayMinutes(2, 0, false, false) == PollMinutes && PollDelayMinutes(2, 0, true, false) == 6 && PollDelayMinutes(2, 0, false, true) == 8
+              && PollDelayMinutes(2, 0, true, true) == 6);
+        Check("период: устройств нет два опроса подряд — 30 мин (на батарее — 60), после первого пустого — как обычно",
+              PollDelayMinutes(0, 2, false, false) == 30 && PollDelayMinutes(0, 1, false, false) == PollMinutes && PollDelayMinutes(0, 3, false, true) == 60);
+        {
+            // Уведомление «скоро выключится» в игре приходит: 8 % у мыши — тревога (опрос в игре читает все протоколы).
+            var gameNotified = new HashSet<string>();
+            var low = new List<DeviceCharge> { new() { Key = "logi:mouse", Name = "Logitech G305", Kind = DeviceKind.Mouse, Percent = 8, Charging = false, Source = "Logitech HID++" } };
+            Check("в игре: мышь Logitech с 8 % — уведомление «скоро выключится»", CriticalAlerts(low, gameNotified).Count == 1);
+        }
+
         // 1. Свойство Windows
         Check("свойство Windows: байт 55 → 55 %", ParseWindowsBattery(DevpropTypeByte, new byte[] { 55 }, 1) == 55);
         Check("свойство Windows: 0xFF и не байт — не заряд", ParseWindowsBattery(DevpropTypeByte, new byte[] { 0xFF }, 1) == null && ParseWindowsBattery(DevpropTypeUint32, new byte[] { 55, 0, 0, 0 }, 4) == null);
@@ -1425,6 +1506,12 @@ public static class DeviceBattery
               KindFromClassOfDevice(0x002580) == DeviceKind.Mouse && KindFromClassOfDevice(0x002540) == DeviceKind.Keyboard && KindFromClassOfDevice(0x002508) == DeviceKind.Gamepad);
         Check("по названию: WH-1000XM4 — гарнитура, Xbox Wireless Controller — геймпад, Logitech Wireless Mouse — мышь",
               KindFromName("WH-1000XM4") == DeviceKind.Headset && KindFromName("Xbox Wireless Controller") == DeviceKind.Gamepad && KindFromName("Logitech Wireless Mouse") == DeviceKind.Mouse);
+        Check("Razer Chroma Addressable RGB Controller и ARGB Hub — не геймпад",
+              KindFromName("Razer Chroma Addressable RGB Controller") == DeviceKind.Other && KindFromName("ARGB LED Controller") == DeviceKind.Other
+              && KindFromCollections(new[] { ((ushort)1, (ushort)5) }, "Razer Chroma ARGB Controller") == DeviceKind.Other);
+        Check("геймпады с подсветкой — геймпады, мышь Chroma — мышь",
+              KindFromName("Razer Wolverine V2 Chroma Controller") == DeviceKind.Gamepad && KindFromName("Xbox Wireless Controller RGB") == DeviceKind.Gamepad
+              && KindFromName("Razer DeathAdder Chroma") == DeviceKind.Mouse && !LightingName("Controlled Device"));
 
         // 2. HID Battery Strength: подставной HIDP_VALUE_CAPS (страница 0x06, использование 0x20, отчёт 4, 0…100)
         var raw = new byte[ValueCapSize * 2];

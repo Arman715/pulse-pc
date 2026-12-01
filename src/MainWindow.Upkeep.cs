@@ -96,6 +96,7 @@ public partial class MainWindow
     private void OpenCleanFor(string title)
     {
         SelectTab(PgClean);
+        if (cleanDrive != Cleaner.SystemDrive) SwitchCleanDrive(Cleaner.SystemDrive);
         var item = cleanAll.FirstOrDefault(i => i.Title == title);
         if (item == null) return;
         // Пришли за одним пунктом — остальные (корзина, кэш обновлений) не должны удалиться заодно.

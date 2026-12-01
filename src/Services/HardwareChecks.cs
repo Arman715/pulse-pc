@@ -292,7 +292,10 @@ public static class HardwareChecks
         }
         if (g.Vendor == "NVIDIA" && !isLaptop)
         {
-            var (code, outp) = Shell.Run("nvidia-smi", "--query-gpu=pcie.link.gen.max,pcie.link.gen.gpumax,pcie.link.gen.hostmax,pcie.link.width.current,pcie.link.width.max --format=csv,noheader,nounits", 8000);
+            // Температура видеопамяти — тем же запуском (разбор Михаила, P-13): «Диагностика» спрашивает её сразу после шины.
+            var (code, outp) = Shell.Run("nvidia-smi", "--query-gpu=pcie.link.gen.max,pcie.link.gen.gpumax,pcie.link.gen.hostmax,pcie.link.width.current,pcie.link.width.max,temperature.memory --format=csv,noheader,nounits", 8000);
+            // Старый драйвер не знает temperature.memory и отвергает весь запрос — тогда без неё, как раньше.
+            if (code != 0) (code, outp) = Shell.Run("nvidia-smi", "--query-gpu=pcie.link.gen.max,pcie.link.gen.gpumax,pcie.link.gen.hostmax,pcie.link.width.current,pcie.link.width.max --format=csv,noheader,nounits", 8000);
             var first = (outp ?? "").Split('\n').Select(x => x.Trim()).FirstOrDefault(x => x.Length > 0) ?? "";
             var f = first.Split(',').Select(x => x.Trim()).ToArray();
             int N(int i) => i < f.Length && int.TryParse(f[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : 0;
@@ -300,6 +303,8 @@ public static class HardwareChecks
             {
                 g.Gen = N(0); g.GpuMaxGen = N(1); g.HostMaxGen = N(2);
                 if (g.CurWidth == 0) { g.CurWidth = N(3); g.MaxWidth = N(4); }
+                smiMemTemp = f.Length >= 6 && double.TryParse(f[5], NumberStyles.Float, CultureInfo.InvariantCulture, out double mt) && mt > 0 ? mt : double.NaN;
+                smiMemTempAt = DateTime.UtcNow;
             }
             var (c2, q) = Shell.Run("nvidia-smi", "-q -d MEMORY", 8000);
             if (c2 == 0) g.Bar1Mb = ParseBar1(q);
@@ -341,7 +346,19 @@ public static class HardwareChecks
     /// </summary>
     public static double ReadVramTemp(bool isLaptop)
     {
-        if (isLaptop || GpuVendors.MainVendor != "NVIDIA") return double.NaN;
+        double ab = Afterburner.MemTempC();           // MSI Afterburner видит память и у части карт, где драйвер молчит
+        if (isLaptop || GpuVendors.MainVendor != "NVIDIA") return ab;
+        double drv = ReadVramTempDriver();
+        return double.IsNaN(drv) ? ab : drv;
+    }
+
+    /// <summary>temperature.memory из запуска nvidia-smi в <see cref="ReadGpuLink"/> (NaN — «N/A»): второй запуск не нужен.</summary>
+    private static double smiMemTemp = double.NaN;
+    private static DateTime smiMemTempAt = DateTime.MinValue;
+
+    private static double ReadVramTempDriver()
+    {
+        if ((DateTime.UtcNow - smiMemTempAt).TotalSeconds < 30) return double.IsNaN(smiMemTemp) ? NvMemoryTemp() : smiMemTemp;
         try
         {
             var (code, outp) = Shell.Run("nvidia-smi", "--query-gpu=temperature.memory --format=csv,noheader,nounits", 6000);
@@ -958,17 +975,27 @@ public static class HardwareChecks
     /// <summary>Датчик «память» (NVAPI_THERMAL_TARGET_MEMORY = 2) из NvAPI_GPU_GetThermalSettings; у большинства GeForce его нет — тогда NaN.</summary>
     private static double NvMemoryTemp()
     {
+        if (NvLib.Spare) return double.NaN;
+        IntPtr lib = IntPtr.Zero;
+        bool initialized = false;
+        try { return NvMemoryTempWith(ref lib, ref initialized); }
+        finally { NvLib.Unload(lib, initialized); }
+    }
+
+    private static double NvMemoryTempWith(ref IntPtr lib, ref bool initialized)
+    {
         try
         {
             string dll = Path.Combine(Environment.SystemDirectory, "nvapi64.dll");
             if (!Environment.Is64BitProcess || !File.Exists(dll)) return double.NaN;
-            if (!NativeLibrary.TryLoad(dll, out IntPtr lib) || !NativeLibrary.TryGetExport(lib, "nvapi_QueryInterface", out IntPtr entry)) return double.NaN;
+            if (!NativeLibrary.TryLoad(dll, out lib) || !NativeLibrary.TryGetExport(lib, "nvapi_QueryInterface", out IntPtr entry)) return double.NaN;
             var query = Marshal.GetDelegateForFunctionPointer<NvQuery>(entry);
             T Fn<T>(uint id) where T : Delegate { IntPtr p = query(id); return p == IntPtr.Zero ? null : Marshal.GetDelegateForFunctionPointer<T>(p); }
             var init = Fn<NvPlain>(0x0150E828);
             var en = Fn<NvEnum>(0xE5AC921F);
             var th = Fn<NvThermal>(0xE3640A56);
             if (init == null || en == null || th == null || init() != 0) return double.NaN;
+            initialized = true;
             var handles = new IntPtr[64];
             if (en(handles, out int n) != 0 || n <= 0) return double.NaN;
             const int size = 8 + 3 * 20;

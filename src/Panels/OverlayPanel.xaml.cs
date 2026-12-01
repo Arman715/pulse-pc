@@ -389,7 +389,7 @@ public partial class OverlayPanel : UserControl, ISystemPanel
         OverlayItem.Low1 => L.T("Худший 1 % кадров за последние 30 с"),
         OverlayItem.FrameGraph => L.T("График времени кадра за 10 с"),
         OverlayItem.Gpu => L.T("Видеокарта: загрузка и температура"),
-        OverlayItem.Cpu => L.T("Процессор: загрузка и температура (если запущен MSI Afterburner)"),
+        OverlayItem.Cpu => L.T("Процессор: загрузка и температура (если запущен MSI Afterburner или HWiNFO)"),
         OverlayItem.Vram => L.T("Видеопамять: сколько занято"),
         OverlayItem.Ping => L.T("Пинг: до сервера игры, если он известен, иначе до интернета"),
         OverlayItem.Clock => L.T("Время"),

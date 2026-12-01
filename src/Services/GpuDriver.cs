@@ -381,12 +381,15 @@ public static class GpuDriver
     public static DateTime? InstalledAt(string service, int timeoutMs = 5000)
     {
         if (string.IsNullOrEmpty(service)) return null;
+        lock (InstalledCache)
+            if (InstalledCache.TryGetValue(service, out var hit) && (DateTime.UtcNow - hit.At).TotalMinutes < 10) return hit.When;
         DateTime? result = null;
         var task = Task.Run(() =>
         {
             var watch = Stopwatch.StartNew();
             using var reader = new EventLogReader(new EventLogQuery("System", PathType.LogName,
-                "*[System[Provider[@Name='Microsoft-Windows-UserPnp'] and (EventID=20003)]]") { ReverseDirection = true });
+                // Только за два года: на большом журнале без этого чтение упиралось в 5 секунд (разбор Михаила, P-12).
+                "*[System[Provider[@Name='Microsoft-Windows-UserPnp'] and (EventID=20003) and TimeCreated[timediff(@SystemTime) <= 63072000000]]]") { ReverseDirection = true });
             for (EventRecord e = reader.ReadEvent(); e != null && watch.ElapsedMilliseconds < timeoutMs; e = reader.ReadEvent())
             {
                 using (e)
@@ -404,8 +407,11 @@ public static class GpuDriver
             }
         });
         try { task.Wait(timeoutMs + 2000); } catch { }
+        if (task.IsCompleted) lock (InstalledCache) InstalledCache[service] = (DateTime.UtcNow, result);
         return result;
     }
+
+    private static readonly Dictionary<string, (DateTime At, DateTime? When)> InstalledCache = new(StringComparer.OrdinalIgnoreCase);
 
     // У событий драйвера нет готового описания в Windows: смысл — в строке данных («Graphics Exception: …»).
     private static string TextOf(EventRecord e)

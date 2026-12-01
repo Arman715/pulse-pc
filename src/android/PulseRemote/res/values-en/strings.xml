@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pulse PC Remote</string>
+
+    <string name="btn_retry">Retry</string>
+    <string name="btn_other">Different computer</string>
+    <string name="btn_no">No</string>
+    <string name="btn_match">It matches</string>
+    <string name="btn_connect">Connect</string>
+    <string name="btn_wake">Turn on the computer</string>
+    <string name="btn_paste">Paste from clipboard</string>
+    <string name="btn_open">Open the remote</string>
+
+    <string name="bad_link">Unrecognized link</string>
+    <string name="dlg_other_title">Different computer?</string>
+    <string name="dlg_cert_title">Computer certificate</string>
+    <string name="dlg_other_msg">The link points to a different computer: %1$s. Connect it instead of the previous one? This phone\'s key for the previous computer will be erased.</string>
+    <string name="dlg_otherfp_msg">The link changes the computer\'s certificate to %1$s (was %2$s). This happens after reinstalling Pulse PC, or if someone slipped you a link. Compare it with the fingerprint in Pulse PC → Phone → Connection. The phone\'s key will be erased and you will have to allow control again.</string>
+    <string name="dlg_newfp_msg">The link turns on encryption with certificate %1$s. Compare it with the fingerprint in Pulse PC → Phone → Connection. You will have to allow control on the computer again.</string>
+
+    <string name="trust_title">Trust this computer?</string>
+    <string name="trust_msg">The computer answering over the cable has the fingerprint\n\n%1$s\n\nCompare it with the fingerprint in Pulse PC → System → Phone → Connection (next to the \"For the app\" code). If it matches, the remote will work over the cable and Wi-Fi with encryption only. If it does not match or you cannot see it, tap \"No\".</string>
+
+    <string name="wait_title">Connecting\nto the computer…</string>
+    <string name="wait_text">Over the cable first, then Wi-Fi. Usually takes a couple of seconds.</string>
+
+    <string name="refused_title">Certificate\ndoes not match</string>
+    <string name="refused_text">The computer at this address answered with a different certificate (or without encryption on the previous port), so the remote was not opened. This happens if a computer is being impersonated on the network or Pulse PC was reinstalled on it. Scan the \"For the app\" code in Phone → Connection again, or connect the phone with a cable.</string>
+
+    <string name="stale_title">Address\nis out of date</string>
+    <string name="stale_text">The computer is on, but it no longer has a remote at this address: the key was changed or Pulse PC was reinstalled. Scan the new \"For the app\" code in Phone → Connection.</string>
+
+    <string name="offline_title">Computer\nis not responding</string>
+    <string name="offline_text">It may be off or asleep. If the network card and motherboard support it, you can turn it on from here.</string>
+    <string name="wake_hint">For the \"Turn on\" button to appear, open the remote once while the computer is on.</string>
+    <string name="wake_sent">Signal sent. The computer will turn on in 10–30 seconds.</string>
+
+    <string name="setup_title">Connect a\ncomputer</string>
+    <string name="setup_text">On the computer open Pulse PC → System → Phone and point the camera at the \"For the Android app\" code. Or copy the remote\'s address and paste it here.</string>
+    <string name="setup_hint">http://192.168.1.5:8765/key/r</string>
+    <string name="setup_error">Enter the remote\'s address from the Phone section: http://address:port/key/r on your home network.</string>
+    <string name="setup_foot">Works on the home network only. Each connection is confirmed on the computer. A pasted address works without encryption; for encryption and files use the \"For the app\" code.</string>
+
+    <string name="pick_files">Files for the computer</string>
+    <string name="file_default">file</string>
+    <string name="saved_downloads">Saved to Downloads: %1$s</string>
+    <string name="saved_app_folder">Saved to the app folder (Android/data/ru.pulsepc.remote/files/Download): %1$s</string>
+    <string name="save_failed">Download failed: %1$s</string>
+    <string name="err_response">response %1$d</string>
+    <string name="err_no_space">no room for the file</string>
+    <string name="err_no_dir">no folder</string>
+    <string name="err_no_name">no free file name</string>
+</resources>

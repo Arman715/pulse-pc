@@ -87,6 +87,10 @@ public static class SafeFs
         catch { return false; }
     }
 
+    /// <summary>На других дисках (1.6, «Очистка» по дискам) чистится только кэш шейдеров и временные файлы Steam в библиотеке.</summary>
+    private static readonly System.Text.RegularExpressions.Regex OtherDriveFolder =
+        new(@"^[A-Za-z]:\\.+\\steamapps\\(shadercache|temp)\\", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     /// <summary>Защита от ошибки в пути: чистим только вложенные папки системного диска, никогда не корни.</summary>
     public static bool IsSafe(string path)
     {
@@ -95,7 +99,7 @@ public static class SafeFs
         try { full = Path.GetFullPath(path).TrimEnd('\\'); } catch { return false; }
 
         string sysDrive = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ?? @"C:\";
-        if (!full.StartsWith(sysDrive, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!full.StartsWith(sysDrive, StringComparison.OrdinalIgnoreCase)) return OtherDriveFolder.IsMatch(full + "\\");
         if (full.Split('\\').Length < 3) return false;
 
         string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -214,8 +218,8 @@ public static class Cleaner
             new()
             {
                 Title = "Корзина", Selected = true, Irreversible = true,
-                Hint = L.T("Всё, что лежит в корзине."),
-                Scan = RecycleBinSize, Clean = EmptyRecycleBin,
+                Hint = L.T("Всё, что удалено с системного диска в корзину. Корзины других дисков — на их страницах."),
+                Scan = () => RecycleBinSize(SystemDrive + @":\"), Clean = () => EmptyRecycleBin(SystemDrive + @":\"),
             },
             new()
             {
@@ -420,20 +424,128 @@ public static class Cleaner
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHEmptyRecycleBin(IntPtr hwnd, string root, uint flags);
 
-    private static long RecycleBinSize()
+    private static long RecycleBinSize() => RecycleBinSize(null);
+
+    private static long EmptyRecycleBin() => EmptyRecycleBin(null);
+
+    /// <summary>Корзина одного диска (root «D:\») или всех (null).</summary>
+    private static long RecycleBinSize(string root)
     {
         try
         {
             var info = new SHQUERYRBINFO { cbSize = (uint)Marshal.SizeOf<SHQUERYRBINFO>() };
-            return SHQueryRecycleBin(null, ref info) == 0 ? info.i64Size : 0;
+            return SHQueryRecycleBin(root, ref info) == 0 ? info.i64Size : 0;
         }
         catch { return 0; }
     }
 
-    private static long EmptyRecycleBin()
+    private static long EmptyRecycleBin(string root)
     {
-        long before = RecycleBinSize();
-        try { SHEmptyRecycleBin(IntPtr.Zero, null, 0x1 | 0x2 | 0x4); } catch { }   // без вопросов, окна и звука
-        return Math.Max(0, before - RecycleBinSize());
+        long before = RecycleBinSize(root);
+        try { SHEmptyRecycleBin(IntPtr.Zero, root, 0x1 | 0x2 | 0x4); } catch { }   // без вопросов, окна и звука
+        return Math.Max(0, before - RecycleBinSize(root));
+    }
+
+    // ================================================================== другие диски (1.6, просьба 29.11.2026)
+    /// <summary>Буква системного диска («C»).</summary>
+    public static string SystemDrive => (Path.GetPathRoot(Win) ?? @"C:\")[..1].ToUpperInvariant();
+
+    /// <summary>Свободно на диске («D»), байт.</summary>
+    public static long DriveFree(string letter)
+    {
+        try { return new DriveInfo(letter[..1] + @":\").AvailableFreeSpace; } catch { return 0; }
+    }
+
+    /// <summary>
+    /// Пункты «Очистки» для несистемного диска: кэш шейдеров и временные файлы Steam в библиотеках на этом диске, корзина
+    /// этого диска. Игры, сохранения и файлы человека не трогаются — только то, что Steam создаёт заново сам.
+    /// </summary>
+    public static List<CleanItem> BuildDriveItems(string letter)
+    {
+        string root = letter[..1].ToUpperInvariant() + @":\";
+        var libs = new List<string>();
+        try { libs = GameLibrary.SteamLibraries().Where(l => l.StartsWith(root, StringComparison.OrdinalIgnoreCase)).ToList(); } catch { }
+        var shader = libs.Select(l => new CleanRule(Path.Combine(l, @"steamapps\shadercache"))).ToArray();
+        var temp = libs.Select(l => new CleanRule(Path.Combine(l, @"steamapps\temp"), 1)).ToArray();
+        var list = new List<CleanItem>();
+        if (libs.Count > 0)
+        {
+            list.Add(new CleanItem
+            {
+                Title = "Кэш шейдеров Steam", Selected = true,
+                Hint = L.F("{0} — игры соберут его заново при запуске: первый запуск будет дольше. Во время игры не чистится.", string.Join(", ", shader.Select(r => r.Dir))),
+                Scan = () => ScanRules(shader), Clean = () => GameHooks.InGame ? 0 : CleanRules(shader),
+            });
+            list.Add(new CleanItem
+            {
+                Title = "Временные файлы Steam", Selected = true,
+                Hint = L.T(@"Папки steamapps\temp: остатки установок и обновлений старше суток. Идущие загрузки не трогаются."),
+                Scan = () => ScanRules(temp), Clean = () => CleanRules(temp),
+            });
+        }
+        list.Add(new CleanItem
+        {
+            Title = "Корзина на этом диске", Selected = true, Irreversible = true,
+            Hint = L.F("Всё, что удалено с диска {0} в корзину.", root.TrimEnd('\\')),
+            Scan = () => RecycleBinSize(root), Clean = () => EmptyRecycleBin(root),
+        });
+        return list;
+    }
+
+    /// <summary>Папка и её размер для «Что занимает место»; Rest — «остальное».</summary>
+    public sealed record SpaceRow(string Path, long Bytes, bool Rest = false, int RestCount = 0);
+
+    /// <summary>
+    /// Что занимает место на диске: один проход по всем файлам, размеры складываются в папки до 4 уровней. Большая папка
+    /// (больше четверти занятого) раскрывается до вложенных, чтобы было видно конкретную игру, а не «SteamLibrary».
+    /// Только чтение. На большом диске — минута-две.
+    /// </summary>
+    public static List<SpaceRow> Space(string letter, int top = 8)
+    {
+        string root = letter[..1].ToUpperInvariant() + @":\";
+        var size = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        long total = 0;
+        try
+        {
+            foreach (var f in new DirectoryInfo(root).EnumerateFiles("*", opts))
+            {
+                long len;
+                try { len = f.Length; } catch { continue; }
+                total += len;
+                var parts = (f.DirectoryName ?? root).Substring(root.Length).Split('\\', StringSplitOptions.RemoveEmptyEntries);
+                string p = root.TrimEnd('\\');
+                for (int i = 0; i < Math.Min(4, parts.Length); i++)
+                {
+                    p += "\\" + parts[i];
+                    size[p] = size.GetValueOrDefault(p) + len;
+                }
+            }
+        }
+        catch (Exception ex) { Log.Error("что занимает место", ex); }
+        return Pick(size, total, top);
+    }
+
+    /// <summary>Какие папки показать: с первого уровня, раскрывая самую большую, пока она больше четверти всего.</summary>
+    internal static List<SpaceRow> Pick(Dictionary<string, long> size, long total, int top)
+    {
+        if (total <= 0) return new();
+        static int Depth(string k) => k.Count(c => c == '\\');
+        var shown = size.Keys.Where(k => Depth(k) == 1).ToList();
+        for (int round = 0; round < 6; round++)
+        {
+            var big = shown.Where(k => size[k] > total / 4 && Depth(k) < 4).OrderByDescending(k => size[k]).FirstOrDefault();
+            if (big == null) break;
+            var kids = size.Keys.Where(k => Depth(k) == Depth(big) + 1 && k.StartsWith(big + "\\", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (kids.Count == 0) break;
+            shown.Remove(big);
+            shown.AddRange(kids);
+            // Файлы, лежащие прямо в раскрытой папке, — в «остальное».
+        }
+        var ordered = shown.OrderByDescending(k => size[k]).ToList();
+        var rows = ordered.Take(top).Select(k => new SpaceRow(k, size[k])).ToList();
+        long rest = total - rows.Sum(r => r.Bytes);
+        if (rest > 0) rows.Add(new SpaceRow("", rest, true, Math.Max(0, ordered.Count - top)));
+        return rows;
     }
 }

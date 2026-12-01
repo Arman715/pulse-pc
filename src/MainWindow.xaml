@@ -201,6 +201,7 @@
                 <RowDefinition Height="2"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
             <!-- ===================== ЗАГОЛОВОК ОКНА С ВКЛАДКАМИ ===================== -->
@@ -2318,6 +2319,10 @@
                             </WrapPanel>
                             <TextBlock x:Name="CleanSummary" Style="{StaticResource PkSub}"
                                        Text="Найдите мусор — программа покажет, сколько занимает каждая категория. Сам поиск ничего не удаляет."/>
+                            <!-- 1.6: выбор диска (просьба 29.11.2026); кнопки строятся в коде по списку дисков -->
+                            <Border x:Name="CleanDrivesBox" Style="{StaticResource PkSegBox}" HorizontalAlignment="Left" Margin="0,18,0,0" Visibility="Collapsed">
+                                <WrapPanel x:Name="CleanDrives"/>
+                            </Border>
 
                             <pn:SplitPanel Ratio="1.5" Gap="18" StackBelow="1060" Stretch="True" Margin="0,20,0,0">
                                 <!-- Выбрано к удалению: крупное число и полоса по категориям -->
@@ -2367,6 +2372,15 @@
                             <ItemsControl x:Name="CleanEmptyList" ItemTemplate="{StaticResource CleanEmptyCard}" Focusable="False" Margin="0,-12,0,0">
                                 <ItemsControl.ItemsPanel><ItemsPanelTemplate><pn:AutoGrid MinColumnWidth="380" MaxColumns="2" ColumnGap="28" RowGap="0"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                             </ItemsControl>
+
+                            <!-- 1.6: что занимает место на выбранном диске — только показ, удаляет человек сам -->
+                            <local:SectionHead x:Name="SpaceHdr" Title="Что занимает место" Note="только показ — удаляете вы сами"/>
+                            <StackPanel x:Name="SpaceList"/>
+                            <WrapPanel Margin="0,10,0,0">
+                                <Button x:Name="BtnSpace" Style="{StaticResource Outline}" Content="Посмотреть" Click="BtnSpace_Click" Margin="0,0,14,0"/>
+                                <TextBlock x:Name="SpaceNote" Style="{StaticResource Caption}" VerticalAlignment="Center"
+                                           Text="Программа пройдёт по всем папкам диска и покажет самые большие. На большом диске — минута-две; ничего не удаляет."/>
+                            </WrapPanel>
 
                             <!-- Плановая очистка -->
                             <local:SectionHead Title="Плановая очистка"/>
@@ -2968,9 +2982,27 @@
                 </Grid>
             </Grid>
 
+            <!-- ===================== ПОЛОСА ПОДДЕРЖКИ: на любой вкладке, закрыть нельзя ===================== -->
+            <Border x:Name="SupportBanner" Grid.Row="3" Height="40" Background="{DynamicResource Base}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Loaded="SupportBanner_Loaded">
+                <Grid Margin="20,0,20,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Path Data="M10,17 C4,12.5 2,9.5 2,6.8 C2,4.5 3.8,3 5.8,3 C7.5,3 9,4 10,5.5 C11,4 12.5,3 14.2,3 C16.2,3 18,4.5 18,6.8 C18,9.5 16,12.5 10,17 Z"
+                          Width="18" Height="18" Stretch="Uniform" Fill="Transparent" Stroke="{DynamicResource Accent}" StrokeThickness="1.5" StrokeLineJoin="Round" Margin="4,0,12,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="SupportText" Grid.Column="1" VerticalAlignment="Center" FontSize="12.5" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource Ink2}" SizeChanged="SupportText_SizeChanged">
+                        <Run x:Name="SupportBold" FontWeight="SemiBold" Foreground="{DynamicResource Ink1}"/><Run x:Name="SupportRest"/>
+                    </TextBlock>
+                    <Button x:Name="BtnSupport" Grid.Column="2" Style="{StaticResource Primary}" Height="26" Padding="14,0" Margin="14,0,0,0" VerticalAlignment="Center" Click="BtnSupport_Click"/>
+                </Grid>
+            </Border>
+
             <!-- ===================== ПОДВАЛ: строка состояния листа ===================== -->
-            <Border Grid.Row="3" Background="{DynamicResource FootBand}" IsHitTestVisible="False"/>
-            <Grid Grid.Row="3" Height="34" Margin="20,0,20,0">
+            <Border Grid.Row="4" Background="{DynamicResource FootBand}" IsHitTestVisible="False"/>
+            <Grid Grid.Row="4" Height="34" Margin="20,0,20,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>

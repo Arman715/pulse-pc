@@ -145,7 +145,27 @@ public sealed class NetMonitor : IDisposable
     public PingTarget Internet { get; } = new() { Host = InternetHosts[0] };
     public PingTarget Router { get; } = new() { Host = null };
     public volatile string AdapterText = "";
-    public volatile bool Active;
+    /// <summary>
+    /// Мерить сейчас (открыта страница сети или идёт запись игры). Выключено — поток спит до включения, а не просыпается
+    /// дважды в секунду проверить флаг.
+    /// </summary>
+    public bool Active
+    {
+        get => active;
+        set
+        {
+            if (active == value) return;
+            active = value;
+            if (value) Signal();
+        }
+    }
+    private volatile bool active;
+    private readonly SemaphoreSlim wake = new(0, 1);
+
+    private void Signal()
+    {
+        try { if (wake.CurrentCount == 0) wake.Release(); } catch (SemaphoreFullException) { } catch (ObjectDisposedException) { }
+    }
     /// <summary>В интернет Windows ходит через VPN (имя подключения — VpnName). Роутер тогда берётся из обычного подключения.</summary>
     public volatile bool Vpn;
     public volatile string VpnName = "";
@@ -167,7 +187,7 @@ public sealed class NetMonitor : IDisposable
         using var pingB = new Ping();
         while (!disposed)
         {
-            if (!Active) { await Task.Delay(500); continue; }
+            if (!active) { try { await wake.WaitAsync(TimeSpan.FromMinutes(1)); } catch (ObjectDisposedException) { break; } continue; }
             try
             {
                 if (loops++ % 30 == 0) RefreshAdapter();
@@ -366,7 +386,7 @@ public sealed class NetMonitor : IDisposable
         return null;
     }
 
-    public void Dispose() => disposed = true;
+    public void Dispose() { disposed = true; Signal(); }
 }
 
 /// <summary>Самопроверка счётчиков пинга и сохранения сессий (на выдуманных данных, сеть и настоящие сессии не трогаются).</summary>
@@ -462,6 +482,17 @@ public static class SessionChecks
             Environment.SetEnvironmentVariable("PULSEPC_DATA", old);
             try { Directory.Delete(box, true); } catch { }
         }
-        return fails.Count == 0 ? "OK (13 проверок)" : "FAIL: " + string.Join("; ", fails);
+        // Выключенный замер не крутится: поток ждёт включения, а не просыпается дважды в секунду (сеть не трогается — замер не включается).
+        {
+            var nm = new NetMonitor();
+            int samples = 0;
+            nm.Sampled += () => Interlocked.Increment(ref samples);
+            nm.Start();
+            nm.Active = false;
+            Thread.Sleep(1200);
+            nm.Dispose();
+            Check("выключенный замер ничего не мерит и закрывается", Volatile.Read(ref samples) == 0 && !nm.Active);
+        }
+        return fails.Count == 0 ? "OK (14 проверок)" : "FAIL: " + string.Join("; ", fails);
     }
 }

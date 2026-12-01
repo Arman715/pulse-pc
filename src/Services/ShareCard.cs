@@ -93,7 +93,7 @@ public static class ShareCard
         {
             string pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
             if (string.IsNullOrEmpty(pictures)) pictures = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Pictures");
-            return Path.Combine(pictures, L.T("Пульс ПК"));
+            return Path.Combine(pictures, Installer.FileName);      // имена папок — латиницей
         }
     }
 

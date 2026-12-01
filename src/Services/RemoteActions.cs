@@ -32,18 +32,19 @@ public static class RemoteActions
             {
                 foreach (var s in steps) { try { Do(s); } catch (Exception ex) { Log.Error("пульт: шаг цепочки", ex); } Thread.Sleep(600); }
             });
-            Remote.Note(dev.Name, L.F("«{0}»: {1}", b.Label, Fmt.Plural(steps.Count, "шаг", "шага", "шагов")));
+            Remote.Note(dev.Name, $"«{b.Label}»", Fmt.Plural(steps.Count, "шаг", "шага", "шагов"), Remote.EntryKind.Done, Remote.ActKind.Button);
             return new Result(true, L.F("Запущено: {0}", Fmt.Plural(steps.Count, "шаг", "шага", "шагов")));
         }
         try
         {
             string text = Do(d);
-            Remote.Note(dev.Name, $"«{b.Label}»" + (string.IsNullOrEmpty(text) ? "" : ": " + text));
+            Remote.Note(dev.Name, $"«{b.Label}»", text, Remote.EntryKind.Done, d.Kind == "pc" && d.Name is "sleep" or "off" ? Remote.ActKind.Power : Remote.ActKind.Button);
             return new Result(true, text);
         }
         catch (Exception ex)
         {
             Log.Error("пульт: кнопка " + b.Label, ex);
+            Remote.Note(dev.Name, $"«{b.Label}»", L.T("не получилось"), Remote.EntryKind.Refused, d.Kind == "pc" && d.Name is "sleep" or "off" ? Remote.ActKind.Power : Remote.ActKind.Button);
             return new Result(false, L.T("Не получилось — подробности в журнале программы."));
         }
     }
@@ -51,10 +52,23 @@ public static class RemoteActions
     /// <summary>Одно действие. Возвращает короткий итог для телефона.</summary>
     private static string Do(RemoteDo d)
     {
-        if (DryRun != null) { DryRun.Add(d.Kind + ":" + d.Name + d.App + string.Join("+", d.Keys) + d.Url); return "ok"; }
+        if (DryRun != null)
+        {
+            DryRun.Add(d.Kind + ":" + d.Name + d.App + string.Join("+", d.Keys) + d.Url);
+            if (d.Kind is "url" or "app")
+            {
+                // Тот же путь, что при настоящем нажатии, только Проводник не вызывается: в DryRun видно, чем открылось бы.
+                var keep = GameLibrary.DryRun;
+                GameLibrary.DryRun = DryRun;
+                try { Open(d); } catch (Exception) { /* проверка: программы нет или адрес не разобрался — ничего не запускается */ } finally { GameLibrary.DryRun = keep; }
+            }
+            return "ok";
+        }
         var host = Remote.Host;
         switch (d.Kind)
         {
+            case "obs":
+                return Obs.Run(d.Name, d.Scene);
             case "pulse":
                 switch (d.Name)
                 {
@@ -80,6 +94,8 @@ public static class RemoteActions
                     case "powermax":
                         if (host == null) return "";
                         bool max = PowerAuto.ModeOf(host.Settings) != PowerAuto.ModeAlways;
+                        // С телефона на батарее «всегда максимальное» не включается: ноутбук не должен сесть за час без ведома человека.
+                        if (max && PowerAuto.OnBattery()) return L.T("на батарее питание не повышаем — подключите зарядку");
                         string err = null;
                         host.Ui(() => err = PowerAuto.SetMode(host, max ? PowerAuto.ModeAlways : PowerAuto.ModeGame));
                         return max ? L.T("питание на максимуме") : L.T("питание — максимум только в играх");
@@ -105,13 +121,8 @@ public static class RemoteActions
                 Keys.Combo(d.Keys.Select(k => Remote.KeyCodes[k]).ToList());
                 return string.Join("+", d.Keys);
             case "url":
-                using (Process.Start(new ProcessStartInfo(d.Url) { UseShellExecute = true })) { }
-                return "";
             case "app":
-                var app = Remote.Apps().FirstOrDefault(a => a.Id == d.App) ?? throw new InvalidOperationException("программы нет в списке");
-                if (app.Game) GameLibrary.Launch(new GameEntry { Title = app.Name, Target = app.Target, Arguments = app.Args });
-                else using (Process.Start(new ProcessStartInfo(app.Target) { UseShellExecute = true })) { }
-                return L.F("запущено: {0}", app.Name);
+                return Open(d);
             case "pc":
                 switch (d.Name)
                 {
@@ -124,6 +135,23 @@ public static class RemoteActions
                 break;
         }
         throw new InvalidOperationException("неизвестное действие " + d.Kind + ":" + d.Name);
+    }
+
+    /// <summary>
+    /// Сайт или программа — через Проводник, с правами пользователя: сама программа работает от администратора,
+    /// и прямой Process.Start передал бы эти права всему, что открыто с телефона. Адрес — в экранированном виде
+    /// (AbsoluteUri): кавычка или пробел из адреса не попадут в командную строку Проводника.
+    /// </summary>
+    private static string Open(RemoteDo d)
+    {
+        if (d.Kind == "url")
+        {
+            GameLibrary.OpenAsUser(new Uri(d.Url).AbsoluteUri);
+            return "";
+        }
+        var app = AppCatalog.Find(d.App) ?? throw new InvalidOperationException("программы нет в списке");
+        AppCatalog.Launch(app);
+        return L.F("запущено: {0}", app.Name);
     }
 
     private static void Shutdown(string args)
@@ -143,11 +171,24 @@ public static class RemoteActions
         try { if (Audio.Muted(capture: true) is bool m) s["sound:mic"] = !m; } catch { }
         try { if (Audio.Muted(capture: false) is bool m2) s["sound:mute"] = m2; } catch { }
         s["pc:timer"] = TimerLeftMinutes() != null;
+        try
+        {
+            var o = Obs.Status();
+            if (o.Connected)
+            {
+                s["obs:stream"] = o.Streaming; s["obs:record"] = o.Recording; s["obs:clip"] = o.Replay;
+                foreach (var name in o.Scenes) s["obs:scene:" + name] = name == o.Scene;
+            }
+        }
+        catch { }
         return s;
     }
 
     [DllImport("user32.dll")] private static extern bool LockWorkStation();
     [DllImport("powrprof.dll")] private static extern bool SetSuspendState(bool hibernate, bool force, bool disableWake);
+
+    /// <summary>Медиаклавиша (0xB3 играть/пауза, 0xB0 следующий, 0xB1 предыдущий): запасной путь «Сейчас играет» (PanelMedia).</summary>
+    internal static void MediaKey(int vk) => Keys.Tap(vk);
 
     // ================================================================== клавиши
     private static class Keys
@@ -180,138 +221,46 @@ public static class RemoteActions
         }
     }
 
-    // ================================================================== звук (Core Audio)
+    // ================================================================== звук (через AudioWorker)
+    // Тот же поток звука и те же каналы, что у панели: кнопка микрофона глушит микрофон «для связи», если он отличается
+    // от основного (через него говорят Discord и игры), а не микрофон роли «мультимедиа».
     private static class Audio
     {
-        [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] private class Enumerator { }
-
-        [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDeviceEnumerator
+        private static AudioChannel Channel(string ch)
         {
-            int EnumAudioEndpoints(int flow, int mask, out IntPtr devices);
-            int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice device);
+            var s = AudioWorker.State();
+            return ch == "mic" ? s.Channels.FirstOrDefault(c => c.Ch == "mic:comms") ?? s.Channels.FirstOrDefault(c => c.Ch == "mic:console")
+                               : s.Channels.FirstOrDefault(c => c.Ch == ch);
         }
 
-        [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IMMDevice
-        {
-            int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o);
-        }
-
-        [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IAudioEndpointVolume
-        {
-            int RegisterControlChangeNotify(IntPtr n);
-            int UnregisterControlChangeNotify(IntPtr n);
-            int GetChannelCount(out uint c);
-            int SetMasterVolumeLevel(float db, ref Guid ctx);
-            int SetMasterVolumeLevelScalar(float level, ref Guid ctx);
-            int GetMasterVolumeLevel(out float db);
-            int GetMasterVolumeLevelScalar(out float level);
-            int SetChannelVolumeLevel(uint ch, float db, ref Guid ctx);
-            int SetChannelVolumeLevelScalar(uint ch, float level, ref Guid ctx);
-            int GetChannelVolumeLevel(uint ch, out float db);
-            int GetChannelVolumeLevelScalar(uint ch, out float level);
-            int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx);
-            int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
-        }
-
-        [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IAudioSessionManager2
-        {
-            int GetAudioSessionControl(IntPtr a, int b, out IntPtr c);
-            int GetSimpleAudioVolume(IntPtr a, int b, out IntPtr c);
-            int GetSessionEnumerator(out IAudioSessionEnumerator e);
-        }
-
-        [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IAudioSessionEnumerator
-        {
-            int GetCount(out int n);
-            int GetSession(int i, out IAudioSessionControl2 s);
-        }
-
-        [ComImport, Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IAudioSessionControl2
-        {
-            int GetState(out int s);
-            int GetDisplayName(out IntPtr n);
-            int SetDisplayName(string n, ref Guid c);
-            int GetIconPath(out IntPtr p);
-            int SetIconPath(string p, ref Guid c);
-            int GetGroupingParam(out Guid g);
-            int SetGroupingParam(ref Guid g, ref Guid c);
-            int RegisterAudioSessionNotification(IntPtr n);
-            int UnregisterAudioSessionNotification(IntPtr n);
-            int GetSessionIdentifier(out IntPtr s);
-            int GetSessionInstanceIdentifier(out IntPtr s);
-            int GetProcessId(out uint pid);
-        }
-
-        [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface ISimpleAudioVolume
-        {
-            int SetMasterVolume(float level, ref Guid ctx);
-            int GetMasterVolume(out float level);
-            int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx);
-            int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
-        }
-
-        private static T Activate<T>(bool capture) where T : class
-        {
-            var en = (IMMDeviceEnumerator)new Enumerator();
-            if (en.GetDefaultAudioEndpoint(capture ? 1 : 0, 1, out var dev) != 0 || dev == null) return null;
-            var iid = typeof(T).GUID;
-            return dev.Activate(ref iid, 23, IntPtr.Zero, out object o) == 0 ? o as T : null;
-        }
-
-        public static bool? Muted(bool capture)
-        {
-            var v = Activate<IAudioEndpointVolume>(capture);
-            return v != null && v.GetMute(out bool m) == 0 ? m : null;
-        }
+        public static bool? Muted(bool capture) => Channel(capture ? "mic" : "out")?.Muted;
 
         /// <summary>Переключить «без звука». Возвращает новое состояние (true — выключен).</summary>
         public static bool ToggleMute(bool capture)
         {
-            var v = Activate<IAudioEndpointVolume>(capture) ?? throw new InvalidOperationException(capture ? "нет микрофона" : "нет устройства вывода");
-            v.GetMute(out bool m);
-            var g = Guid.Empty;
-            Marshal.ThrowExceptionForHR(v.SetMute(!m, ref g));
-            return !m;
+            string ch = capture ? "mic" : "out";
+            var c = Channel(ch) ?? throw new InvalidOperationException(capture ? L.T("нет микрофона") : L.T("нет устройства вывода"));
+            string error = AudioWorker.MuteNow(ch, !c.Muted);
+            if (error != null) throw new InvalidOperationException(error);
+            return !c.Muted;
         }
 
         public static int Step(float delta)
         {
-            var v = Activate<IAudioEndpointVolume>(false) ?? throw new InvalidOperationException("нет устройства вывода");
-            v.GetMasterVolumeLevelScalar(out float now);
-            float next = Math.Clamp(now + delta, 0f, 1f);
-            var g = Guid.Empty;
-            Marshal.ThrowExceptionForHR(v.SetMasterVolumeLevelScalar(next, ref g));
+            var c = Channel("out") ?? throw new InvalidOperationException(L.T("нет устройства вывода"));
+            double next = Math.Clamp(c.Level + delta, 0, 1);
+            AudioWorker.Set("out", next);
             return (int)Math.Round(next * 100);
         }
 
-        /// <summary>Громкость всех звуковых сеансов программы (по имени процесса). Возвращает, сколько сеансов изменено.</summary>
+        /// <summary>Громкость программы по имени процесса (как раньше: имя или его начало). Возвращает, сколько каналов изменено.</summary>
         public static int SetAppVolume(string process, float level)
         {
-            var mgr = Activate<IAudioSessionManager2>(false) ?? throw new InvalidOperationException("нет устройства вывода");
-            Marshal.ThrowExceptionForHR(mgr.GetSessionEnumerator(out var en));
-            en.GetCount(out int count);
-            int changed = 0;
-            for (int i = 0; i < count; i++)
-            {
-                if (en.GetSession(i, out var s) != 0 || s == null) continue;
-                if (s.GetProcessId(out uint pid) != 0 || pid == 0) continue;
-                string name;
-                try { using var p = Process.GetProcessById((int)pid); name = p.ProcessName; } catch { continue; }
-                if (!string.Equals(name, process, StringComparison.OrdinalIgnoreCase) && !name.StartsWith(process, StringComparison.OrdinalIgnoreCase)) continue;
-                if (s is ISimpleAudioVolume vol)
-                {
-                    var g = Guid.Empty;
-                    if (vol.SetMasterVolume(Math.Clamp(level, 0f, 1f), ref g) == 0) changed++;
-                }
-            }
-            return changed;
+            if (string.IsNullOrEmpty(process)) return 0;
+            var hit = AudioWorker.State().Channels.Where(c => c.Ch.StartsWith("app:", StringComparison.Ordinal) && !c.Silent && c.IconId.StartsWith("p:", StringComparison.Ordinal)
+                && c.IconId[2..].StartsWith(process, StringComparison.OrdinalIgnoreCase)).ToList();
+            foreach (var c in hit) AudioWorker.Set(c.Ch, Math.Clamp(level, 0f, 1f));
+            return hit.Count;
         }
     }
 
@@ -323,21 +272,22 @@ public static class RemoteActions
         void Check(string what, bool ok) { n++; if (!ok) fails.Add(what); }
         string dir = Path.Combine(Path.GetTempPath(), "PulsePC-remote-test-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
-        var keepApps = Remote.TestApps;
+        IDisposable apps = null;
         try
         {
             Remote.TestFolder = dir; Remote.testOn = true; DryRun = new List<string>();
-            Remote.TestApps = new() { new Remote.AppItem("s:abc", "Discord", "start", @"C:\x\Discord.lnk", "", false), new Remote.AppItem("g:def", "PUBG", "game", "steam://rungameid/578080", "", true) };
+            apps = AppCatalog.UseForTest(new[] { new AppEntry("s:abc", "Discord", "start", @"C:\x\Discord.lnk", "", ""), new AppEntry("g:def", "PUBG", "game", "steam://rungameid/578080", "", "") });
 
             // Подключение: без «Разрешить» ключа нет; ключ отдаётся один раз; чужой ключ не пускает.
-            string id = Remote.RequestPair("Pixel 8", "android", "192.168.1.5");
-            Check("подключение: запрос принят", id != null && Remote.PairState(id).State == "wait");
-            Check("подключение: без разрешения нет доступа", Remote.Handle("GET", "b", "", "", "192.168.1.5").Code == 401);
+            string id = Remote.RequestPair("Pixel 8", "android", "192.168.1.5", out string code);
+            Check("подключение: запрос принят, у него код из 4 цифр", id != null && Remote.PairState(id).State == "wait" && code is { Length: 4 } && code.All(char.IsAsciiDigit)
+                && Remote.Pending().Single(p => p.Id == id).Code == code);
+            Check("подключение: без разрешения нет доступа", Remote.Authorize("") == null && Remote.Handle("GET", "obs/shot", "", "", "192.168.1.5").Code == 401);
             Remote.Approve(id);
             var (state, token) = Remote.PairState(id);
             Check("подключение: после «Разрешить» — ключ", state == "ok" && token?.Length >= 40);
             Check("подключение: ключ отдаётся один раз", Remote.PairState(id).State == "gone");
-            Check("ключ пускает, чужой — нет", Remote.Handle("GET", "b", token, "", "x").Code == 200 && Remote.Handle("GET", "b", token + "x", "", "x").Code == 401);
+            Check("ключ пускает, чужой — нет", Remote.Authorize(token)?.Id == id && Remote.Authorize(token + "x") == null && Remote.Handle("GET", "obs/shot", token + "x", "", "x").Code == 401);
             Check("на компьютере хранится не ключ, а отпечаток", !File.ReadAllText(Path.Combine(dir, "remote-devices.json")).Contains(token));
             string id2 = Remote.RequestPair("Чужой", "browser", "192.168.1.9");
             Remote.Reject(id2);
@@ -357,26 +307,41 @@ public static class RemoteActions
                 && Remote.Validate(With(new RemoteDo { Kind = "keys", Keys = new() { "notakey" } })) != null);
             Check("выключение нельзя спрятать в цепочку", Remote.Validate(With(new RemoteDo { Kind = "macro", Steps = new() { new RemoteDo { Kind = "pc", Name = "off" } } })) != null);
             Check("неизвестный вид действия не принимается", Remote.Validate(With(new RemoteDo { Kind = "shell", Name = "rm" })) != null);
-            Check("сохранить чужие кнопки без ключа нельзя", Remote.Handle("POST", "b", "", "{}", "x").Code == 401);
+
+            // Прежние адреса b, a, apps, mix убраны: кнопки, нажатия и звук — только через панель (PanelHub, права там).
+            // Оставшийся снимок OBS требует право «OBS»: без него — 403 (с правом не проверяется — пошёл бы запрос к OBS).
+            string Tok(string devId, int? rights)
+            {
+                string t = "test-token-" + devId + "-0123456789abcdef0123456789";
+                Remote.TestAddDevice(new RemoteDevice { Id = devId, Name = devId, Kind = "android", Rights = rights,
+                    TokenHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(t))) });
+                return t;
+            }
+            string none = Tok("r0", 0), btns = Tok("r1", (int)PanelRight.Buttons);
+            Check("прежние адреса b, a, apps, mix не отвечают (404) и ничего не выполняют",
+                new[] { ("GET", "b"), ("POST", "b"), ("POST", "a"), ("GET", "apps"), ("GET", "mix"), ("POST", "mix") }
+                    .All(x => Remote.Handle(x.Item1, x.Item2, btns, "{\"button\":\"pre\",\"set\":\"none\"}", "x").Code == 404) && DryRun.Count == 0);
+            Check("снимок OBS без права «OBS» — 403", Remote.Handle("GET", "obs/shot", none, "", "x").Code == 403 && Remote.Handle("GET", "obs/shot", btns, "", "x").Code == 403);
 
             // Нажатия: выключение — только с подтверждением; ничего настоящего не выполняется (DryRun).
-            Remote.SaveBoard(b);
-            var off = Remote.Handle("POST", "a", token, "{\"button\":\"off\"}", "x");
-            Check("выключение без подтверждения не выполняется", DryRun.Count == 0 && System.Text.Encoding.UTF8.GetString(off.Body).Contains("\"confirm\":true"));
-            Remote.Handle("POST", "a", token, "{\"button\":\"off\",\"confirm\":true}", "x");
+            var dev = Remote.Devices().Single(d => d.Id == id);
+            var offButton = b.Pages.SelectMany(p => p.Buttons).Single(x => x.Id == "off");
+            var off = Run(offButton, dev, false);
+            Check("выключение без подтверждения не выполняется", DryRun.Count == 0 && off.NeedConfirm && !off.Ok);
+            Run(offButton, dev, true);
             Check("с подтверждением — выполняется", DryRun.Contains("pc:off"));
-            Check("неизвестная кнопка — 404", Remote.Handle("POST", "a", token, "{\"button\":\"nope\"}", "x").Code == 404);
-            int ok = 0; for (int i = 0; i < 8; i++) if (Remote.Handle("POST", "a", token, "{\"button\":\"pre\"}", "x").Code == 200) ok++;
-            Check("не больше 5 нажатий в секунду", ok <= 5);
+            DryRun.Clear();
+            var pre = b.Pages.SelectMany(p => p.Buttons).Single(x => x.Id == "pre");
+            Check("обычная кнопка выполняется сразу", Run(pre, dev, false).Ok && DryRun.Contains("pulse:beforegame"));
 
-            // Выключено — ничего не отвечает, кроме страницы.
+            // Выключено — ни сопряжения, ни входа по ключу.
             Remote.testOn = false;
-            Check("управление выключено — команды не принимаются", Remote.Handle("GET", "b", token, "", "x").Code == 403 && Remote.Handle("GET", "r", "", "", "x").Code == 200);
+            Check("управление выключено — сопряжение (403) и вход по ключу не принимаются", Remote.Handle("POST", "pair", "", "{}", "x").Code == 403 && Remote.RequestPair("Ещё", "browser", "x") == null && Remote.Authorize(token) == null);
         }
         catch (Exception ex) { fails.Add("исключение: " + ex.Message); }
         finally
         {
-            DryRun = null; Remote.testOn = false; Remote.TestFolder = null; Remote.TestApps = keepApps;
+            DryRun = null; Remote.testOn = false; Remote.TestFolder = null; apps?.Dispose();
             try { Directory.Delete(dir, true); } catch { }
         }
         return fails.Count == 0 ? $"OK ({n} проверок)" : "FAIL: " + string.Join("; ", fails);

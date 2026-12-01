@@ -76,6 +76,7 @@ public static class Motion
         lastInput = Environment.TickCount64;
         if (!idle && !calm) return;
         idle = false; calm = false;
+        if (idleTimer is { IsEnabled: false }) idleTimer.Start();
         Changed?.Invoke();
     }
 
@@ -91,7 +92,7 @@ public static class Motion
             systemHooked = true;
             SystemParameters.StaticPropertyChanged += (_, _) => { Evaluate(); Changed?.Invoke(); };
         }
-        window.Activated += (_, _) => { windowActive = true; lastInput = Environment.TickCount64; idle = false; calm = false; Changed?.Invoke(); };
+        window.Activated += (_, _) => { windowActive = true; lastInput = Environment.TickCount64; idle = false; calm = false; if (idleTimer is { IsEnabled: false }) idleTimer.Start(); Changed?.Invoke(); };
         window.PreviewMouseMove += (_, _) => Touch();
         window.PreviewMouseDown += (_, _) => Touch();
         window.PreviewKeyDown += (_, _) => Touch();
@@ -103,6 +104,9 @@ public static class Motion
             {
                 long quiet = Environment.TickCount64 - lastInput;
                 bool nowCalm = quiet >= CalmSeconds * 1000L, nowIdle = quiet >= IdleSeconds * 1000L;
+                // Окно не активно и простой уже отмечен — считать дальше нечего: таймер встаёт до активации окна или движения мыши
+                // над ним (окно у часов не будит программу раз в 5 с).
+                if (nowCalm && nowIdle && !windowActive) idleTimer.Stop();
                 if (nowCalm == calm && nowIdle == idle) return;
                 calm = nowCalm; idle = nowIdle;
                 Changed?.Invoke();

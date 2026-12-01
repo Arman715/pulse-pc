@@ -79,6 +79,15 @@ public static class PowerAuto
     public static bool Enabled { get; private set; }
 
     /// <summary>
+    /// Ноутбук работает от батареи — питание не повышается: ни на время игры, ни в режиме «всегда» (и с телефона тоже).
+    /// Подключили зарядку — схема включается как обычно (<see cref="OnSourceChanged"/>). Подменяется в проверках.
+    /// </summary>
+    internal static Func<bool> OnBattery = () => PowerWatch.OnBattery;
+
+    /// <summary>Подсказка, почему схема не переключилась (раздел «Питание», телефон).</summary>
+    public static string BatteryHoldText => L.T("На батарее питание не повышаем — подключите зарядку.");
+
+    /// <summary>
     /// Режим раздела. Если он ещё не записан (настройки прежней версии): «по игре» — если был включён прежний переключатель раздела,
     /// «всегда» — если пользователь применял схему максимальной производительности на вкладке «Оптимизация» (она есть в KnownApplied), иначе «не трогать».
     /// </summary>
@@ -107,6 +116,9 @@ public static class PowerAuto
         if (h.Settings.Get(KeyMode) == "") { Migrate(h.Settings); Save(h.Settings); }
         Enabled = ModeOf(h.Settings) == ModeGame;
         Hook();
+        // Запустились уже от батареи, а режим «всегда» (прошлый раз выключились на зарядке с максимальной схемой): вернуть обычную,
+        // как при отключении зарядки; подключат — снова максимальная.
+        if (ModeOf(h.Settings) == ModeAlways && OnBattery()) OnSourceChanged(true);
         // Программа закрылась посреди игры: схема до игры осталась в настройках — вернуть её.
         if (h.Settings.Get(KeyBefore) != "")
             Task.Run(() => { if (WaitNoGame()) OnEnded(); });
@@ -120,7 +132,85 @@ public static class PowerAuto
             hooked = true;
             GameHooks.Started += OnStarted;
             GameHooks.Ended += OnEnded;
+            PowerWatch.SourceChanged += OnSourceChanged;
+            PowerWatch.Hook();
         }
+    }
+
+    /// <summary>
+    /// Что сделать, когда отключили зарядку (чистая функция): «always» — режим «всегда» и стоит максимальная схема: вернуть
+    /// схему, что была до режима; «game» — идёт игра, и схему повысила программа: вернуть схему до игры; пусто — ничего.
+    /// </summary>
+    internal static string UnplugAction(string mode, bool activeIsMax, bool inGame, bool raisedByUs) =>
+        mode == ModeAlways && activeIsMax ? "always" : mode == ModeGame && inGame && raisedByUs ? "game" : "";
+
+    /// <summary>
+    /// Зарядку подключили: то, что на батарее не включалось, включается как обычно — «всегда» сразу, «на время игры» — если игра идёт.
+    /// Отключили: повышенная программой схема уступает обычной (той, что была бы без повышения); режим не меняется —
+    /// при подключении зарядки схема снова повышается.
+    /// </summary>
+    internal static void OnSourceChanged(bool battery)
+    {
+        if (host == null) return;
+        Task.Run(() =>
+        {
+            try
+            {
+                var s = host.Settings;
+                string mode = ModeOf(s);
+                bool changed = false;
+                lock (Gate)
+                {
+                    if (battery)
+                    {
+                        if (!OnBattery()) return;
+                        var list = Schemes(s);
+                        var active = list.FirstOrDefault(x => x.Active);
+                        string ours = s.Get(KeySet);
+                        string act = UnplugAction(mode, active?.IsMax == true, GameHooks.InGame, ours != "" && active?.Guid == ours);
+                        if (act == "always")
+                        {
+                            string original = LoadOriginal();
+                            var back = (original != "" ? list.FirstOrDefault(x => x.Guid == original) : null) ?? list.FirstOrDefault(x => x.Guid == BalancedGuid);
+                            if (back != null && SetActive(back.Guid))
+                            {
+                                Remember(s, L.F("Зарядку отключили: на батарее питание не повышаем — включена «{0}». Подключите зарядку — снова будет максимальная.", back.Name));
+                                changed = true;
+                            }
+                        }
+                        else if (act == "game")
+                        {
+                            string before = s.Get(KeyBefore);
+                            var back = list.FirstOrDefault(x => x.Guid == before) ?? list.FirstOrDefault(x => x.Guid == BalancedGuid);
+                            if (back != null && SetActive(back.Guid))
+                            {
+                                s.Set(KeyBefore, null); s.Set(KeySet, null);
+                                Remember(s, L.F("Зарядку отключили посреди игры: на батарее питание не повышаем — возвращена «{0}». Подключите зарядку — схема снова переключится.", back.Name));
+                                changed = true;
+                            }
+                        }
+                        if (changed) Log.Info("питание: зарядку отключили — повышенная схема уступила обычной");
+                    }
+                    else
+                    {
+                    if (OnBattery()) return;
+                    if (mode == ModeAlways && !ActiveIsMax())
+                    {
+                        ApplyMaxLocked(s);
+                        Remember(s, L.T("Зарядка подключена: включена схема максимальной производительности (режим «всегда»)."));
+                        changed = true;
+                    }
+                    else if (mode == ModeGame && GameHooks.InGame && s.Get(KeyBefore) == "")
+                    {
+                        SwitchForGame(GameHooks.Game, GameHooks.Pid);
+                        changed = true;
+                    }
+                    }
+                }
+                if (changed) Changed?.Invoke();
+            }
+            catch (Exception ex) { Log.Error("питание: смена питания", ex); }
+        });
     }
 
     /// <summary>
@@ -171,9 +261,10 @@ public static class PowerAuto
                 s.Set(KeyBefore, null);     // после игры возвращать нечего: схема остаётся максимальной
                 ApplyMaxLocked(s);
             }
-            bool ok = ActiveIsMax();
-            Tweaks.Remember(s, Tweaks.PowerTitle, ok);
+            bool ok = ActiveIsMax(), held = !ok && OnBattery();
+            Tweaks.Remember(s, Tweaks.PowerTitle, ok || held);
             message = ok ? L.T("Схема максимальной производительности включена и останется вне игр. Если обновление Windows её сбросит, программа вернёт её сама.")
+                     : held ? L.T("Режим «всегда» выбран, но ноутбук работает от батареи: на батарее питание не повышаем. Схема максимальной производительности включится, когда подключите зарядку.")
                          : L.T("Windows не дала включить схему максимальной производительности. Попробуйте ещё раз или выберите её в «Панели управления» → «Электропитание».");
         }
         else
@@ -198,7 +289,8 @@ public static class PowerAuto
             {
                 // Режим включили посреди игры: схема меняется сразу, игре это не мешает.
                 lock (Gate) SwitchForGame(GameHooks.Game, GameHooks.Pid);
-                message = L.T("Только в игре: игра уже идёт, поэтому схема переключена сразу. После игры вернётся прежняя.");
+                message = OnBattery() ? L.T("Только в игре: игра уже идёт, но ноутбук работает от батареи — на батарее питание не повышаем. Схема переключится, когда подключите зарядку.")
+                                      : L.T("Только в игре: игра уже идёт, поэтому схема переключена сразу. После игры вернётся прежняя.");
             }
             else if (mode == ModeGame && restored != null)
                 message = restored + L.T(" В игре программа включит схему максимальной производительности.");
@@ -235,6 +327,8 @@ public static class PowerAuto
 
     private static void ApplyMaxLocked(AppSettings s)
     {
+        // От батареи — не повышаем (режим «всегда», сторож): включится при подключении зарядки.
+        if (OnBattery()) { Log.Info("питание: ноутбук от батареи — схема максимальной производительности ждёт зарядку"); return; }
         var target = Schemes(s).FirstOrDefault(x => x.IsMax);
         if (target != null) { SetActive(target.Guid); return; }
         Tweaks.ApplyUltimatePlan();
@@ -325,6 +419,7 @@ public static class PowerAuto
         // Игра могла закончиться, пока очередь событий GameHooks дошла сюда: тогда схему не трогаем (как в UpdateGuard).
         if (!GameHooks.IsCurrent(pid)) return;
         var s = host.Settings;
+        if (HoldForBattery(s, game)) return;
         var list = Schemes(s);
         var active = list.FirstOrDefault(x => x.Active);
         if (active == null) { Remember(s, L.F("Игра «{0}» запущена, но текущую схему питания прочитать не удалось. Схема осталась прежней.", game)); return; }
@@ -350,6 +445,18 @@ public static class PowerAuto
         if (target == null && now.Guid != BalancedGuid && now.Guid != SaverGuid) s.Set(KeyMax, now.Guid);
         s.Set(KeySet, now.Guid);
         Remember(s, L.F("Игра «{0}» запущена: «{1}» → «{2}».", game, active.Name, now.Name));
+    }
+
+    /// <summary>
+    /// Ноутбук от батареи: схему на игру не трогаем (заряд ушёл бы за час, корпус грелся бы) — запись в журнал и в раздел «Питание».
+    /// Подключат зарядку — переключится (OnSourceChanged). true — схема не меняется.
+    /// </summary>
+    private static bool HoldForBattery(AppSettings s, string game)
+    {
+        if (!OnBattery()) return false;
+        Log.Info($"питание: игра «{game}» от батареи — схема не менялась, ждём зарядку");
+        Remember(s, L.F("Игра «{0}» запущена от батареи: на батарее питание не повышаем — подключите зарядку, и схема переключится сама.", game));
+        return true;
     }
 
     /// <summary>Вернуть схему, которая была до игры. false — возвращать было нечего.</summary>
@@ -530,7 +637,7 @@ public static class PowerAuto
     }
 
     /// <summary>Сделать схему активной. true — после вызова активна именно она.</summary>
-    private static bool SetActive(string guid)
+    internal static bool SetActive(string guid)
     {
         try
         {
@@ -565,6 +672,37 @@ public static class PowerAuto
         sb.AppendLine($"Схема до режима «всегда» ({OriginalFile}): {(LoadOriginal() == "" ? "не запомнена" : LoadOriginal())}");
         sb.AppendLine($"Последнее автопереключение: {(st.Last == null ? "не было" : st.Last.Value.ToString("dd.MM.yyyy HH:mm") + " — " + st.LastText)}");
         sb.AppendLine($"Игра идёт (GameHooks.InGame): {(GameHooks.InGame ? "да" : "нет")}");
+
+        // Ноутбук от батареи (на подставных настройках и подставном питании; схемы Windows не трогаются).
+        var keep = OnBattery;
+        var fails = new List<string>();
+        void Check(string what, bool ok) { sb.AppendLine((ok ? "  ok   " : "  FAIL ") + what); if (!ok) fails.Add(what); }
+        try
+        {
+            var box = new AppSettings();
+            OnBattery = () => true;
+            bool held = HoldForBattery(box, "Проверка");
+            Check("от батареи: схема на игру не меняется, в «Питании» — «подключите зарядку»", held && box.Get(KeyLastText).Contains("Проверка") && box.Get(KeyBefore) == "");
+            Check("зарядку отключили: «всегда» с максимальной — вернуть обычную; игра, повышенная нами — вернуть схему до игры; иначе ничего",
+                UnplugAction(ModeAlways, true, false, false) == "always" && UnplugAction(ModeAlways, false, false, false) == ""
+                && UnplugAction(ModeGame, true, true, true) == "game" && UnplugAction(ModeGame, true, true, false) == ""
+                && UnplugAction(ModeGame, true, false, true) == "" && UnplugAction(ModeOff, true, true, true) == "");
+            string fastOnBattery = BatteryInfo.Advice(new BatteryInfo { HasBattery = true, OnBattery = true, Percent = 40 }, true, held: false);
+            Check("быстрая схема от батареи — прежнее предупреждение «заряд уйдёт за час-два», а не «не повышаем»",
+                L.Code != "ru" || fastOnBattery.Contains("час-два") && !fastOnBattery.Contains("не повышаем"));
+            var always = new AppSettings();
+            always.Set(KeyMode, ModeAlways);
+            var watched = Tweaks.Watched(always).FirstOrDefault(t => t.Title == Tweaks.PowerTitle);
+            Check("от батареи: сторож считает «всегда» соблюдённым (схема ждёт зарядку, а не сброшена) — только чтение", watched != null && watched.Check());
+            string advice = BatteryInfo.Advice(new BatteryInfo { HasBattery = true, OnBattery = true, Percent = 40 }, true, held: true);
+            Check("подсказка в «Питании» на батарее: питание не повышаем, заряд", advice.Contains("40") && (L.Code != "ru" || advice.Contains("не повышаем") && advice.Contains("зарядку")));
+            var box2 = new AppSettings();
+            OnBattery = () => false;
+            Check("от сети: держать нечего, ничего не записано", !HoldForBattery(box2, "Проверка") && box2.Get(KeyLastText) == "");
+        }
+        catch (Exception ex) { fails.Add("исключение: " + ex.Message); }
+        finally { OnBattery = keep; }
+        if (fails.Count > 0) sb.Insert(0, "FAIL: " + string.Join("; ", fails) + Environment.NewLine);
         return sb.ToString();
     }
 
@@ -609,10 +747,13 @@ public readonly struct BatteryInfo
     /// Предупреждение для раздела «Питание» (пусто — сказать нечего). Чистая функция: проверяется на выдуманных состояниях.
     /// fastScheme — включена или включится в игре схема полной скорости.
     /// </summary>
-    public static string Advice(BatteryInfo b, bool fastScheme)
+    public static string Advice(BatteryInfo b, bool fastScheme, bool held = false)
     {
         if (!b.HasBattery) return "";
         string charge = b.Percent >= 0 ? L.F(" Заряд — {0} %.", b.Percent) : "";
+        // Режим раздела повысил бы питание, но ноутбук от батареи: программа ждёт зарядку (PowerAuto.OnBattery).
+        if (b.OnBattery && held)
+            return L.T("Ноутбук работает от батареи: на батарее питание не повышаем — подключите зарядку, и схема максимальной производительности включится сама.") + charge;
         if (b.OnBattery)
             return (fastScheme
                 ? L.T("Ноутбук работает от батареи, а схема полной скорости держит процессор на максимуме — заряд уйдёт за час-два.")

@@ -22,7 +22,11 @@ public sealed class TrayIcon : IDisposable
         menu.Items.Add(L.T("Открыть Пульс ПК"), null, (_, _) => ShowRequested?.Invoke());
         menu.Items.Add(new WinForms.ToolStripSeparator());
         alertsItem = new WinForms.ToolStripMenuItem(L.T("Показывать предупреждения")) { CheckOnClick = true, Checked = settings.AlertsEnabled };
-        alertsItem.CheckedChanged += (_, _) => { settings.AlertsEnabled = alertsItem.Checked; settings.Save(); };
+        // «Мало памяти для игры» — отдельно от остальных предупреждений: у кого памяти впритык всегда, оно только мешает.
+        var lowRamItem = new WinForms.ToolStripMenuItem(L.T("Предупреждать о нехватке памяти")) { CheckOnClick = true, Checked = settings.GetBool(AppSettings.LowRamAlertKey, true), Enabled = settings.AlertsEnabled };
+        lowRamItem.ToolTipText = L.T("Подсказка при запуске игры, если свободно меньше 2 ГБ памяти.");
+        lowRamItem.CheckedChanged += (_, _) => { settings.SetBool(AppSettings.LowRamAlertKey, lowRamItem.Checked); settings.Save(); };
+        alertsItem.CheckedChanged += (_, _) => { settings.AlertsEnabled = alertsItem.Checked; settings.Save(); lowRamItem.Enabled = alertsItem.Checked; };
         closeToTrayItem = new WinForms.ToolStripMenuItem(L.T("При закрытии сворачивать к часам")) { CheckOnClick = true, Checked = settings.CloseToTray };
         closeToTrayItem.CheckedChanged += (_, _) => { settings.CloseToTray = closeToTrayItem.Checked; settings.Save(); };
         // «Записывать игры» можно переключить и на вкладке «Сессии»: отметка берётся из настроек при каждом открытии меню.
@@ -35,11 +39,48 @@ public sealed class TrayIcon : IDisposable
         var overlayItem = new WinForms.ToolStripMenuItem(L.T("Оверлей поверх игры")) { CheckOnClick = true };
         overlayItem.Click += (_, _) => { try { Overlay.SetEnabled(overlayItem.Checked); } catch (Exception ex) { Log.Error("оверлей из меню у часов", ex); } };
         menu.Opening += (_, _) => { overlayItem.Checked = Overlay.Enabled; overlayItem.Enabled = Overlay.Ready; };
+        // «Не гасить экран» (как PowerToys Awake): Windows не выключает экран и не усыпляет компьютер, пока отмечено.
+        // Ноутбук: от батареи просьба снимается (KeepAwake) — об этом прямо в пункте меню.
+        bool laptop = Services.LaptopCheck.Applies;
+        var awakeItem = new WinForms.ToolStripMenuItem(laptop ? L.T("Не гасить экран (на батарее не действует)") : L.T("Не гасить экран")) { CheckOnClick = true, Checked = settings.GetBool(KeepAwake.Key) };
+        awakeItem.ToolTipText = laptop ? L.T("Экран не погаснет и компьютер не уснёт по таймеру, пока отмечено и подключена зарядка. От батареи экран гаснет как обычно. Схема питания не меняется.")
+                                       : L.T("Экран не погаснет и компьютер не уснёт по таймеру, пока отмечено. Схема питания не меняется.");
+        awakeItem.CheckedChanged += (_, _) => { settings.SetBool(KeepAwake.Key, awakeItem.Checked); settings.Save(); KeepAwake.Set(awakeItem.Checked); };
+        if (awakeItem.Checked) KeepAwake.Set(true);
+        // Если окно рисуется с ошибками (пропадают переключатели, плитки) — рисовать его без видеокарты. Сразу и после перезапуска.
+        var softwareItem = new WinForms.ToolStripMenuItem(L.T("Рисовать окно без видеокарты")) { CheckOnClick = true, Checked = settings.GetBool(AppSettings.SoftwareRenderKey) };
+        softwareItem.ToolTipText = L.T("Включите, если в окне программы пропадают переключатели или картинки после наведения мыши: так окно рисует процессор, а не драйвер видеокарты.");
+        softwareItem.CheckedChanged += (_, _) =>
+        {
+            settings.SetBool(AppSettings.SoftwareRenderKey, softwareItem.Checked);
+            settings.Save();
+            SoftwareRender.Apply(softwareItem.Checked);
+        };
         menu.Items.Add(alertsItem);
+        menu.Items.Add(lowRamItem);
         menu.Items.Add(recordItem);
         menu.Items.Add(fpsItem);
         menu.Items.Add(overlayItem);
         menu.Items.Add(closeToTrayItem);
+        // «Запускать вместе с Windows» — та же задача планировщика, что ставит установщик; проверка и переключение в фоне.
+        var autoItem = new WinForms.ToolStripMenuItem(L.T("Запускать вместе с Windows")) { Enabled = false };
+        var ui = System.Windows.Threading.Dispatcher.CurrentDispatcher;      // у меню нет окна, пока его не открыли: ответ — через поток интерфейса
+        Task.Run(Installer.AutostartOn).ContinueWith(t => { try { ui.BeginInvoke(() => { autoItem.Checked = t.IsCompletedSuccessfully && t.Result; autoItem.Enabled = true; }); } catch { } });
+        autoItem.Click += (_, _) =>
+        {
+            bool want = !autoItem.Checked;
+            autoItem.Enabled = false;
+            Task.Run(() => Installer.SetAutostart(want)).ContinueWith(r => { try { ui.BeginInvoke(() =>
+            {
+                string err = r.IsCompletedSuccessfully ? r.Result : L.T("не получилось");
+                if (err == null) autoItem.Checked = want;
+                else Notify(L.T("Автозапуск не переключился"), err, true);
+                autoItem.Enabled = true;
+            }); } catch { } });
+        };
+        menu.Items.Add(autoItem);
+        menu.Items.Add(awakeItem);
+        menu.Items.Add(softwareItem);
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add(L.T("Выход"), null, (_, _) => ExitRequested?.Invoke());
 
@@ -77,13 +118,50 @@ public sealed class TrayIcon : IDisposable
     /// <summary>Подсказка при наведении (Windows ограничивает её длину).</summary>
     public void SetTooltip(string text)
     {
+        lastTip = text ?? "";
+        if (alert != null) text = alert + "\n" + text;
         if (text.Length > 120) text = text[..120];
         if (icon.Text != text) icon.Text = text;
     }
 
-    /// <summary>Всплывающее уведомление; onClick — что сделать по нажатию на него (по умолчанию открыть окно).</summary>
-    public void Notify(string title, string text, bool warning = false, Action onClick = null)
+    private string alert, lastTip = "";
+    private System.Drawing.Icon normalIcon, alertIcon;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr handle);
+
+    /// <summary>
+    /// Значок с красной точкой и строка сверху подсказки — пока телефон управляет мышью (InputNotice). text = null — обычный значок.
+    /// </summary>
+    public void SetAlert(bool on, string text)
     {
+        alert = on ? text : null;
+        normalIcon ??= icon.Icon;
+        if (on && alertIcon == null)
+        {
+            try
+            {
+                using var bmp = normalIcon.ToBitmap();
+                using (var g = System.Drawing.Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    int d = Math.Max(6, bmp.Width / 2);
+                    using var brush = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(0xE2, 0x58, 0x3B));
+                    g.FillEllipse(brush, bmp.Width - d, 0, d - 1, d - 1);
+                }
+                IntPtr h = bmp.GetHicon();
+                using (var tmp = System.Drawing.Icon.FromHandle(h)) alertIcon = (System.Drawing.Icon)tmp.Clone();
+                DestroyIcon(h);
+            }
+            catch { alertIcon = null; }
+        }
+        try { icon.Icon = on && alertIcon != null ? alertIcon : normalIcon; } catch { }
+        SetTooltip(lastTip);
+    }
+
+    /// <summary>Всплывающее уведомление; onClick — что сделать по нажатию на него (по умолчанию открыть окно).</summary>
+    public void Notify(string title, string text, bool warning = false, Action onClick = null, string group = null)
+    {
+        if (PulsePC.Services.Capsule.TryNotify(title, text, warning, onClick, group)) return;   // капсула включена — уведомление в ней
         clickAction = onClick;
         if (text.Length > 250) text = text[..249] + "…";     // предел Windows для текста уведомления
         try { icon.ShowBalloonTip(8000, title, text, warning ? WinForms.ToolTipIcon.Warning : WinForms.ToolTipIcon.None); } catch { }

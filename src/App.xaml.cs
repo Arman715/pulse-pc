@@ -14,6 +14,9 @@ public partial class App : Application
         // администратора — только заданные для этого процесса, а не постоянные переменные пользователя (HKCU\Environment):
         // их может записать любая программа без прав, и автозапуск с правами взял бы данные из её папки.
         DropUserOverrides();
+        // Проба панели (--panel-probe-server при PULSEPC_PROBE=1): журнал и данные — в своей папке рядом с файлом пробы,
+        // не в настоящей папке программы. До всего, что пишет журнал.
+        Panels.PanelHarness.IsolateProbeData(e.Args);
         // Текущая папка — своя, а не та, из которой запустили: короткие имена программ и библиотек из чужой папки не возьмутся.
         try { if (!e.Args.Any(a => a.StartsWith("--", StringComparison.Ordinal) && a != "--minimized")) Environment.CurrentDirectory = AppContext.BaseDirectory; } catch { }
         // Переносная версия (portable.txt рядом с программой): история и настройки — в папке Data рядом с ней.
@@ -41,10 +44,21 @@ public partial class App : Application
 
         // Язык интерфейса: выбор из настроек («Система» → «Язык») или язык Windows. До первого окна, в том числе установщика.
         bool selfTest = e.Args.Any(a => a is "--selftest" or "--feature-test");
+        // Самопроверка пишет подставные ошибки («проверка») и подставные телефоны: без своей папки данных они попадали
+        // в настоящий журнал человека. Если папка проверки не задана — временная своя.
+        if (selfTest && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PULSEPC_DATA")))
+        {
+            string box = Path.Combine(Path.GetTempPath(), "PulsePC-selftest-data-" + Environment.ProcessId);
+            Directory.CreateDirectory(box);
+            Environment.SetEnvironmentVariable("PULSEPC_DATA", box);
+        }
         try { L.Init(selfTest ? "ru" : Services.AppSettings.LanguageSetting()); } catch (Exception ex) { Log.Error("язык интерфейса", ex); }
         LabelCase.Remember();
         LabelCase.Register();
         L.HookWindows();
+        // Окна без видеокарты: если драйвер рисует их с ошибками (пункт в меню у часов). До первого окна.
+        try { if (!selfTest && Services.AppSettings.SoftwareRenderSetting()) System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly; }
+        catch (Exception ex) { Log.Error("отрисовка без видеокарты", ex); }
         // Тема: до первого окна, чтобы все стили и чертежи взяли её цвета.
         try { Theme.Init(selfTest ? "light" : Services.AppSettings.ThemeSetting(), selfTest ? null : Services.AppSettings.StyleSetting()); Theme.Apply(Resources); }
         catch (Exception ex) { Log.Error("тема оформления", ex); }
@@ -82,6 +96,7 @@ public partial class App : Application
             return;
         }
 
+        System.Threading.Tasks.Task.Run(Services.Installer.TidyOldFolder);
         var window = new MainWindow();
         // Автозапуск при входе в Windows: --minimized — сразу к часам, окно покажется по значку.
         // Окно при этом загружается невидимым: службы (оверлей, заряд, сторож) должны работать и до первого открытия окна.

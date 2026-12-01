@@ -921,7 +921,7 @@ public static class StabilityChecks
     public static string DismText(DismResult r) => r.State switch
     {
         DismState.Healthy => L.F("Хранилище компонентов Windows не повреждено (проверено {0:d MMMM, HH:mm}).", r.At),
-        DismState.Repairable => L.T("Хранилище компонентов Windows повреждено, но его можно восстановить. Откройте «Терминал (администратор)» и выполните по очереди две команды ниже — это займёт 10–30 минут, нужен интернет. Программа их сама не запускает."),
+        DismState.Repairable => L.T("Хранилище компонентов Windows повреждено, но его можно восстановить. Откройте «Терминал (администратор)» и выполните по очереди две команды ниже — это займёт 10–30 минут, нужен интернет. Программа их сама не запускает. Одна sfc /scannow эту отметку не снимает, даже если ошибок не нашла."),
         DismState.NotRepairable => L.T("Хранилище компонентов Windows повреждено так, что само не восстанавливается. Попробуйте команды ниже; если не помогут — нужна переустановка Windows поверх («Параметры → Система → Восстановление → Исправить проблемы с помощью Центра обновления Windows»)."),
         DismState.NeedAdmin => L.T("Проверку целостности Windows можно запустить только с правами администратора."),
         DismState.Failed => L.F("Проверка не запустилась: {0}.", (r.Note.Length > 0 ? r.Note : L.T("DISM вернул ошибку")).TrimEnd('.')) + " "
@@ -958,8 +958,30 @@ public static class StabilityChecks
             }
         }
         catch (Exception ex) { r.State = DismState.Failed; r.Note = ex.Message; }
+        // Время — по окончании: сама проверка пишет в dism.log, и запись после этого значит, что DISM запускали уже потом.
+        r.At = DateTime.Now;
         return r;
     }
+
+    /// <summary>Журнал DISM: его дописывает каждый запуск DISM, в том числе /RestoreHealth, который человек выполняет сам.</summary>
+    private static DateTime DismLogWritten()
+    {
+        try
+        {
+            string f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Logs", "DISM", "dism.log");
+            return File.Exists(f) ? File.GetLastWriteTime(f) : DateTime.MinValue;
+        }
+        catch { return DateTime.MinValue; }
+    }
+
+    /// <summary>
+    /// Итог «повреждено» устарел: после проверки DISM запускали снова (обычно это /RestoreHealth), а программа об этом не знает.
+    /// Письмо 29.11.2026: человек восстановил Windows, а предупреждение держалось до 30 дней.
+    /// </summary>
+    public static bool DismStale(DismResult r) => DismStale(r, DismLogWritten());
+
+    internal static bool DismStale(DismResult r, DateTime logWritten) =>
+        r != null && r.State is DismState.Repairable or DismState.NotRepairable && logWritten > r.At.AddMinutes(1);
 
     public static void SaveDism(AppSettings s, DismResult r)
     {
@@ -972,9 +994,28 @@ public static class StabilityChecks
         try { string j = s?.Get(DismKey) ?? ""; return j.Length == 0 ? null : JsonSerializer.Deserialize<DismResult>(j); } catch { return null; }
     }
 
+    /// <summary>
+    /// Строка для отчёта о проблеме (по-английски, как остальные сведения о железе): итог последней проверки целостности Windows
+    /// и запускали ли DISM после неё. Письмо 29.11.2026: по отчёту нельзя было понять, что видит программа.
+    /// </summary>
+    public static string ReportLine()
+    {
+        var r = LastDism(host?.Settings ?? LogMarks.Settings ?? AppSettings.Load());
+        if (r == null) return "Windows integrity (DISM): not checked";
+        return $"Windows integrity (DISM): {r.State}, checked {r.At:dd.MM.yyyy HH:mm}"
+             + (r.Note.Length > 0 ? $" ({r.Note})" : "")
+             + (r.State is DismState.Repairable or DismState.NotRepairable ? $"; DISM run again since: {(DismStale(r) ? "yes" : "no")}" : "");
+    }
+
     public static DiagFinding DismFinding(DismResult r)
     {
         if (r == null || (DateTime.Now - r.At).TotalDays > 30) return null;
+        if (DismStale(r))
+            return new DiagFinding
+            {
+                Level = Severity.Info, Title = L.T("Целостность Windows: проверьте заново"),
+                Detail = L.F("Проверка {0:d MMMM} нашла повреждение, но после неё DISM запускали снова — возможно, Windows уже восстановлена. Откройте «Диагностику» → «Целостность Windows» — проверка начнётся сама.", r.At),
+            };
         return r.State switch
         {
             DismState.Healthy => new DiagFinding { Level = Severity.Ok, Title = L.T("Целостность Windows в порядке"), Detail = L.F("проверено {0:d MMMM}", r.At) },
@@ -1350,6 +1391,10 @@ public static class StabilityChecks
 
             // --- 4. целостность и перезагрузка
             sb.AppendLine("Целостность Windows:");
+            var dismBad = new DismResult { State = DismState.Repairable, At = new DateTime(2026, 11, 29, 12, 0, 0) };
+            Check("DISM запускали после «повреждено» — итог устарел (письмо 29.11)", DismStale(dismBad, dismBad.At.AddHours(2)));
+            Check("журнал DISM дописан самой проверкой — итог не устарел", !DismStale(dismBad, dismBad.At.AddSeconds(20)));
+            Check("«не повреждено» не устаревает от новых запусков DISM", !DismStale(new DismResult { State = DismState.Healthy, At = dismBad.At }, dismBad.At.AddHours(2)));
             Check("DISM: «No component store corruption detected.» — не повреждено", ParseDism(0, "Deployment Image Servicing and Management tool\r\nVersion: 10.0.26100.1\r\n\r\nImage Version: 10.0.26300.1\r\n\r\nNo component store corruption detected.\r\nThe operation completed successfully.") == DismState.Healthy);
             Check("DISM: «The component store is repairable.» — можно восстановить", ParseDism(0, "The component store is repairable.\r\nThe operation completed successfully.") == DismState.Repairable);
             Check("DISM: «cannot be repaired» — не восстанавливается", ParseDism(0, "The component store cannot be repaired.") == DismState.NotRepairable);
@@ -1413,6 +1458,7 @@ public static class StabilityChecks
                 DpcLatency.FakeRecord(DpcLatency.PerfInfoGuid, 67, 3_000_000 + 3_000, DpcLatency.DpcPayload(3_000_000, 0xFFFFF80620000100UL)),     // nvlddmkm ISR 300 мкс
                 DpcLatency.FakeRecord(DpcLatency.PerfInfoGuid, 66, 4_000_000 + 500, DpcLatency.DpcPayload(4_000_000, 0xFFFFF80699999999UL)),       // неизвестный 50 мкс
                 DpcLatency.FakeRecord(DpcLatency.PerfInfoGuid, 50, 5_000_000, DpcLatency.DpcPayload(1, 0xFFFFF80610001000UL)),                    // не DPC — мимо
+                DpcLatency.FakeRecord(new Guid("11111111-2222-3333-4444-555555555555"), 68, 6_000_000 + 90_000, DpcLatency.DpcPayload(6_000_000, 0xFFFFF80610001000UL)), // чужой поставщик — мимо
             };
             foreach (var r in recs) { DpcLatency.Feed(r, agg, freq); DpcLatency.FreeFake(r); }
             var top = agg.Top();

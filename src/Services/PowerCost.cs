@@ -123,8 +123,8 @@ public static class PowerCost
     public const int GameDays = 30, UsageDays = 7;
 
     // ================================================================== настройки
-    /// <summary>Тариф из строки: «6,43», «6.43», «6,43 ₽». Разумные пределы — от 0,1 до 100 ₽.</summary>
-    public static bool TryParseTariff(string text, out double tariff) => TryNumber(text, 0.1, 100, out tariff);
+    /// <summary>Тариф из строки: «6,43», «6.43», «6,43 ₽». Пределы широкие — валюты разные: манат около 0,08, сум — сотни.</summary>
+    public static bool TryParseTariff(string text, out double tariff) => TryNumber(text, 0.001, 100000, out tariff);
 
     /// <summary>Мощность монитора из строки: пусто — не учитывать (0), иначе 5–300 Вт.</summary>
     public static bool TryParseMonitor(string text, out double watts)
@@ -143,6 +143,34 @@ public static class PowerCost
         value = v;
         return true;
     }
+
+    // ================================================================== валюта (просьба 29.11.2026)
+    public const string KCurrency = "power.currency";
+
+    /// <summary>Валюты на выбор: код ISO, знак, название. Деньги не пересчитываются — меняется только знак у сумм.</summary>
+    public static readonly (string Iso, string Symbol, string Name)[] Currencies =
+    {
+        ("RUB", "₽", "российский рубль"), ("AMD", "֏", "армянский драм"), ("KZT", "₸", "казахстанский тенге"), ("BYN", "Br", "белорусский рубль"),
+        ("UAH", "₴", "гривна"), ("UZS", "сум", "узбекский сум"), ("KGS", "сом", "киргизский сом"), ("GEL", "₾", "лари"),
+        ("AZN", "₼", "азербайджанский манат"), ("USD", "$", "доллар"), ("EUR", "€", "евро"),
+    };
+
+    /// <summary>Код валюты: выбранный, иначе — из региональных настроек Windows, иначе рубль.</summary>
+    public static string CurrencyIso(AppSettings s)
+    {
+        string saved = s?.Get(KCurrency) ?? "";
+        if (Currencies.Any(c => c.Iso == saved)) return saved;
+        try
+        {
+            string region = System.Globalization.RegionInfo.CurrentRegion.ISOCurrencySymbol;
+            if (Currencies.Any(c => c.Iso == region)) return region;
+        }
+        catch { }
+        return "RUB";
+    }
+
+    /// <summary>Знак выбранной валюты: «₽», «֏», «$»…</summary>
+    public static string Symbol(AppSettings s) => Currencies.First(c => c.Iso == CurrencyIso(s)).Symbol;
 
     public static double Tariff(AppSettings s) => TryParseTariff(s.Get(KTariff), out double t) ? t : double.NaN;
     public static double Monitor(AppSettings s) => TryParseMonitor(s.Get(KMonitor), out double w) ? w : 0;
@@ -225,7 +253,7 @@ public static class PowerCost
     }
 
     /// <summary>Для поля ввода: «6,43».</summary>
-    public static string Show(double v) => double.IsNaN(v) || v <= 0 ? "" : v.ToString(v % 1 == 0 ? "0" : "0.##", CultureInfo.CurrentCulture);
+    public static string Show(double v) => double.IsNaN(v) || v <= 0 ? "" : v.ToString(v % 1 == 0 ? "0" : v < 1 ? "0.####" : "0.##", CultureInfo.CurrentCulture);
 
     // ================================================================== процессор
     /// <summary>Название процессора: из паспорта железа, иначе из реестра (только чтение).</summary>
@@ -493,8 +521,10 @@ public static class PowerCost
 
         Check("тариф: «6,43», «6.43», «5 ₽» читаются",
             TryParseTariff("6,43", out double t1) && t1 == 6.43 && TryParseTariff(" 6.43 ", out double t2) && t2 == 6.43 && TryParseTariff("5 ₽", out double t3) && t3 == 5);
-        Check("тариф: пусто, буквы, 0 и 1000 — отказ",
-            !TryParseTariff("", out _) && !TryParseTariff("abc", out _) && !TryParseTariff("0", out _) && !TryParseTariff("1000", out _));
+        Check("тариф: пусто, буквы, 0 и 1 000 000 — отказ",
+            !TryParseTariff("", out _) && !TryParseTariff("abc", out _) && !TryParseTariff("0", out _) && !TryParseTariff("1000000", out _));
+        Check("тариф в любой валюте: 450 (сум) и 0,08 (манат) принимаются",
+            TryParseTariff("450", out double t4) && t4 == 450 && TryParseTariff("0,08", out double t5) && t5 == 0.08);
         Check("монитор: пусто — не учитывать, 30 — 30 Вт, 2000 — отказ",
             TryParseMonitor("", out double m0) && m0 == 0 && TryParseMonitor("30", out double m1) && m1 == 30 && !TryParseMonitor("2000", out _));
 

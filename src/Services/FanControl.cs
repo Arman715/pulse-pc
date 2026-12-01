@@ -898,6 +898,17 @@ public static class FanControl
         s.Save();
     }
 
+    /// <summary>
+    /// Можно ли сейчас обращаться к драйверу NVIDIA. На ноутбуке с переключаемой графикой вне игры — только если вентиляторы
+    /// у программы (надо держать или вернуть) или открыт раздел «Вентиляторы».
+    /// </summary>
+    private static bool MayTouchDriver()
+    {
+        if (!NvLib.Spare) return true;
+        if (Volatile.Read(ref applied) >= 0 || (host?.Settings.GetBool(KHeld) ?? false)) return true;
+        return Watched;
+    }
+
     // ================================================================== NVAPI
     /// <summary>Функции драйвера NVIDIA для вентиляторов. Номера — те же, что использует LibreHardwareMonitor.</summary>
     private static class Nv
@@ -917,12 +928,30 @@ public static class FanControl
         private static Thermal thermal;
         private static ErrorMessage errorText;
         private static IntPtr gpu;
-        private static bool tried, ready;
+        private static bool tried, ready, initialized;
+        private static IntPtr lib;
         private static string why = "";
         private static readonly object Lock = new();
 
+        static Nv() => NvLib.Release += Release;
+
+        /// <summary>Закрыть подключение к драйверу (ноутбук, игры нет), если вентиляторы сейчас не у программы.</summary>
+        private static void Release()
+        {
+            if (MayTouchDriver()) return;
+            lock (Lock)
+            {
+                if (!tried) return;
+                NvLib.Unload(lib, initialized);
+                lib = IntPtr.Zero; initialized = false; tried = false; ready = false;
+                getStatus = getControl = setControl = null; thermal = null; errorText = null; gpu = IntPtr.Zero;
+                why = "";
+            }
+        }
+
         public static bool Ready(out string reason)
         {
+            if (!MayTouchDriver()) { reason = NvLib.SpareWhy; return false; }
             lock (Lock)
             {
                 if (!tried)
@@ -940,13 +969,14 @@ public static class FanControl
         {
             string dll = Path.Combine(Environment.SystemDirectory, "nvapi64.dll");
             if (!Environment.Is64BitProcess || !File.Exists(dll)) { why = L.T("Видеокарты NVIDIA нет или её драйвер не установлен."); return false; }
-            if (!NativeLibrary.TryLoad(dll, out IntPtr lib) || !NativeLibrary.TryGetExport(lib, "nvapi_QueryInterface", out IntPtr entry))
+            if (!NativeLibrary.TryLoad(dll, out lib) || !NativeLibrary.TryGetExport(lib, "nvapi_QueryInterface", out IntPtr entry))
             { why = L.T("Библиотека драйвера NVIDIA не загрузилась. Переустановите драйвер."); return false; }
             var query = Marshal.GetDelegateForFunctionPointer<QueryInterface>(entry);
             T Fn<T>(uint id) where T : Delegate { IntPtr p = query(id); return p == IntPtr.Zero ? null : Marshal.GetDelegateForFunctionPointer<T>(p); }
 
             var init = Fn<Plain>(0x0150E828);                   // NvAPI_Initialize
             if (init == null || init() != 0) { why = L.T("Драйвер NVIDIA не отвечает."); return false; }
+            initialized = true;
             var enumGpus = Fn<EnumGpus>(0xE5AC921F);            // NvAPI_EnumPhysicalGPUs
             getStatus = Fn<OnGpu>(0x35AED5E8);                  // NvAPI_GPU_ClientFanCoolersGetStatus
             getControl = Fn<OnGpu>(0x814B209F);                 // NvAPI_GPU_ClientFanCoolersGetControl

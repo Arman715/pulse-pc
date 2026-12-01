@@ -31,6 +31,8 @@ public sealed class OverlayReading
     public bool CpuTempLost;
     /// <summary>Пинг до сервера игры (иначе — до интернета).</summary>
     public bool PingToServer;
+    /// <summary>Сервер на ping не отвечает — это пинг узла прямо перед ним (показывается с «≈»).</summary>
+    public bool PingNear;
     /// <summary>Частота монитора, на котором игра, Гц (NaN — неизвестна): светофор FPS считается от неё.</summary>
     public double RefreshHz = double.NaN;
     /// <summary>Время кадра за ~10 с по отрезкам, мс (NaN — в отрезке не было кадров).</summary>
@@ -114,6 +116,8 @@ public static class Overlay
     public static event Action Changed;
 
     public static bool Enabled => options.Enabled;
+    /// <summary>Табличка сейчас на экране (поток интерфейса): тогда показания нужны часто (Metrics.Interest).</summary>
+    public static bool Showing => window?.IsVisible == true;
     /// <summary>Служба запущена (Init был); в снимке раздела без окна программы — нет.</summary>
     public static bool Ready => host != null;
     public static OverlayOptions Current => options.Clone();
@@ -140,8 +144,24 @@ public static class Overlay
         var main = Application.Current?.MainWindow;
         if (main != null) main.Closed += (_, _) => Shutdown();
         if (Application.Current != null) Application.Current.Exit += (_, _) => Shutdown();
+        // Без игры такт оверлея не нужен (кроме «показывать всегда»): он стоит и запускается с началом игры.
+        GameHooks.Started += (_, _) => Application.Current?.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Wake));
         Restart();
     }
+
+    /// <summary>
+    /// Игра началась: запустить такт, если он стоял (без игры и без «всегда» он не крутится). Зовёт окно прямо в такте, где
+    /// началась запись (поток окна), — не дожидаясь обработчиков начала игры (схема питания, память), которые идут раньше.
+    /// </summary>
+    internal static void Wake()
+    {
+        if (closed || timer == null || !(options.Enabled || demo != null)) return;
+        if (!timer.IsEnabled) timer.Start();
+        Tick();
+    }
+
+    /// <summary>Нужен ли такт оверлея дальше. Чистая функция: игра идёт, «показывать всегда» или проверочный режим.</summary>
+    internal static bool TimerNeeded(bool enabled, bool gameFeed, bool always, bool demoMode) => (enabled || demoMode) && (gameFeed || always || demoMode);
 
     /// <summary>Включить или выключить оверлей (меню значка у часов, раздел). Сохраняет настройку.</summary>
     public static void SetEnabled(bool on)
@@ -267,6 +287,8 @@ public static class Overlay
     {
         tickNo++;
         LiveGameFeed feed = demo != null ? new LiveGameFeed { Pid = -1, Game = L.T("Проверка оверлея") } : host?.GameFeed?.Invoke();
+        // Игры нет и не «всегда»: такт останавливается (2 пробуждения в секунду впустую); вернёт его начало игры (Wake).
+        if (timer != null && timer.IsEnabled && !TimerNeeded(options.Enabled, feed != null, options.Always, demo != null)) timer.Stop();
         int pid = feed?.Pid ?? 0;
         // Новая игра — снова видно; имена процессов — заново (номер процесса мог достаться другой программе).
         if (pid != gamePid) { gamePid = pid; hiddenByKey = false; fpsOnly = false; imageByPid.Clear(); lastLogged = -1; logsThisGame = 0; exclusiveWarned = false; }
@@ -426,9 +448,12 @@ public static class Overlay
         }
         if (options.Has(OverlayItem.Ping))
         {
-            double server = feed.ServerPingMs?.Invoke() ?? double.NaN;
+            // Сервер игры найден, но молчит и узел перед ним не найден — прочерк, а не пинг до интернета: тот
+            // (обычно 1–5 мс до ближайшего Cloudflare) выглядел как пинг игры (жалоба 29.11: «в игре 50–60, в оверлее 2»).
+            var (server, near, found) = feed.ServerPing?.Invoke() ?? (double.NaN, false, false);
             r.PingToServer = !double.IsNaN(server);
-            r.PingMs = r.PingToServer ? server : live.PingMs;
+            r.PingNear = near;
+            r.PingMs = r.PingToServer ? server : found ? double.NaN : live.PingMs;
         }
         return r;
     }
@@ -440,6 +465,14 @@ public static class Overlay
         public IntPtr Hwnd { get; init; }
         public bool Foreground { get; init; }
         public bool Minimized { get; init; }
+    }
+
+    /// <summary>Окно игры сейчас впереди и не свёрнуто (для капсулы: Alt+Tab в браузер — игра не впереди).</summary>
+    public static bool GameInFront(LiveGameFeed feed)
+    {
+        if (feed == null) return false;
+        var g = FindGameWindow(feed);
+        return g.Foreground && !g.Minimized;
     }
 
     /// <summary>Окно переднего плана принадлежит игре: тот же процесс или процесс с тем же именем. Описатели процессов не держатся.</summary>
@@ -845,7 +878,7 @@ public static class Overlay
             case OverlayItem.Vram: return new[] { Part(Tenth(r.VramGb), L.T("ГБ")) };
             case OverlayItem.Ping:
                 var pl = double.IsNaN(r.PingMs) ? Lv.None : r.PingMs >= pingBad ? Lv.Bad : r.PingMs >= 60 ? Lv.Warn : Lv.Good;
-                return new[] { Part(Whole(r.PingMs), L.T("мс"), pl, IsPingBad(r.PingMs, pingBad)) };
+                return new[] { Part((r.PingNear && !double.IsNaN(r.PingMs) ? "≈" : "") + Whole(r.PingMs), L.T("мс"), pl, IsPingBad(r.PingMs, pingBad)) };
             case OverlayItem.Clock: return new[] { Part(r.Now.ToString("HH:mm", L.Culture), "") };
             case OverlayItem.Battery:
                 // Значки устройств и молнию «заряжается» рисует табличка (BatteryStrip); здесь — числа.
@@ -1039,6 +1072,7 @@ public static class Overlay
         Check("видеокарта 78 °C при пороге 85 — жёлтая, не тревога", Segments(OverlayItem.Gpu, tr, trO)[1] is { Level: Lv.Warn, Alarm: false });
         trO.GpuHot = 80; tr.GpuTemp = 81;
         Check("порог 80 °C: 81 — красная и тревога", Segments(OverlayItem.Gpu, tr, trO)[1] is { Level: Lv.Bad, Alarm: true });
+        Check("сервер молчит — пинг узла перед ним с «≈» (жалоба 29.11)", Segments(OverlayItem.Ping, new OverlayReading { PingMs = 57.6, PingNear = true }, trO)[0].Text == "≈58");
         Check("пинг 70 мс — жёлтый, 200 — красный", Segments(OverlayItem.Ping, tr, trO)[0].Level == Lv.Warn && Segments(OverlayItem.Ping, new OverlayReading { PingMs = 200 }, trO)[0] is { Level: Lv.Bad, Alarm: true });
 
         // Режимы: только при проблемах, клавиша по кругу, «только FPS».
@@ -1054,6 +1088,10 @@ public static class Overlay
 
         // issue #2 (1.6): «показывать всегда» и привязка к окну игры.
         Check("по умолчанию: только в игре, угол экрана", !fresh.Always && !fresh.AnchorWindow);
+        // Такт оверлея без игры стоит (2 пробуждения в секунду впустую); «всегда» и проверочный режим — идёт; выключен — стоит.
+        Check("такт: без игры стоит, в игре идёт, «всегда» — идёт, выключен — стоит",
+            !TimerNeeded(true, false, false, false) && TimerNeeded(true, true, false, false) && TimerNeeded(true, false, true, false)
+            && !TimerNeeded(false, true, true, false) && TimerNeeded(false, false, false, true));
         var alw = new AppSettings();
         new OverlayOptions { Enabled = true, Always = true, AnchorWindow = true }.Save(alw);
         var alwBack = OverlayOptions.Load(alw);
@@ -1151,6 +1189,21 @@ public static class Overlay
         for (int i = 0; i < 40000; i++) Frame(1);                         // кольцо переполнено: 40 000 кадров по 1 мс
         var wrapped = cap.Recent(30, 10, 60);
         Check($"кольцо переполняется без ошибок (кадров в окне {wrapped.Count})", wrapped.Count >= 29990 && wrapped.Count <= 30001 && Math.Abs(wrapped.Low1Fps - 1000) < 1);
+        var again = cap.Recent(30, 10, 60);
+        Check("новых кадров нет — тот же расчёт", again.Count == wrapped.Count && again.Low1Fps == wrapped.Low1Fps && again.MedianFps == wrapped.MedianFps);
+        // Выбор элемента вместо сортировки (разбор Михаила, P-03): на случайных окнах — ровно то же, что после сортировки.
+        var rnd = new Random(7);
+        bool same = true;
+        for (int round = 0; round < 200 && same; round++)
+        {
+            int len = rnd.Next(1, 3000);
+            var a = new float[len];
+            for (int i = 0; i < len; i++) a[i] = rnd.Next(4) == 0 ? 16.7f : (float)(rnd.NextDouble() * 40);   // и повторы, и разброс
+            var sorted = a.OrderBy(v => v).ToArray();
+            int k = rnd.Next(len);
+            same = FpsCapture.Select(a, 0, len - 1, k) == sorted[k];
+        }
+        Check("выбор k-го элемента совпадает с сортировкой (200 случайных окон)", same);
 
         // Свой процесс не считается игрой и не попадает в «Что мешало» (там он учитывается как нагрузка самой программы).
         Check("«Пульс ПК» не может стать «игрой по поведению»", GameFinder.NotGameReason(@"C:\Program Files\Пульс ПК\PulsePC.exe") != null);
@@ -1231,6 +1284,20 @@ public static class Overlay
             sb.AppendLine("На этом ПК мониторов: " + mons.Count + (mons.Count > 0 ? " — " + string.Join("; ", mons) : ""));
         }
         catch (Exception ex) { sb.AppendLine("Мониторы не прочитаны: " + ex.Message); }
+
+        // Табличка: новые числа меняют текст в тех же кусочках строки, без пересоздания (разбор Михаила, P-05).
+        try
+        {
+            var win = new OverlayView();
+            var opts = OverlayOptions.Load(new AppSettings());
+            win.Show(new OverlayReading { Fps = 144, Low1 = 98, GpuLoad = 97, GpuTemp = 61, CpuLoad = 38 }, opts);
+            var (text1, runs1) = win.TestValues();
+            win.Show(new OverlayReading { Fps = 87, Low1 = 51, GpuLoad = 64, GpuTemp = 58, CpuLoad = 22 }, opts);
+            var (text2, runs2) = win.TestValues();
+            Check($"табличка обновила числа: «{text1}» → «{text2}»", text1.Contains("144") && text2.Contains("87") && !text2.Contains("144"));
+            Check("кусочки текста переиспользованы, а не созданы заново", runs1.Count > 0 && runs1.Count == runs2.Count && runs1.Zip(runs2).All(x => ReferenceEquals(x.First, x.Second)));
+        }
+        catch (Exception ex) { Check("табличка оверлея: " + ex.Message, false); }
 
         return (fails.Count == 0 ? "OK" : "FAIL: " + string.Join("; ", fails)) + Environment.NewLine + sb;
     }

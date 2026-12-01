@@ -254,8 +254,24 @@ public static class UpgradeAdvisor
         return m.Success ? int.Parse(m.Value, CultureInfo.InvariantCulture) : 0;
     }
 
-    public static bool Mixed(RamInfo ram) =>
-        ram.Sticks.Select(s => (s.Part.ToUpperInvariant(), s.SizeGb, s.Mts)).Distinct().Count() > 1;
+    /// <summary>
+    /// Разные ли стоят планки: объём, частота или производитель. Разный номер модели у одного производителя при том же
+    /// объёме и частоте (два комплекта, другая ревизия) — не повод для совета (письмо 29.11: 4 × 4 ГБ одного производителя
+    /// считались «разными»). Номер модели сравнивается, только если Windows не назвала производителя.
+    /// </summary>
+    public static bool Mixed(RamInfo ram)
+    {
+        var s = ram.Sticks;
+        if (s.Count < 2) return false;
+        if (s.Select(x => x.SizeGb).Distinct().Count() > 1 || s.Select(x => x.Mts).Distinct().Count() > 1) return true;
+        if (MakersDiffer(ram)) return true;
+        return !MakersKnown(ram) && s.Select(x => x.Part.Trim().ToUpperInvariant()).Distinct().Count() > 1;
+    }
+
+    private static bool MakersKnown(RamInfo ram) => ram.Sticks.All(x => x.Maker.Trim().Length > 0);
+
+    private static bool MakersDiffer(RamInfo ram) =>
+        MakersKnown(ram) && ram.Sticks.Select(x => x.Maker.Trim().ToUpperInvariant()).Distinct().Count() > 1;
 
     private static string Spec(RamInfo ram, double sizeGb)
     {
@@ -459,7 +475,7 @@ public static class UpgradeAdvisor
                 // По одной частоте перегрев от лимита питания не отличить: про кулер — только если процессор был горячим (MSI Afterburner).
                 What = f.CpuHotMax >= 90 ? L.F("Процессор нагревался до {0:0} °C — частоту сбрасывает перегрев: проверьте кулер, его прижим и термопасту. Это дешевле нового процессора.", f.CpuHotMax)
                      : f.CpuHotMax > 0 ? L.F("Процессор нагревался не выше {0:0} °C — значит, это не перегрев, а ограничение питания: схема питания Windows или сниженные лимиты мощности в BIOS. Это дешевле нового процессора.", f.CpuHotMax)
-                     : L.T("По частоте не отличить перегрев от ограничения питания. Запустите MSI Afterburner — программа увидит температуру процессора в следующей игре и скажет точнее. Выше 90 °C под нагрузкой — дело в охлаждении, ниже — в лимитах мощности в BIOS или схеме питания."),
+                     : L.T("По частоте не отличить перегрев от ограничения питания. Запустите MSI Afterburner или HWiNFO — программа увидит температуру процессора в следующей игре и скажет точнее. Выше 90 °C под нагрузкой — дело в охлаждении, ниже — в лимитах мощности в BIOS или схеме питания."),
                 NotIf = L.T("Новый процессор с тем же кулером будет сбрасывать частоту так же."),
             });
         if (enough && f.CpuN >= MinSessions && !double.IsNaN(f.CpuBound))
@@ -530,7 +546,8 @@ public static class UpgradeAdvisor
         if (ram.Sticks.Select(s => s.SizeGb).Distinct().Count() > 1)
             how.Add(L.F("объёмом ({0} ГБ)", string.Join(L.Pick(" и ", " and "), ram.Sticks.Select(s => $"{s.SizeGb:0}").Distinct())));
         if (ram.Sticks.Select(s => s.Mts).Distinct().Count() > 1) how.Add(L.T("частотой"));
-        if (ram.Sticks.Select(s => s.Part.ToUpperInvariant()).Distinct().Count() > 1) how.Add(L.T("моделью"));
+        if (MakersDiffer(ram)) how.Add(L.T("производителем"));
+        else if (!MakersKnown(ram) && ram.Sticks.Select(s => s.Part.Trim().ToUpperInvariant()).Distinct().Count() > 1) how.Add(L.T("моделью"));
         return how.Count > 0 ? string.Join(", ", how) : L.T("маркировкой");
     }
 
@@ -611,6 +628,14 @@ public static class UpgradeAdvisor
         Check("предел платы 32 ГБ уже стоит — больше не поставить", en || cap.StartsWith($"Плата принимает не больше 32{Nb}ГБ"));
         string mixedPlan = RamPlan(Ram(4, 64, "DDR4", (8, 3200, "A"), (16, 3200, "B")));
         Check("разные планки — замена комплектом", Mixed(Ram(4, 64, "DDR4", (8, 3200, "A"), (16, 3200, "B"))) && (en || mixedPlan.StartsWith("Сейчас стоят разные планки")));
+        Check("4 × 4 ГБ одного производителя с разными номерами модели — не «разные планки» (письмо 29.11)",
+            !Mixed(Ram(4, 64, "DDR4", (4, 2666, "HX426C16FB3/4"), (4, 2666, "HX426C16FB3/4"), (4, 2666, "HX426C16FB2/4"), (4, 2666, "HX426C16FB2/4  "))));
+        var twoMakers = Ram(2, 64, "DDR4", (8, 3200, "X"), (8, 3200, "Y"));
+        twoMakers.Sticks[1].Maker = "Samsung";
+        Check("одинаковые объём и частота, но разные производители — «разные планки»", Mixed(twoMakers) && (en || MixedHow(twoMakers) == "производителем"));
+        var noMaker = Ram(2, 64, "DDR4", (8, 3200, "X"), (8, 3200, "Y"));
+        noMaker.Sticks.ForEach(x => x.Maker = "");
+        Check("производитель неизвестен — сравнивается номер модели", Mixed(noMaker));
         Check("неизвестно, сколько слотов — подсказка, где посмотреть", en || RamPlan(Ram(0, 0, "DDR4", (8, 3200, "X"))).StartsWith("Windows не сообщает, сколько слотов"));
 
         GameSession S(string game, double ram, double gpu, double cpu, double slow = 0, double vram = 5) => new()

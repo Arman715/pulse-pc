@@ -1,9 +1,10 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.AccessControl;
 using System.Text;
+using System.Threading;
 using System.Windows.Interop;
 using Microsoft.Win32;
 using PulsePC.Panels;
@@ -342,7 +343,33 @@ public static class AudioDevices
     // ───────────────────────── устройства ─────────────────────────
 
     /// <summary>Включённые устройства вывода: основное первым, остальные по имени.</summary>
-    public static List<AudioDevice> Outputs() => ListDevices(Render, out _);
+    public static List<AudioDevice> Outputs() => Outputs(out _);
+
+    /// <summary>
+    /// Устройства вывода и причина, если список пуст. Пустой список при подключённых устройствах бывал в долго работающей
+    /// программе (служба звука не ответила этому потоку): вторая попытка — на отдельном свежем потоке; причина — в журнал.
+    /// </summary>
+    public static List<AudioDevice> Outputs(out string error)
+    {
+        var list = ListDevices(Render, out error);
+        if (list.Count > 0) return list;
+        List<AudioDevice> again = null;
+        string second = null;
+        var t = new Thread(() => { try { again = ListDevices(Render, out second); } catch (Exception ex) { second = ex.Message; } })
+        { IsBackground = true, Name = "Звук: устройства" };
+        t.SetApartmentState(ApartmentState.MTA);
+        t.Start();
+        t.Join(5000);
+        if (again is { Count: > 0 })
+        {
+            Log.Info("звук: устройства вывода прочитаны со второй попытки" + (error != null ? " (первая: " + error + ")" : ""));
+            error = null;
+            return again;
+        }
+        error ??= second;
+        if (error != null) Log.Error("звук: устройства вывода не прочитаны: " + error);
+        return list;
+    }
 
     /// <summary>Основное устройство записи или null, если микрофона нет.</summary>
     public static AudioDevice DefaultInput() => ListDevices(Capture, out _).FirstOrDefault(d => d.IsDefault);
@@ -354,7 +381,7 @@ public static class AudioDevices
         IMMDevice device = null;
         try
         {
-            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+            enumerator = (IMMDeviceEnumerator)NewEnumerator();
             if (enumerator.GetDevice(id, out device) < 0 || device == null) return null;
             string name = ReadProperties(device).Name;
             return string.IsNullOrWhiteSpace(name) ? null : name.Trim();
@@ -371,7 +398,7 @@ public static class AudioDevices
         IMMDeviceCollection devices = null;
         try
         {
-            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+            enumerator = (IMMDeviceEnumerator)NewEnumerator();
             string main = DefaultId(enumerator, flow, RoleConsole) ?? DefaultId(enumerator, flow, RoleMultimedia);
             string comm = DefaultId(enumerator, flow, RoleCommunications);
             int hr = enumerator.EnumAudioEndpoints(flow, DeviceStateActive, out devices);
@@ -396,7 +423,7 @@ public static class AudioDevices
                         Enhancements = flow == Render ? Enhancements.Read(id) : SysFxState.Unknown,
                     });
                 }
-                catch { }
+                catch (Exception ex) { error ??= $"устройство {i + 1}: {ex.GetType().Name}: {ex.Message}"; }
                 finally { Release(device); }
             }
         }
@@ -423,7 +450,7 @@ public static class AudioDevices
         IMMDeviceEnumerator enumerator = null;
         try
         {
-            enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+            enumerator = (IMMDeviceEnumerator)NewEnumerator();
             return DefaultId(enumerator, Render, RoleConsole);
         }
         catch { return null; }
@@ -776,6 +803,9 @@ public static class AudioDevices
         catch { return false; }
     }
 
+    /// <summary>Как его берёт поток звука панели (AudioWorker.Ensure) — для самопроверки.</summary>
+    private static object WorkerEnumerator() => AudioWorker.NewEnumeratorForTest();
+
     // ───────────────────────── самопроверка ─────────────────────────
 
     /// <summary>Только чтение: устройства, основное, формат, улучшения, микрофон, наличие интерфейса переключения.</summary>
@@ -783,6 +813,18 @@ public static class AudioDevices
     {
         var sb = new StringBuilder();
         var problems = new List<string>();
+
+        // Перечислитель устройств в Windows — один на процесс, и .NET держит для него одну обёртку. Если его первым взял
+        // поток звука панели (капсула, телефон), раздел «Звук» не должен получать «Specified cast is not valid» (01.12.2026).
+        object held = null;
+        var holder = new Thread(() => { try { held = WorkerEnumerator(); } catch { } }) { IsBackground = true };
+        holder.SetApartmentState(ApartmentState.MTA);
+        holder.Start();
+        holder.Join(5000);
+        if (held == null) problems.Add("перечислитель устройств не создан потоком звука");
+        ListDevices(Render, out string shared);
+        if (shared != null) problems.Add("после потока звука панели: " + shared);
+        GC.KeepAlive(held);
 
         var outputs = ListDevices(Render, out string error);
         if (error != null) problems.Add(error);
@@ -886,8 +928,15 @@ public static class AudioDevices
         public IntPtr b;
     }
 
-    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-    private class MMDeviceEnumerator { }
+    /// <summary>
+    /// Перечислитель устройств Core Audio. Windows отдаёт на процесс один и тот же объект, а .NET держит для него одну обёртку
+    /// того класса, которым его создали первым; создание через свой [ComImport]-класс в другом месте программы тогда падает
+    /// с «Specified cast is not valid» (раздел «Звук» без устройств, 01.12.2026). Поэтому все места берут его здесь — по CLSID,
+    /// без своего класса: приведение к интерфейсу идёт через QueryInterface и работает с любой обёрткой.
+    /// </summary>
+    internal static object NewEnumerator() => Activator.CreateInstance(EnumeratorType ??= Type.GetTypeFromCLSID(EnumeratorClsid, true));
+    private static readonly Guid EnumeratorClsid = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
+    private static Type EnumeratorType;
 
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IMMDeviceEnumerator

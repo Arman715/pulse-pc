@@ -117,6 +117,8 @@ public sealed class LiveGameFeed
     /// <summary>Почему кадры не записываются: «cautious» — осторожный режим, «off» — запись FPS выключена или нет прав; пусто — записываются.</summary>
     public string NoFps { get; init; } = "";
     public Func<double> ServerPingMs { get; init; } = () => double.NaN;
+    /// <summary>Пинг до сервера для оверлея: значение, «это узел перед сервером», «сервер игры найден».</summary>
+    public Func<(double Ms, bool Near, bool Found)> ServerPing { get; init; } = () => (double.NaN, false, false);
 }
 
 /// <summary>
@@ -144,6 +146,7 @@ public sealed class FpsCapture
     private string exe;
     private bool headerSeen;
     private int colFrame = -1, colTime = -1, colDisp = -1, colSim = -1, colType = -1;
+    private int colNeed = 2;                // сколько полей строки разбирать: нужный столбец с наибольшим номером + 2
     // Генерация кадров. Кадры самой игры видны двумя путями: по меткам NVIDIA Reflex (MsBetweenSimulationStart есть только
     // у кадров, которые нарисовала игра) и по типу кадра (FrameType: AMD AFMF, Intel XeSS-FG). Остальные кадры — сгенерированные.
     private long appFrames, simRows, genRows;
@@ -455,10 +458,10 @@ public sealed class FpsCapture
     public void Feed(string line)
     {
         if (string.IsNullOrWhiteSpace(line)) return;
-        string[] parts = line.Split(',');
 
         if (!headerSeen)
         {
+            string[] parts = line.Split(',');
             // Заголовок: ищем столбцы времени кадра и времени события (названия отличаются в разных версиях).
             colFrame = IndexOf(parts, "msBetweenPresents", "FrameTime", "MsBetweenPresents");
             colTime = IndexOf(parts, "TimeInSeconds", "TimeInMs", "CPUStartTimeInSeconds", "CPUStartTimeInMs", "CPUStartTime");
@@ -467,14 +470,24 @@ public sealed class FpsCapture
             colDisp = IndexOf(parts, "msBetweenDisplayChange", "MsBetweenDisplayChange");
             colSim = IndexOf(parts, "MsBetweenSimulationStart");
             colType = IndexOf(parts, "FrameType");
-            if (colFrame >= 0) { headerSeen = true; Log.Info("PresentMon: " + string.Join(",", parts.Skip(6))); }
+            if (colFrame >= 0)
+            {
+                headerSeen = true;
+                colNeed = Math.Max(Math.Max(colFrame, colTime), Math.Max(colDisp, Math.Max(colSim, colType))) + 2;
+                Log.Info("PresentMon: " + string.Join(",", parts.Skip(6)));
+            }
             return;
         }
-        if (colFrame >= parts.Length) return;
-        if (!double.TryParse(parts[colFrame], NumberStyles.Float, CultureInfo.InvariantCulture, out double ms)) return;
+        // Строка на каждый кадр (сотни в секунду): поля — диапазонами в самой строке, без массива строк (разбор Михаила, P-02).
+        // Диапазонов на один больше нужного столбца: последний забирает хвост строки, нужные столбцы — точно.
+        ReadOnlySpan<char> row = line.AsSpan();
+        Span<Range> cells = stackalloc Range[Math.Min(colNeed, 256)];
+        int count = row.Split(cells, ',');
+        if (colFrame >= count) return;
+        if (!double.TryParse(row[cells[colFrame]], NumberStyles.Float, CultureInfo.InvariantCulture, out double ms)) return;
         if (ms <= 0) return;
         double stamp = double.NaN;
-        if (colTime >= 0 && colTime < parts.Length && double.TryParse(parts[colTime], NumberStyles.Float, CultureInfo.InvariantCulture, out double rawTime))
+        if (colTime >= 0 && colTime < count && double.TryParse(row[cells[colTime]], NumberStyles.Float, CultureInfo.InvariantCulture, out double rawTime))
         {
             // Проверка единиц по самим данным (первые кадры): время между событиями должно совпадать со временем кадра.
             if (unitChecks < 8 && !double.IsNaN(lastRawTime) && rawTime > lastRawTime && ms < 2000)
@@ -492,15 +505,15 @@ public sealed class FpsCapture
         }
         // Кадр самой игры или сгенерированный (см. genMode); при генерации — время по экрану.
         bool app = true;
-        if (colType >= 0 && colType < parts.Length)
+        if (colType >= 0 && colType < count)
         {
-            string ft = parts[colType].Trim();
-            if (ft.Length > 0 && ft != "NA" && !ft.Equals("Application", StringComparison.OrdinalIgnoreCase) && !ft.Equals("Repeated", StringComparison.OrdinalIgnoreCase))
+            ReadOnlySpan<char> ft = row[cells[colType]].Trim();
+            if (ft.Length > 0 && !ft.SequenceEqual("NA") && !ft.Equals("Application", StringComparison.OrdinalIgnoreCase) && !ft.Equals("Repeated", StringComparison.OrdinalIgnoreCase))
             { app = false; genRows++; }
         }
-        if (app && colSim >= 0 && colSim < parts.Length)
+        if (app && colSim >= 0 && colSim < count)
         {
-            if (double.TryParse(parts[colSim], NumberStyles.Float, CultureInfo.InvariantCulture, out double sim) && sim > 0) simRows++;
+            if (double.TryParse(row[cells[colSim]], NumberStyles.Float, CultureInfo.InvariantCulture, out double sim) && sim > 0) simRows++;
             else if (simRows > 0) app = false;          // метки Reflex идут, а у этого кадра её нет — кадр сгенерирован
         }
         if (!genMode && frames >= 120)
@@ -518,8 +531,8 @@ public sealed class FpsCapture
             if (byType || byReflex) genMode = true;
         }
         double dms = double.NaN;
-        if (colDisp >= 0 && colDisp < parts.Length
-            && double.TryParse(parts[colDisp], NumberStyles.Float, CultureInfo.InvariantCulture, out double disp) && disp > 0 && disp < 10000)
+        if (colDisp >= 0 && colDisp < count
+            && double.TryParse(row[cells[colDisp]], NumberStyles.Float, CultureInfo.InvariantCulture, out double disp) && disp > 0 && disp < 10000)
             dms = disp;
         if (genMode && !double.IsNaN(dms)) ms = dms;
         if (ms > 10000)
@@ -616,33 +629,73 @@ public sealed class FpsCapture
     /// </summary>
     public RecentFrames Recent(double windowSec = 30, double graphSec = 10, int buckets = 60)
     {
-        var window = new List<float>(4096);
-        var graph = new float[Math.Max(1, buckets)];
-        Array.Fill(graph, float.NaN);
-        lock (gate)
+        // Оверлей спрашивает каждые полсекунды. Раньше окно (до 15 000 кадров при 500 FPS) каждый раз копировалось в новый
+        // список и сортировалось целиком (разбор Михаила, P-03). Теперь — свой буфер и выбор двух нужных элементов без
+        // полной сортировки (тот же ответ), а без новых кадров — прошлый расчёт.
+        lock (recentCalcGate)
         {
-            if (recentCount == 0) return new RecentFrames(0, double.NaN, double.NaN, graph);
-            double now = recentT[(recentPos - 1) & (RecentCap - 1)], from = now - windowSec, graphFrom = now - graphSec;
-            double step = graphSec / graph.Length;
-            for (int i = 1; i <= recentCount; i++)
+            var graph = new float[Math.Max(1, buckets)];
+            Array.Fill(graph, float.NaN);
+            int n = 0;
+            lock (gate)
             {
-                int idx = (recentPos - i) & (RecentCap - 1);
-                double t = recentT[idx];
-                if (t <= from && t <= graphFrom) break;          // дальше — только старше окна
-                float ms = recentMs[idx];
-                if (t > from) window.Add(ms);
-                if (t > graphFrom)
+                if (recentCount == 0) return new RecentFrames(0, double.NaN, double.NaN, graph);
+                var key = (recentPos, recentCount, windowSec, graphSec, graph.Length);
+                if (key == recentKey) return recentLast with { AppFps = LiveAppFps };
+                recentKey = key;
+                double now = recentT[(recentPos - 1) & (RecentCap - 1)], from = now - windowSec, graphFrom = now - graphSec;
+                double step = graphSec / graph.Length;
+                for (int i = 1; i <= recentCount; i++)
                 {
-                    int b = Math.Clamp((int)((t - graphFrom) / step), 0, graph.Length - 1);
-                    if (float.IsNaN(graph[b]) || ms > graph[b]) graph[b] = ms;
+                    int idx = (recentPos - i) & (RecentCap - 1);
+                    double t = recentT[idx];
+                    if (t <= from && t <= graphFrom) break;          // дальше — только старше окна
+                    float ms = recentMs[idx];
+                    if (t > from)
+                    {
+                        if (n == recentBuf.Length) Array.Resize(ref recentBuf, recentBuf.Length * 2);
+                        recentBuf[n++] = ms;
+                    }
+                    if (t > graphFrom)
+                    {
+                        int b = Math.Clamp((int)((t - graphFrom) / step), 0, graph.Length - 1);
+                        if (float.IsNaN(graph[b]) || ms > graph[b]) graph[b] = ms;
+                    }
                 }
             }
+            if (n < 30) return recentLast = new RecentFrames(n, double.NaN, double.NaN, graph);
+            int k99 = Math.Clamp((int)Math.Ceiling(n * 0.99) - 1, 0, n - 1);
+            double p99 = Select(recentBuf, 0, n - 1, k99);
+            // После выбора всё левее k99 не больше его — медиана ищется только там.
+            double p50 = n / 2 < k99 ? Select(recentBuf, 0, k99 - 1, n / 2) : recentBuf[n / 2];
+            recentLast = new RecentFrames(n, p99 > 0 ? 1000.0 / p99 : double.NaN, p50 > 0 ? 1000.0 / p50 : double.NaN, graph, LiveAppFps);
+            return recentLast;
         }
-        int n = window.Count;
-        if (n < 30) return new RecentFrames(n, double.NaN, double.NaN, graph);
-        window.Sort();
-        double p99 = window[Math.Clamp((int)Math.Ceiling(n * 0.99) - 1, 0, n - 1)], p50 = window[n / 2];
-        return new RecentFrames(n, p99 > 0 ? 1000.0 / p99 : double.NaN, p50 > 0 ? 1000.0 / p50 : double.NaN, graph, LiveAppFps);
+    }
+
+    private readonly object recentCalcGate = new();
+    private float[] recentBuf = new float[4096];
+    private (int, int, double, double, int) recentKey = (-1, -1, 0, 0, 0);
+    private RecentFrames recentLast;
+
+    /// <summary>k-й по величине элемент a[lo..hi] (как после сортировки по возрастанию) — выбором Хоара, на месте, без выделения памяти.</summary>
+    internal static float Select(float[] a, int lo, int hi, int k)
+    {
+        while (lo < hi)
+        {
+            float pivot = a[lo + (hi - lo) / 2];
+            int i = lo, j = hi;
+            while (i <= j)
+            {
+                while (a[i] < pivot) i++;
+                while (a[j] > pivot) j--;
+                if (i <= j) { (a[i], a[j]) = (a[j], a[i]); i++; j--; }
+            }
+            if (k <= j) hi = j;
+            else if (k >= i) lo = i;
+            else return a[k];
+        }
+        return a[k];
     }
 
     private static int IndexOf(string[] header, params string[] names)

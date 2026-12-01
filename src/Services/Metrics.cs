@@ -110,7 +110,123 @@ public sealed class Metrics : IDisposable
     /// Идёт игра (найдена или записывается). Окно ставит это на каждом такте: во время игры не опрашиваются диски,
     /// а на ноутбуке nvidia-smi работает только в игре.
     /// </summary>
-    public volatile bool GameActive;
+    public bool GameActive
+    {
+        get => gameActive;
+        set { if (gameActive == value) return; bool was = Watched; gameActive = value; Changed(was); }
+    }
+    private volatile bool gameActive;
+
+    /// <summary>
+    /// Кто-то смотрит на показания видеокарты: окно открыто, капсула раскрыта, виден оверлей, панель телефона открыта.
+    /// Окно ставит это на каждом такте и сразу при показе. Никто не смотрит и игры нет — видеокарта опрашивается редко
+    /// (раз в 12 с, на батарее — раз в 30 с), nvidia-smi остановлен; появился интерес — опрос сразу и снова каждые 2 с.
+    /// До первого такта окна — «смотрят»: самопроверка и первый показ получают показания как раньше.
+    /// </summary>
+    public bool Interest
+    {
+        get => interest;
+        set { if (interest == value) return; bool was = Watched; interest = value; Changed(was); }
+    }
+    private volatile bool interest = true;
+
+    /// <summary>Показания нужны часто: смотрят или идёт игра.</summary>
+    public bool Watched => interest || gameActive;
+
+    private long watchedSince = Environment.TickCount64 - 60000, unwatchedAt = Environment.TickCount64 - 3600_000;
+
+    private void Changed(bool wasWatched)
+    {
+        if (!wasWatched && Watched) Volatile.Write(ref watchedSince, Environment.TickCount64);
+        if (wasWatched && !Watched) Volatile.Write(ref unwatchedAt, Environment.TickCount64);
+        Wake();
+    }
+
+    /// <summary>
+    /// Смотрели недавно (последние <see cref="SmiLingerMs"/>): nvidia-smi после взгляда держится ещё 45 с — короткие взгляды
+    /// (наведение на язычок капсулы, окно из трея на секунду) не запускают и не останавливают его каждый раз.
+    /// </summary>
+    private bool WatchedRecently => LingerWatched(Watched, Environment.TickCount64 - Volatile.Read(ref unwatchedAt));
+
+    /// <summary>Сколько держать nvidia-smi после пропажи интереса, мс.</summary>
+    internal const int SmiLingerMs = 45000;
+    internal static bool LingerWatched(bool watched, long sinceUnwatchedMs) => watched || sinceUnwatchedMs < SmiLingerMs;
+
+    /// <summary>
+    /// Пауза до следующего запуска nvidia-smi (чистая функция). Растёт (5, 10, 20 … 300 с) только после настоящего сбоя: процесс
+    /// завершился сам, молчит, пока нужен, или не запустился. Обычный запуск по интересу или игре паузу не растит: иначе
+    /// короткие взгляды раздували её, и в начале игры nvidia-smi ждал минутами (проверка 01.12.2026, I-1).
+    /// </summary>
+    internal static (TimeSpan Wait, TimeSpan Backoff) NextSmiRetry(bool afterFailure, TimeSpan backoff) =>
+        afterFailure ? (backoff, TimeSpan.FromSeconds(Math.Min(backoff.TotalSeconds * 2, 300))) : (TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+
+    private readonly AutoResetEvent gpuWake = new(false), smiWake = new(false);
+
+    /// <summary>Разбудить опрос видеокарты (интерес или игра появились/пропали, сменилось питание).</summary>
+    private void Wake()
+    {
+        try { gpuWake.Set(); smiWake.Set(); } catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>
+    /// Сколько секунд показание видеокарты считается свежим. Смотрят дольше 6 с — 10 с, как раньше (опрос каждые 2 с);
+    /// в покое — период редкого опроса с запасом: иначе история и тревога по температуре теряли бы показания между опросами.
+    /// Первые секунды после появления интереса — тоже с запасом: свежий опрос уже идёт, прошлое число лучше прочерка.
+    /// </summary>
+    public double GpuMaxAgeSeconds => MaxAge(Watched, Environment.TickCount64 - Volatile.Read(ref watchedSince), PowerWatch.OnBattery);
+
+    internal static double MaxAge(bool watched, long watchedForMs, bool onBattery) =>
+        watched && watchedForMs > 6000 ? 10 : GpuPeriodMs(false, onBattery) / 1000.0 + 20;
+
+    // ── Решения о частоте опроса (чистые функции, проверяются в SelfTest) ──
+    /// <summary>Период опроса видеокарты счётчиками и датчиками Windows, мс: смотрят или игра — 2 с; покой — 12 с, на батарее — 30 с.</summary>
+    internal static int GpuPeriodMs(bool watched, bool onBattery) => watched ? 2000 : onBattery ? 30000 : 12000;
+
+    /// <summary>В покое полные категории «GPU Engine» и «GPU Adapter Memory» (дорогие) читаются не чаще, мс: для минутной истории хватает.</summary>
+    internal static int GpuCategoryPeriodMs(bool onBattery) => onBattery ? 120000 : 60000;
+
+    /// <summary>Нет категории счётчиков (виртуальная машина, отключены) — новая попытка не раньше, мс.</summary>
+    internal const int GpuCategoryRetryMs = 5 * 60 * 1000;
+
+    /// <summary>
+    /// Нужен ли nvidia-smi: в игре — всегда; иначе только если на показания смотрят, и не на ноутбуке с переключаемой графикой
+    /// и не от батареи (там он не даёт отдельной карте уснуть).
+    /// </summary>
+    internal static bool SmiWanted(bool hybrid, bool onBattery, bool watched, bool game) => game || (watched && !hybrid && !onBattery);
+
+    /// <summary>
+    /// Отдельную видеокарту не будим (игры нет): от батареи — всегда; на ноутбуке с переключаемой графикой — пока программа не на
+    /// экране (окно не видно, карточка капсулы закрыта, оверлея нет). Прочий интерес (сводка капсулы, телефон, полноэкранная
+    /// программа-кандидат) отдельную карту не будит — ему хватает загрузки из счётчиков Windows. Настольный — не спит.
+    /// </summary>
+    internal static bool AsleepFor(bool hybrid, bool onBattery, bool game, bool shown = false) => !game && (onBattery || hybrid && !shown);
+
+    /// <summary>
+    /// Программа на экране: видно окно, открыта карточка капсулы или показан оверлей (ставит окно). Только тогда на ноутбуке
+    /// с переключаемой графикой читаются датчики отдельной карты вне игры.
+    /// </summary>
+    public bool Shown
+    {
+        get => shown;
+        set { if (shown == value) return; shown = value; Wake(); }
+    }
+    private volatile bool shown = true;
+
+    /// <summary>
+    /// Ноутбук с переключаемой графикой: флаг драйвера HybridDiscrete И ноутбук (LaptopCheck: платформа, корпус, батарея).
+    /// Флаг один не годится: драйвер ставит его и на настольных (RTX 4060 Ti на этом ПК, 0x231B) — там датчики пропадали.
+    /// </summary>
+    internal static bool IsHybridLaptop(bool hybridFlag, bool laptop) => hybridFlag && laptop;
+
+    private static bool HybridOf(KmtAdapter a)
+    {
+        if (a?.HybridDiscrete != true) return false;
+        bool laptop;
+        try { laptop = LaptopCheck.Applies; } catch { laptop = false; }
+        return IsHybridLaptop(true, laptop);
+    }
+
+    private bool AsleepNow() => AsleepFor(HybridLaptop, PowerWatch.OnBattery, GameActive, Shown);
 
     public void Start()
     {
@@ -123,18 +239,22 @@ public sealed class Metrics : IDisposable
         catch (Exception ex) { Log.Error("имя процессора", ex); }
 
         CpuLoadFromTimes();             // первая точка отсчёта: на первом такте загрузка уже будет
-        EnsureCounters();               // счётчики создаются долго, поэтому в фоне
+        // Счётчики (частота, ядра, подкачка, диск) создаются лениво: частота — при первом запросе окна, остальные — в первой игре.
+        PowerWatch.Hook();
+        PowerWatch.SourceChanged += OnPowerSource;
 
         // Главная видеокарта — по данным ядра графики Windows: отдельная раньше встроенной, на ней идут игры.
         try { Adapters = Kmt.Enumerate(); } catch { Adapters = new List<KmtAdapter>(); }
         MainAdapter = PickMain(Adapters);
+        HybridLaptop = HybridOf(MainAdapter);
         nvidiaPath = MainAdapter == null || MainAdapter.Vendor == "NVIDIA";
         // Для проверки пути AMD/Intel на машине с NVIDIA: PULSEPC_GPU_SOURCE=windows.
         if (Environment.GetEnvironmentVariable("PULSEPC_GPU_SOURCE") == "windows") nvidiaPath = false;
         // У NVIDIA всё отдаёт nvidia-smi (с причинами снижения частоты); у AMD, Intel и прочих — счётчики и датчики Windows.
+        // Отдельная карта ноутбука спит вне игры у любой марки (AMD, Intel, NVIDIA): дескриптор закрыт, датчики не опрашиваются.
+        DiscreteAsleep = AsleepNow();
         if (nvidiaPath)
         {
-            battery = BatteryInfo.Read(); batteryAt = DateTime.UtcNow;
             smiWanted = SmiWantedNow();
             if (smiWanted) { StartGpuStream(); nextSmiStart = DateTime.UtcNow.AddSeconds(5); }
             Background(GpuSupervisor, "PulsePC nvidia-smi");
@@ -161,12 +281,15 @@ public sealed class Metrics : IDisposable
     public volatile string FallbackGpuName = "", FallbackGpuDriver = "";
     public double FallbackVramGb;
 
+    private void OnPowerSource(bool onBattery) => Wake();
+
     // --- NVIDIA: присмотр за nvidia-smi ---
     private bool nvidiaPath;
     private volatile bool smiWanted;
-    private BatteryInfo battery;
-    private DateTime batteryAt = DateTime.MinValue, nextSmiStart = DateTime.MinValue;
+    private DateTime nextSmiStart = DateTime.MinValue;
     private TimeSpan smiBackoff = TimeSpan.FromSeconds(5);
+    /// <summary>Последний запуск nvidia-smi не удался (нет файла, драйвер): пауза растёт и через остановки «не нужен».</summary>
+    private volatile bool smiStartFailed;
     private long smiStartedTicks, lastSmiTicks;     // UTC, в тиках: читаются из разных потоков
 
     private static DateTime Utc(ref long ticks) => new(Volatile.Read(ref ticks), DateTimeKind.Utc);
@@ -178,7 +301,10 @@ public sealed class Metrics : IDisposable
     /// <summary>Отдельную видеокарту сейчас не будим (ноутбук, не игра): её опрос остановлен.</summary>
     public static volatile bool DiscreteAsleep;
 
-    private bool SmiWantedNow() => !(MainAdapter?.HybridDiscrete == true || battery.OnBattery) || GameActive;
+    /// <summary>Главная видеокарта — отдельная карта ноутбука с переключаемой графикой (Optimus, Advanced Optimus).</summary>
+    public static volatile bool HybridLaptop;
+
+    private bool SmiWantedNow() => SmiWanted(HybridLaptop, PowerWatch.OnBattery, WatchedRecently, GameActive);
 
     /// <summary>Строки от nvidia-smi идут (не старше 8 с).</summary>
     private bool SmiFresh => smiWanted && (DateTime.UtcNow - Utc(ref lastSmiTicks)).TotalSeconds < 8;
@@ -210,11 +336,17 @@ public sealed class Metrics : IDisposable
             try
             {
                 var now = DateTime.UtcNow;
-                if ((now - batteryAt).TotalSeconds >= 30) { battery = BatteryInfo.Read(); batteryAt = now; }
                 bool want = SmiWantedNow();
                 smiWanted = want;
-                DiscreteAsleep = !want;
-                if (!want) StopSmi();
+                DiscreteAsleep = AsleepNow();
+                // Вне игры на ноутбуке с переключаемой графикой — закрыть и подключения к драйверу NVIDIA (вентиляторы, настройки по играм).
+                if (DiscreteAsleep && HybridLaptop) NvLib.ReleaseAll();
+                if (!want)
+                {
+                    // Не нужен — это не сбой: пауза перезапуска сбрасывается, следующий запуск (игра, окно) — сразу.
+                    StopSmi();
+                    if (!smiStartFailed) { smiBackoff = TimeSpan.FromSeconds(5); nextSmiStart = DateTime.MinValue; }
+                }
                 else
                 {
                     bool dead, had;
@@ -226,16 +358,19 @@ public sealed class Metrics : IDisposable
                     {
                         if (had)        // не запустился вовсе — об этом уже сказал StartGpuStream
                             Health.Fail(GpuPart, dead ? L.T("nvidia-smi завершился — перезапускаю") : L.T("nvidia-smi молчит больше 10 с — перезапускаю"));
+                        bool failure = had || smiStartFailed;
                         StopSmi();
                         StartGpuStream();
-                        nextSmiStart = now + smiBackoff;
-                        smiBackoff = TimeSpan.FromSeconds(Math.Min(smiBackoff.TotalSeconds * 2, 300));
+                        var (wait, backoff) = NextSmiRetry(failure, smiBackoff);
+                        nextSmiStart = now + wait;
+                        smiBackoff = backoff;
                     }
                     else if (!dead && (now - heard).TotalSeconds < 5) smiBackoff = TimeSpan.FromSeconds(5);
                 }
             }
             catch (Exception ex) { Log.Error("присмотр за nvidia-smi", ex); }
-            for (int i = 0; i < 4 && !disposed; i++) Thread.Sleep(500);
+            // Один сон вместо четырёх по 0,5 с; интерес, игра или смена питания будят сразу. nvidia-smi не нужен — проверка реже.
+            try { smiWake.WaitOne(smiWanted ? 2000 : 10000); } catch (ObjectDisposedException) { break; }
         }
         StopSmi();
     }
@@ -258,9 +393,16 @@ public sealed class Metrics : IDisposable
         var prev = new Dictionary<string, CounterSample>();
         bool reopen = true;
         DateTime lastReopen = DateTime.MinValue;
+        // Покой (никто не смотрит, игры нет): датчики ядра — раз в 12 с (на батарее — 30 с), полные категории — раз в минуту
+        // (на батарее — в 2 минуты), между ними повторяются последние загрузка и память.
+        long nextCategories = 0, categoriesMissingUntil = 0;
+        double lastLoad = double.NaN, lastUsed = double.NaN;
+        bool enginesMissing = false;
         while (!disposed)
         {
-            if (!WindowsGpuNeeded) { prev.Clear(); Thread.Sleep(1000); continue; }
+            if (!WindowsGpuNeeded) { prev.Clear(); nextCategories = 0; WaitGpu(1000); continue; }
+            bool watched = Watched, onBattery = PowerWatch.OnBattery;
+            DiscreteAsleep = AsleepFor(HybridLaptop, onBattery, GameActive, Shown);
             try
             {
                 if (reopen && (DateTime.UtcNow - lastReopen).TotalSeconds >= 30)
@@ -268,11 +410,11 @@ public sealed class Metrics : IDisposable
                     reopen = false; lastReopen = DateTime.UtcNow;
                     Kmt.Close(handle); handle = 0;
                     // Адаптеры перечисляются заново: после переустановки драйвера у видеокарты новый LUID, по старому счётчиков нет.
-                    try { var list = Kmt.Enumerate(); if (list.Count > 0) { Adapters = list; MainAdapter = PickMain(list); } }
+                    try { var list = Kmt.Enumerate(); if (list.Count > 0) { Adapters = list; MainAdapter = PickMain(list); HybridLaptop = HybridOf(MainAdapter); } }
                     catch (Exception ex) { Log.Error("список видеокарт", ex); }
                     main = MainAdapter;
                     luid = main?.Key ?? "";              // пусто — адаптер неизвестен, берётся самый загруженный
-                    handle = main == null ? 0 : Kmt.Open(main.LuidHigh, main.LuidLow);
+                    handle = main == null || SpareDiscrete(main) ? 0 : Kmt.Open(main.LuidHigh, main.LuidLow);
                     caps = Kmt.Caps(handle);
                     try
                     {
@@ -281,13 +423,25 @@ public sealed class Metrics : IDisposable
                     }
                     catch { }
                     prev.Clear();
+                    nextCategories = 0; categoriesMissingUntil = 0;
                 }
 
+                long tickNow = Environment.TickCount64;
+                bool full = (watched || tickNow >= nextCategories) && tickNow >= categoriesMissingUntil;
                 // Нет категории «GPU Engine» (виртуальная машина, отключённые счётчики) — загрузки нет, но датчики ядра
-                // (температура, частота) могут работать: это не повод считать всю часть неисправной.
+                // (температура, частота) могут работать: это не повод считать всю часть неисправной. Повтор — через 5 минут.
                 InstanceDataCollection engines = null;
-                try { engines = ReadCounter("GPU Engine", "Utilization Percentage"); }
-                catch (Exception ex) { AuxFailed(ref gpuAuxLogged, GpuPart, "счётчики загрузки «GPU Engine»: " + ex.Message); }
+                if (full)
+                {
+                    try { engines = ReadCounter("GPU Engine", "Utilization Percentage"); enginesMissing = engines == null; }
+                    catch (Exception ex)
+                    {
+                        enginesMissing = true;
+                        categoriesMissingUntil = tickNow + GpuCategoryRetryMs;
+                        AuxFailed(ref gpuAuxLogged, GpuPart, "счётчики загрузки «GPU Engine»: " + ex.Message);
+                    }
+                    if (!watched) nextCategories = tickNow + GpuCategoryPeriodMs(onBattery);
+                }
                 var next = new Dictionary<string, CounterSample>();
                 var samples = new List<(string, double)>();
                 if (engines != null)
@@ -302,17 +456,17 @@ public sealed class Metrics : IDisposable
                             try { samples.Add((d.InstanceName, CounterSample.Calculate(p, d.Sample))); } catch { }
                         }
                     }
-                bool firstRound = prev.Count == 0 && next.Count > 0;
-                prev = next;
-                if (firstRound) { Thread.Sleep(1000); continue; }     // загрузка — по разнице двух выборок
-                double load = GpuVendors.Load(samples, luid);
+                bool firstRound = full && prev.Count == 0 && next.Count > 0;
+                if (full) prev = next;
+                if (firstRound) { Thread.Sleep(1000); nextCategories = 0; continue; }     // загрузка — по разнице двух выборок
+                double load = full ? GpuVendors.Load(samples, luid) : lastLoad;
 
                 const double mib = 1024 * 1024;
-                double used = double.NaN, total = double.NaN;
+                double used = full ? double.NaN : lastUsed, total = double.NaN;
                 bool integrated = main?.Integrated == true, adapterSeen = false;
                 int memInstances = 0;
                 InstanceDataCollectionCollection memory = null;
-                try { memory = ReadCategory("GPU Adapter Memory"); } catch { }      // нет категории — память неизвестна, загрузка всё равно есть
+                if (full) { try { memory = ReadCategory("GPU Adapter Memory"); } catch { } }     // нет категории — память неизвестна, загрузка всё равно есть
                 var dedicated = memory != null && memory.Contains("Dedicated Usage") ? memory["Dedicated Usage"] : null;
                 var shared = memory != null && memory.Contains("Shared Usage") ? memory["Shared Usage"] : null;
                 if (dedicated != null)
@@ -336,11 +490,16 @@ public sealed class Metrics : IDisposable
                     Health.Fail(GpuPart, L.T("видеокарта сменила номер в Windows (переустановка драйвера?) — ищу заново"));
                 }
                 else if (engines != null && double.IsNaN(load) && luid != "" && (adapterSeen || next.Count > 0)) load = 0;   // адаптер на месте, программ с графикой нет
+                if (full) { lastLoad = load; lastUsed = used; }
 
                 if (integrated && main != null) total = (main.DedicatedBytes + main.SharedBytes) / mib;
                 else if (FallbackVramGb > 0) total = FallbackVramGb * 1024;
                 else if (main?.DedicatedBytes > 0) total = main.DedicatedBytes / mib;
 
+                // Спящая отдельная карта ноутбука: её датчики не опрашиваются и сама она не держится открытой — иначе она
+                // не засыпает, а Advanced Optimus не переключает графику. Загрузка и память — из счётчиков Windows, они карту не будят.
+                if (SpareDiscrete(main)) { if (handle != 0) { Kmt.Close(handle); handle = 0; } }
+                else if (handle == 0 && main != null) { handle = Kmt.Open(main.LuidHigh, main.LuidLow); caps = Kmt.Caps(handle); }
                 var perf = Kmt.Read(handle, main?.Node3D ?? 0);
                 double fan = double.NaN;
                 if (!double.IsNaN(caps.MaxFanRpm))
@@ -356,20 +515,30 @@ public sealed class Metrics : IDisposable
                     Driver = driver != "" ? driver : FallbackGpuDriver,
                     Vendor = main?.Vendor ?? "", Source = "windows",
                     Load = load, MemUsed = used, MemTotal = total,
-                    Temp = perf.TempC, TempWarning = caps.Warning,
+                    // Драйвер температуру не отдаёт (старые и ноутбучные карты) — берётся у MSI Afterburner, если он запущен.
+                    Temp = !double.IsNaN(perf.TempC) ? perf.TempC : Afterburner.GpuTempC(), TempWarning = caps.Warning,
                     Clock = perf.ClockMhz, PowerPct = perf.PowerPct, FanRpm = perf.FanRpm, Fan = fan,
                     // Причин снижения частоты Windows не сообщает; достигнутый предел температуры из драйвера — надёжный признак.
                     LimitThermal = !double.IsNaN(perf.TempC) && !double.IsNaN(caps.Max) && perf.TempC >= caps.Max,
                     At = DateTime.Now,
                 };
                 if (!double.IsNaN(load) || !double.IsNaN(perf.TempC)) Health.Ok(GpuPart);
-                else if (engines == null) Health.Fail(GpuPart, L.T("Windows не отдаёт ни загрузку, ни датчики видеокарты"));
+                else if (enginesMissing) Health.Fail(GpuPart, L.T("Windows не отдаёт ни загрузку, ни датчики видеокарты"));
             }
             catch (Exception ex) { Health.Fail(GpuPart, L.F("счётчики Windows: {0}", ex.Message)); }
-            Thread.Sleep(2000);
+            WaitGpu(GpuPeriodMs(Watched, onBattery));
         }
         Kmt.Close(handle);
     }
+
+    /// <summary>Пауза опроса видеокарты; интерес, игра или смена питания прерывают её сразу.</summary>
+    private void WaitGpu(int ms)
+    {
+        try { gpuWake.WaitOne(ms); } catch (ObjectDisposedException) { Thread.Sleep(ms); }
+    }
+
+    /// <summary>Отдельную карту ноутбука сейчас не открывать: она спит (игры нет).</summary>
+    private static bool SpareDiscrete(KmtAdapter a) => a != null && HybridLaptop && DiscreteAsleep;
 
     /// <summary>Вся категория счётчиков за один проход (нет категории — исключение).</summary>
     private static InstanceDataCollectionCollection ReadCategory(string category) =>
@@ -445,7 +614,89 @@ public sealed class Metrics : IDisposable
         sb.AppendLine();
         sb.Append(PulsePC.Services.SelfTest.GpuVendorChecks(out int bad));
         if (bad > 0) fail ??= $"не пройдено проверок на выдуманных данных: {bad}";
+        string idle = IdleChecks(m);
+        sb.AppendLine().Append(idle);
+        if (idle.Contains("FAIL")) fail ??= "частота опроса в покое: " + idle.Split('\n').First(l => l.Contains("FAIL")).Trim();
         return (fail == null ? "OK" : "FAIL: " + fail) + "\n" + sb;
+    }
+
+    /// <summary>
+    /// Покой и интерес (план оптимизации 01.12.2026): решения о частоте опроса на выдуманных состояниях и переход живой службы
+    /// из покоя в «смотрят» без потери показаний. Система не меняется: только чтение датчиков, как в остальной самопроверке.
+    /// </summary>
+    internal static string IdleChecks(Metrics live)
+    {
+        var sb = new System.Text.StringBuilder("Покой и интерес:\n");
+        void Check(string what, bool ok) => sb.AppendLine((ok ? "  ok   " : "  FAIL ") + what);
+        Check("период видеокарты: смотрят 2 с, покой 12 с, покой на батарее 30 с",
+            GpuPeriodMs(true, false) == 2000 && GpuPeriodMs(true, true) == 2000 && GpuPeriodMs(false, false) == 12000 && GpuPeriodMs(false, true) == 30000);
+        Check("категории «GPU Engine» в покое: раз в минуту, на батарее — в 2 минуты; нет категории — повтор через 5 минут",
+            GpuCategoryPeriodMs(false) == 60000 && GpuCategoryPeriodMs(true) == 120000 && GpuCategoryRetryMs == 300000);
+        Check("nvidia-smi: настольный в покое — нет; смотрят — да; игра — да всегда",
+            !SmiWanted(false, false, false, false) && SmiWanted(false, false, true, false) && SmiWanted(true, true, false, true) && SmiWanted(false, false, false, true));
+        Check("nvidia-smi: ноутбук с переключаемой графикой и батарея вне игры — нет, даже при открытом окне",
+            !SmiWanted(true, false, true, false) && !SmiWanted(false, true, true, false));
+        Check("спящая отдельная карта: гибрид любой марки и батарея вне игры — спит; игра или настольный — нет",
+            AsleepFor(true, false, false) && AsleepFor(false, true, false) && !AsleepFor(true, false, true) && !AsleepFor(false, false, false));
+        Check("гибрид от сети: окно, карточка или оверлей на экране — датчики отдельной карты читаются; программы на экране нет — спит",
+            !AsleepFor(true, false, false, shown: true) && AsleepFor(true, false, false, shown: false));
+        Check("гибрид: сводка капсулы, телефон, полноэкранный кандидат (интерес без программы на экране) — карта спит",
+            AsleepFor(true, false, false, shown: false));
+        Check("от батареи вне игры — спит всегда, даже при открытом окне; в игре — нет",
+            AsleepFor(true, true, false, shown: true) && AsleepFor(false, true, false, shown: true) && !AsleepFor(true, true, true, shown: false));
+        Check("настольный: не спит ни при каком интересе", !AsleepFor(false, false, false, shown: false) && !AsleepFor(false, false, false, shown: true));
+        Check("гибрид — только ноутбук с флагом драйвера; настольный с флагом HybridDiscrete — не гибрид",
+            IsHybridLaptop(true, true) && !IsHybridLaptop(true, false) && !IsHybridLaptop(false, true));
+        Check("nvidia-smi держится 45 с после взгляда; дольше — останавливается",
+            LingerWatched(true, 0) && LingerWatched(false, 44000) && !LingerWatched(false, 46000));
+        var five = TimeSpan.FromSeconds(5);
+        Check("пауза перезапуска nvidia-smi растёт только после сбоя (5 → 10 → … 300 с); обычный запуск — 5 с без роста",
+            NextSmiRetry(true, five) == (five, TimeSpan.FromSeconds(10)) && NextSmiRetry(true, TimeSpan.FromSeconds(300)).Backoff.TotalSeconds == 300
+            && NextSmiRetry(false, TimeSpan.FromSeconds(80)) == (five, five));
+        Check("свежесть показания: смотрят дольше 6 с — 10 с; только что начали смотреть и покой — с запасом",
+            MaxAge(true, 10000, false) == 10 && MaxAge(true, 1000, false) == 32 && MaxAge(false, 0, false) == 32 && MaxAge(false, 0, true) == 50);
+        var hour = TimeSpan.FromHours(1); var six = TimeSpan.FromHours(6);
+        Check("диски: раз в 6 часов, по просьбе экрана — не чаще раза в 2 минуты, в игре — никогда, на батарее — только по просьбе",
+            DiskDue(six, six, false, false, false) && !DiskDue(hour, six, false, false, false) && DiskDue(TimeSpan.FromMinutes(3), six, true, false, false)
+            && !DiskDue(TimeSpan.FromMinutes(1), six, true, false, false) && !DiskDue(six, six, true, true, false)
+            && !DiskDue(six, six, false, false, true) && DiskDue(six, six, true, false, true));
+
+        // Живая служба: покой → смотрят. Показание после пробуждения приходит быстро и не старше 10 с; в покое оно не теряется.
+        if (live != null && live.MainAdapter != null)
+        {
+            live.Interest = false;
+            Thread.Sleep(2500);
+            var before = live.Gpu;
+            bool idleKept = (DateTime.Now - before.At).TotalSeconds < live.GpuMaxAgeSeconds;
+            Check($"покой: показание не устарело для окна ({(DateTime.Now - before.At).TotalSeconds:0.0} с при пределе {live.GpuMaxAgeSeconds:0} с)", idleKept);
+            var t0 = DateTime.Now;
+            live.Interest = true;
+            for (int i = 0; i < 60 && live.Gpu.At < t0; i++) Thread.Sleep(100);
+            var after = live.Gpu;
+            double took = (after.At - t0).TotalSeconds;
+            Check($"интерес появился: свежее показание через {took:0.0} с ({after.Source}), не дольше 6 с", after.At >= t0 && took <= 6);
+            var (load, ghz) = live.ReadCpu(wantGhz: false);
+            Check("покой: частота процессора не читается (NaN), загрузка есть", double.IsNaN(ghz) && !double.IsNaN(load));
+            sb.AppendLine($"  —    ноутбук: {(LaptopCheck.Applies ? "да" : "нет")}, флаг драйвера HybridDiscrete: {(live.MainAdapter.HybridDiscrete ? "да" : "нет")} → гибрид: {(HybridLaptop ? "да" : "нет")}");
+            if (!LaptopCheck.Applies) Check("настольный: не гибрид, даже с флагом драйвера", !HybridLaptop);
+            if (!HybridLaptop && !PowerWatch.OnBattery)
+            {
+                // Смотрят (окно открыто) вне игры: датчики есть, на NVIDIA — nvidia-smi, как до оптимизации.
+                for (int i = 0; i < 100 && (live.nvidiaPath ? live.Gpu.Source != "nvidia-smi" : double.IsNaN(live.Gpu.Temp)); i++) Thread.Sleep(100);
+                var g = live.Gpu;
+                Check($"окно открыто вне игры: источник {g.Source}, температура {g.Temp:0} °C, частота {g.Clock:0} МГц",
+                    (!live.nvidiaPath || g.Source == "nvidia-smi") && !double.IsNaN(g.Temp));
+                // Короткие взгляды (по 0,3 с) не растят паузу перезапуска nvidia-smi и не останавливают его.
+                for (int i = 0; i < 5; i++) { live.Interest = false; Thread.Sleep(300); live.Interest = true; Thread.Sleep(300); }
+                live.Interest = false; Thread.Sleep(2500);
+                bool stillRuns; lock (live.smiGate) stillRuns = live.smi != null && !Exited(live.smi);
+                Check($"короткие взгляды: пауза перезапуска {live.smiBackoff.TotalSeconds:0} с (не растёт), nvidia-smi держится 45 с",
+                    live.smiBackoff.TotalSeconds <= 5 && (!live.nvidiaPath || stillRuns));
+                live.Interest = true;
+            }
+        }
+        else sb.AppendLine("  —    живая служба: видеокарты нет, переход покой → интерес не проверялся");
+        return sb.ToString();
     }
 
     /// <summary>Показания Windows для главной видеокарты разово (для сверки с nvidia-smi в самопроверке).</summary>
@@ -461,17 +712,25 @@ public sealed class Metrics : IDisposable
     /// Загрузка процессора (%) и текущая частота (ГГц). Загрузка — по времени ядра Windows и есть всегда (NaN — только на самом
     /// первом вызове); частота — по счётчику и NaN, пока он не готов.
     /// </summary>
-    public (double Load, double Ghz) ReadCpu()
+    public (double Load, double Ghz) ReadCpu(bool wantGhz = true)
     {
         double load = CpuLoadFromTimes();
         double ghz = double.NaN;
-        EnsureCounters();
+        // Частота нужна окну, записи игры и оверлею: в покое счётчик «Processor Information» (дорогой) не читается и не создаётся.
+        if (!wantGhz) { CpuHealth(load); return (load, ghz); }
+        EnsureCounters(false);
         var perf = cpuPerformance;
         if (perf != null && CpuBaseMhz > 0)
         {
             try { ghz = perf.NextValue() / 100.0 * CpuBaseMhz / 1000.0; CounterOk(); }
             catch (Exception ex) { CounterFailed(ex); }
         }
+        CpuHealth(load);
+        return (load, ghz);
+    }
+
+    private void CpuHealth(double load)
+    {
         if (double.IsNaN(load) && Volatile.Read(ref prevTotal) == 0) Health.Fail(CpuPart, L.T("Windows не отдаёт время работы процессора"));
         else
         {
@@ -480,7 +739,6 @@ public sealed class Metrics : IDisposable
             Health.Ok(CpuPart);
             AuxFailed(ref cpuAuxLogged, CpuPart, counterError);
         }
-        return (load, ghz);
     }
 
     private string cpuAuxLogged, gpuAuxLogged;
@@ -515,9 +773,10 @@ public sealed class Metrics : IDisposable
     /// Создать недостающие счётчики в фоне. Не вышло (служба производительности не готова, счётчики отключены) —
     /// новая попытка через 30 с, а не никогда, как раньше.
     /// </summary>
-    private void EnsureCounters()
+    private void EnsureCounters(bool extra)
     {
-        if (disposed || (cpuPerformance != null && pagesIn != null && diskIdle != null)) return;
+        if (extra) extrasWanted = true;
+        if (disposed || (cpuPerformance != null && (!extrasWanted || (pagesIn != null && diskIdle != null)))) return;
         if ((DateTime.UtcNow - counterTry).TotalSeconds < 30) return;
         if (Interlocked.Exchange(ref creating, 1) == 1) return;
         counterTry = DateTime.UtcNow;
@@ -531,13 +790,13 @@ public sealed class Metrics : IDisposable
                     perf.NextValue();
                     cpuPerformance = perf;
                 }
-                if (pagesIn == null)
+                if (pagesIn == null && extrasWanted)
                 {
                     var pages = new PerformanceCounter("Memory", "Pages Input/sec");
                     pages.NextValue();
                     pagesIn = pages;
                 }
-                if (diskIdle == null)
+                if (diskIdle == null && extrasWanted)
                 {
                     var idle = new PerformanceCounter("PhysicalDisk", "% Idle Time", "_Total");
                     idle.NextValue();
@@ -554,8 +813,11 @@ public sealed class Metrics : IDisposable
     private void CounterOk()
     {
         counterFails = 0;
-        if (cpuPerformance != null && pagesIn != null && diskIdle != null) counterError = null;
+        if (cpuPerformance != null && (!extrasWanted || (pagesIn != null && diskIdle != null))) counterError = null;
     }
+
+    /// <summary>Счётчики подкачки и диска понадобились (первая игра): дальше они создаются и пересоздаются вместе с частотой.</summary>
+    private volatile bool extrasWanted;
 
     /// <summary>Ошибка чтения счётчика. Пять подряд — счётчики пересоздаются: после сбоя службы производительности старые не оживают.</summary>
     private void CounterFailed(Exception ex)
@@ -575,7 +837,7 @@ public sealed class Metrics : IDisposable
     public ExtraSample ReadExtra()
     {
         var s = new ExtraSample { MaxCore = double.NaN, PagesIn = double.NaN, DiskBusy = double.NaN };
-        EnsureCounters();
+        EnsureCounters(true);
         try { s.MaxCore = MaxCoreLoad(); }
         catch (Exception ex) { CounterFailed(ex); }
         var pages = pagesIn;
@@ -693,6 +955,7 @@ public sealed class Metrics : IDisposable
                 p.OutputDataReceived += (_, e) => { if (e.Data != null) ParseGpuLine(e.Data, gen); };
                 p.Exited += (_, _) => { if (gen == Volatile.Read(ref smiGen) && !disposed) Log.Info("nvidia-smi завершился сам — будет перезапущен"); };
                 started = p.Start();
+                smiStartFailed = false;
                 ChildJob.Add(p);            // программа закрылась или упала — Windows завершит и nvidia-smi
                 p.BeginOutputReadLine();
                 smi = p;
@@ -708,6 +971,7 @@ public sealed class Metrics : IDisposable
                 }
                 // Нет nvidia-smi — показания берутся у Windows, новая попытка — позже (пауза растёт).
                 smi = null;
+                smiStartFailed = true;
                 Health.Fail(GpuPart, L.F("nvidia-smi не запускается: {0}", ex.Message));
             }
         }
@@ -735,6 +999,8 @@ public sealed class Metrics : IDisposable
         Volatile.Write(ref lastSmiTicks, DateTime.UtcNow.Ticks);
         string bus = g.Source;          // временно: адрес на шине из последней колонки
         g.Source = "nvidia-smi";
+        if (double.IsNaN(g.Temp)) g.Temp = Afterburner.GpuTempC();     // «[N/A]» у старых ноутбучных карт
+
         lock (smiCards)
         {
             if (!smiCards.ContainsKey(bus)) smiOrder.Add(bus);
@@ -781,9 +1047,14 @@ public sealed class Metrics : IDisposable
 
     // --- Физические диски: состояние, температура и износ (нужны права администратора) ---
     // Опрос — PowerShell с Get-PhysicalDisk / Get-StorageReliabilityCounter: он будит уснувшие жёсткие диски и нагружает
-    // процессор. Поэтому раз в 30 минут и по просьбе экрана дисков (RequestDiskRefresh), и никогда — во время игры.
+    // процессор. Поэтому раз в 6 часов (здоровье диска меняется медленно; первый — через 5 минут после запуска) и по просьбе
+    // экрана дисков или «Обзора» (RequestDiskRefresh); никогда — во время игры; на батарее — только по просьбе экрана.
     private readonly AutoResetEvent diskWake = new(false);
-    private static readonly TimeSpan DiskPeriod = TimeSpan.FromMinutes(30), DiskOnDemandGap = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan DiskPeriod = TimeSpan.FromHours(6), DiskOnDemandGap = TimeSpan.FromMinutes(2), DiskFirstDelay = TimeSpan.FromMinutes(5);
+
+    /// <summary>Пора ли опрашивать диски (чистая функция для проверки).</summary>
+    internal static bool DiskDue(TimeSpan sinceLast, TimeSpan period, bool requested, bool game, bool onBattery) =>
+        !game && (sinceLast >= period && !onBattery || requested && sinceLast >= DiskOnDemandGap);
 
     /// <summary>
     /// Обновить сведения о дисках сейчас (пользователь открыл экран дисков). Не чаще раза в 2 минуты; во время игры
@@ -803,8 +1074,8 @@ public sealed class Metrics : IDisposable
 
     private void DiskLoop()
     {
-        Health.Expect(DiskPart, DiskPeriod);       // отмечается раз в 30 минут — молчание до этого срока не «нет данных»
-        DateTime last = DateTime.MinValue;
+        Health.Expect(DiskPart, DiskPeriod);       // отмечается раз в 6 часов — молчание до этого срока не «нет данных»
+        DateTime last = DateTime.UtcNow - DiskPeriod + DiskFirstDelay;
         int failures = 0;                           // неудачных опросов подряд (только с правами администратора)
         while (!disposed)
         {
@@ -813,8 +1084,7 @@ public sealed class Metrics : IDisposable
                 var now = DateTime.UtcNow;
                 // После неудачи (обычно — вход в систему, служба хранилища ещё не готова) следующий опрос через 3 минуты.
                 var period = failures > 0 && failures <= DiskRetries ? DiskRetryGap : DiskPeriod;
-                bool due = now - last >= period || (diskRequested && now - last >= DiskOnDemandGap);
-                if (due && !GameActive)
+                if (DiskDue(now - last, period, diskRequested, GameActive, PowerWatch.OnBattery))
                 {
                     diskRequested = false;
                     last = now;
@@ -846,7 +1116,7 @@ public sealed class Metrics : IDisposable
                 }
             }
             catch (Exception ex) { Health.Fail(DiskPart, ex.Message); }
-            try { diskWake.WaitOne(TimeSpan.FromSeconds(30)); } catch { break; }
+            try { diskWake.WaitOne(TimeSpan.FromSeconds(60)); } catch { break; }
         }
     }
 
@@ -901,6 +1171,8 @@ public sealed class Metrics : IDisposable
     {
         disposed = true;
         try { diskWake.Set(); } catch { }
+        Wake();
+        PowerWatch.SourceChanged -= OnPowerSource;
         StopSmi();
         try { cpuPerformance?.Dispose(); pagesIn?.Dispose(); diskIdle?.Dispose(); } catch { }
     }

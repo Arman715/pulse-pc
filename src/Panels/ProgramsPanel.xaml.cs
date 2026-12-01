@@ -287,14 +287,26 @@ public partial class ProgramsPanel : UserControl, ISystemPanel
         int n = 0;
         foreach (var g in games.Where(x => Matches(x.Title, x.Caption)).OrderBy(x => x.Title, NameOrder))
         {
-            FrameworkElement action = null;
+            // «папка» — где лежит игра (жалоба: «в списке игра, которую я не знаю, — где она?»), «это не игра» — для найденных поиском.
+            var actions = new StackPanel { Orientation = Orientation.Horizontal };
+            string place = Shell.GameLocation(g.Target, g.InstallDir);
+            if (place != null)
+            {
+                var f = LinkButton(L.T("папка"));
+                f.ToolTip = place;
+                f.Click += (_, _) => Shell.ShowInExplorer(place);
+                actions.Children.Add(f);
+            }
             if (g.CanRejectAsNotGame)
             {
                 var b = LinkButton(L.T("это не игра"));
+                b.Margin = new Thickness(actions.Children.Count > 0 ? 14 : 0, 0, 0, 0);
                 b.Click += (_, _) => ConfirmNotGame(g, b);
-                action = b;
+                actions.Children.Add(b);
             }
-            string where = string.IsNullOrEmpty(g.InstallDir) ? g.Caption : g.Caption + " · " + g.InstallDir;
+            FrameworkElement action = actions.Children.Count > 0 ? actions : null;
+            string dir = !string.IsNullOrEmpty(g.InstallDir) ? g.InstallDir : place != null && File.Exists(place) ? Path.GetDirectoryName(place) : "";
+            string where = string.IsNullOrEmpty(dir) ? g.Caption : g.Caption + " · " + dir;
             Rows.Children.Add(Row(g.Title, where, null, null, action, g.Target, CautiousLine(g)));
             n++;
         }

@@ -28,6 +28,13 @@ public partial class SetupWindow : Window
         if (r.Quiet) { Installer.SignalReady(r); app.Shutdown(RunQuiet(r)); return; }
         var window = new SetupWindow(r);
         app.MainWindow = window;
+        // Окно закрыли — установщик завершается. Подстраховка: если что-то держит процесс (он держал бы и файл установщика),
+        // через 3 секунды он завершается принудительно.
+        window.Closed += (_, _) =>
+        {
+            try { app.Shutdown(); } catch (InvalidOperationException) { }
+            Task.Delay(3000).ContinueWith(_ => Environment.Exit(0));
+        };
         // Программа, которая запустила обновление, ждёт этого знака и только тогда выходит.
         window.ContentRendered += (_, _) => Installer.SignalReady(r);
         window.Show();
@@ -81,6 +88,8 @@ public partial class SetupWindow : Window
     {
         if (r.TestDir != null) return SetupTarget.ForTest(r.TestDir);
         string existing = Installer.InstalledDir(SetupTarget.Real(Installer.DefaultDir));
+        // До 1.6.0 папка называлась «Пульс ПК»: обновление переносит программу в «Pulse PC» (имена файлов — латиницей).
+        if (Installer.ShouldMove(existing)) { var moved = SetupTarget.Real(Installer.DefaultDir); moved.MoveFrom = existing; return moved; }
         return SetupTarget.Real(existing ?? Installer.DefaultDir);
     }
 

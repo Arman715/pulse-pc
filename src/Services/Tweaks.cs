@@ -197,7 +197,8 @@ public static class Tweaks
     {
         Title = PowerTitle,
         Hint = L.T("Задаётся в разделе «Питание»: режим «всегда максимальная»."),
-        Check = PowerAuto.ActiveIsMax,
+        // Ноутбук от батареи: схема ждёт зарядку нарочно — это не «сброшено обновлением», сторож её не возвращает.
+        Check = () => PowerAuto.ActiveIsMax() || PowerAuto.OnBattery(),
         Apply = PowerAuto.ApplyMax,
         // Возвращается схема, которая была до режима «всегда» (а не «Сбалансированная»).
         Revert = () => PowerAuto.RevertAlways(),
@@ -631,21 +632,9 @@ public static class GameApps
         // Главный процесс программы - тот, у которого есть окно; у вспомогательных его нет.
         foreach (var p in found.OrderByDescending(HasWindow))
         {
-            IntPtr h = OpenProcess(0x1000, false, p.Id);
-            if (h == IntPtr.Zero) continue;
-            try
-            {
-                uint length = 260;
-                var id = new StringBuilder((int)length);
-                if (GetApplicationUserModelId(h, ref length, id) == 0 && id.Length > 0 && id.ToString().Contains('!'))
-                    return @"shell:AppsFolder\" + id;
-
-                var path = new StringBuilder(1024);
-                int size = path.Capacity;
-                if (QueryFullProcessImageName(h, 0, path, ref size) && File.Exists(path.ToString())) return path.ToString();
-            }
-            catch { }
-            finally { CloseHandle(h); }
+            var (image, aumid) = ProcessInfo.ImageAndAumid(p.Id);
+            if (aumid != null && aumid.Contains('!')) return @"shell:AppsFolder\" + aumid;
+            if (image != null && File.Exists(image)) return image;
         }
         return null;
     }
@@ -653,10 +642,6 @@ public static class GameApps
     private static bool HasWindow(Process p) { try { return p.MainWindowHandle != IntPtr.Zero && IsWindowVisible(p.MainWindowHandle); } catch { return false; } }
 
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern int GetApplicationUserModelId(IntPtr h, ref uint length, StringBuilder id);
-    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
 
     public static void Close(GameAppItem item)
     {

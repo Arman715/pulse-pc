@@ -403,7 +403,8 @@ public sealed class PhoneNotch : FrameworkElement
 /// </summary>
 public sealed class QrView : FrameworkElement
 {
-    private const double Module = 4;
+    /// <summary>Точек экрана на модуль (целое число: края не размываются). По умолчанию 4.</summary>
+    public int ModuleSize { get; set; } = 4;
     private const int Quiet = 4;
     private static readonly Brush Paper = ToolsInk.Frozen(Colors.White);
     private static readonly Brush Dot = ToolsInk.Frozen(Color.FromRgb(0x11, 0x11, 0x11));
@@ -422,7 +423,8 @@ public sealed class QrView : FrameworkElement
         set { matrix = value; InvalidateMeasure(); InvalidateVisual(); }
     }
 
-    private double Side => matrix == null ? 0 : (matrix.GetLength(0) + 2 * Quiet) * Module;
+    /// <summary>Сторона рисунка с полем, в точках экрана; 0 — кода нет.</summary>
+    public double Side => matrix == null ? 0 : (matrix.GetLength(0) + 2 * Quiet) * ModuleSize;
 
     protected override Size MeasureOverride(Size availableSize) => new(Side, Side);
 
@@ -437,7 +439,7 @@ public sealed class QrView : FrameworkElement
                 if (!matrix[y, x]) continue;
                 int from = x;
                 while (x + 1 < n && matrix[y, x + 1]) x++;          // соседние тёмные модули — одним прямоугольником, без швов
-                dc.DrawRectangle(Dot, null, new Rect((from + Quiet) * Module, (y + Quiet) * Module, (x - from + 1) * Module, Module));
+                dc.DrawRectangle(Dot, null, new Rect((from + Quiet) * ModuleSize, (y + Quiet) * ModuleSize, (x - from + 1) * ModuleSize, ModuleSize));
             }
     }
 }

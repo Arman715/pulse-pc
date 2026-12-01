@@ -174,7 +174,8 @@ public static class ProgramsList
     }
 
     // ================================================================== что можно удалять
-    private static readonly string[] SecurityParts =
+    /// <summary>Антивирусы и защита. Ими же пользуется поиск игр: такие программы игрой не считаются (Malwarebytes в 1.5.0).</summary>
+    internal static readonly string[] SecurityParts =
     {
         "Kaspersky", "Касперск", "ESET", "Dr.Web", "Doctor Web", "Avast", "AVG ", "AVG Technologies", "Avira", "Bitdefender", "Norton", "McAfee", "Malwarebytes",
         "Sophos", "Trend Micro", "Panda Security", "Comodo", "360 Total Security", "Qihoo", "Windows Defender", "Microsoft Defender", "F-Secure", "G DATA", "Emsisoft",

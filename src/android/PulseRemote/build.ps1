@@ -24,7 +24,7 @@ Copy-Item "$PSScriptRoot\res" $p -Recurse
 Copy-Item "$PSScriptRoot\src" $p -Recurse
 
 & "$bt\aapt2.exe" compile --dir "$p\res" -o "$w\res\res.zip"; if ($LASTEXITCODE) { throw 'aapt2 compile' }
-& "$bt\aapt2.exe" link -I $jar --manifest "$p\AndroidManifest.xml" -o "$w\base.apk" --java "$w\gen" "$w\res\res.zip" --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0
+& "$bt\aapt2.exe" link -I $jar --manifest "$p\AndroidManifest.xml" -o "$w\base.apk" --java "$w\gen" "$w\res\res.zip" --min-sdk-version 26 --target-sdk-version 35   # versionCode и versionName берутся из AndroidManifest.xml (флагов здесь нет)
 if ($LASTEXITCODE) { throw 'aapt2 link' }
 $src = Get-ChildItem "$p\src", "$w\gen" -Recurse -Filter *.java | ForEach-Object FullName
 & "$A\jdk\bin\javac.exe" -encoding UTF-8 --release 11 -classpath $jar -d "$w\classes" @src; if ($LASTEXITCODE) { throw 'javac' }

@@ -785,9 +785,23 @@ public static class NvidiaProfiles
         public static SetSettingEx SetHidden;
         public static OnProfileSetting RestoreHidden, DeleteHidden;
 
-        private static bool tried, ready;
+        private static bool tried, ready, initialized;
+        private static IntPtr lib;
         private static string reason = "";
         private static QueryInterface query;
+
+        static Nv() => NvLib.Release += Release;
+
+        /// <summary>Закрыть подключение к драйверу (ноутбук с переключаемой графикой, игры нет). Следующее действие откроет его снова.</summary>
+        private static void Release()
+        {
+            lock (Gate)
+            {
+                if (!tried) return;
+                NvLib.Unload(lib, initialized);
+                lib = IntPtr.Zero; initialized = false; tried = false; ready = false; query = null;
+            }
+        }
 
         /// <summary>Библиотека загружена и NvAPI_Initialize прошёл. Иначе why — понятная причина.</summary>
         public static bool Ready(out string why)
@@ -811,13 +825,14 @@ public static class NvidiaProfiles
             // Только из системной папки и по полному пути: туда библиотеку кладёт установщик драйвера.
             string dll = Path.Combine(Environment.SystemDirectory, "nvapi64.dll");
             if (!Environment.Is64BitProcess || !File.Exists(dll)) { why = L.T("Драйвер NVIDIA не установлен: его библиотеки настроек (nvapi64.dll) в системе нет."); return false; }
-            if (!NativeLibrary.TryLoad(dll, out IntPtr lib) || !NativeLibrary.TryGetExport(lib, "nvapi_QueryInterface", out IntPtr entry))
+            if (!NativeLibrary.TryLoad(dll, out lib) || !NativeLibrary.TryGetExport(lib, "nvapi_QueryInterface", out IntPtr entry))
             { why = L.T("Библиотека драйвера NVIDIA не загрузилась. Переустановите драйвер."); return false; }
             query = Marshal.GetDelegateForFunctionPointer<QueryInterface>(entry);
 
             var init = Fn<Plain>(0x0150E828);                       // NvAPI_Initialize
             int st = init == null ? -1 : init();
             if (st != NvOk) { why = L.T("Драйвер NVIDIA не отвечает: видеокарта NVIDIA не найдена или драйвер не запущен."); return false; }
+            initialized = true;
 
             getError = Fn<ErrorMessage>(0x6C2D048C);                // NvAPI_GetErrorMessage
             CreateSession = Fn<OutHandle>(0x0694D52E);              // NvAPI_DRS_CreateSession

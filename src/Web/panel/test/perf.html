@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="link.css">
+<title>Тест скорости панели</title>
+</head>
+<body>
+<!-- Скорость (доводка): свайп страниц, перестройка, данные pc, перенос плитки пальцем в правке. Записи в DOM на каждое движение
+     пальца, время обработчиков, долгие задачи; перенос — одна команда layout.op при отпускании. Числа — в window.TEST.perf.
+     Только проверочный сервер: /<ключ>/p/test/perf.html. -->
+<h1 id="sum">идёт…</h1>
+<div id="box"></div>
+<pre id="out"></pre>
+<script src="perf-test.js"></script>
+</body>
+</html>

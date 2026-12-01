@@ -40,6 +40,9 @@ public sealed class ScreenInfo
     public string Encoding = "";
     /// <summary>Читается ли HDR вообще, поддерживает ли его экран, включён ли.</summary>
     public bool HdrKnown, HdrSupported, HdrOn;
+    /// <summary>Откуда экран взят (адаптер и номер цели в QueryDisplayConfig): по ним HDR включается на нужном экране.</summary>
+    public int AdapterLow, AdapterHigh;
+    public uint TargetId;
 
     public int MaxHz => Rates.Length > 0 ? Rates[^1] : 0;
     public string Title => (Maker.Length > 0 && !Model.StartsWith(Maker, StringComparison.OrdinalIgnoreCase) ? Maker + " " : "") + (Model.Length > 0 ? Model : Internal ? L.T("Встроенный экран") : L.T("Монитор"));
@@ -168,6 +171,12 @@ public static class DisplayCheck
         try { watchTimer?.Change(ms, Timeout.Infinite); } catch { }
     }
 
+    /// <summary>
+    /// Встроенный экран ноутбука от батареи: Windows и программы производителя нарочно опускают его до 60 Гц ради заряда —
+    /// напоминать «включите 165 Гц» не нужно (совет сажал бы батарею). Чистая функция.
+    /// </summary>
+    internal static bool QuietOnBattery(bool internalPanel, bool onBattery) => internalPanel && onBattery;
+
     /// <summary>Пора ли предупреждать об этом экране сегодня. Чистая функция: ключ дня последнего предупреждения и сегодняшний.</summary>
     internal static bool ShouldWarn(string lastDay, DateTime today) => lastDay != today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
@@ -178,10 +187,11 @@ public static class DisplayCheck
         if (Pending != null) return;
         List<ScreenInfo> screens;
         try { screens = ReadScreens(); } catch { return; }
+        bool onBattery = PowerWatch.OnBattery;
         foreach (var s in screens)
         {
             var (low, target) = Judge(s.Hz, s.Rates);
-            if (!low) continue;
+            if (!low || QuietOnBattery(s.Internal, onBattery)) continue;
             string key = WarnedPrefix + s.Key;
             if (!ShouldWarn(h.Settings.Get(key), DateTime.Today)) continue;
             h.Settings.Set(key, DateTime.Today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -305,6 +315,7 @@ public static class DisplayCheck
             s.ProductCode = name.EdidValid ? name.Product : 0;
             s.Maker = MakerName(s.EdidCode);
             s.Gdi = SourceName(p.Source.Adapter, p.Source.Id);
+            s.AdapterLow = (int)p.Target.Adapter.Low; s.AdapterHigh = p.Target.Adapter.High; s.TargetId = p.Target.Id;
             s.Key = (s.EdidCode.Length > 0 ? $"{s.EdidCode}{s.ProductCode:X4}" : $"T{p.Target.Id:X}") + "-" + name.Connector;
             if (!seen.Add(s.Key + s.Gdi)) continue;
 
@@ -341,10 +352,16 @@ public static class DisplayCheck
         list = list.OrderByDescending(x => x.Primary).ThenBy(x => x.Gdi, StringComparer.OrdinalIgnoreCase).ToList();
         for (int i = 0; i < list.Count; i++) list[i].Number = i + 1;
         // Два одинаковых монитора на одинаковых разъёмах: у второго — своё имя, иначе их частоты и копии путались бы.
-        foreach (var same in list.GroupBy(x => x.Key).Where(g => g.Count() > 1))
-            foreach (var x in same.Skip(1)) x.Key += "-" + x.Gdi.TrimStart('\\', '.');
+        UniqueKeys(list);
         TestOverride(list);
         return list;
+    }
+
+    /// <summary>Ключи экранов не повторяются: у второго и следующих одинаковых — добавка с именем источника (-DISPLAY2), первый остаётся как был.</summary>
+    internal static void UniqueKeys(List<ScreenInfo> list)
+    {
+        foreach (var same in list.GroupBy(x => x.Key).Where(g => g.Count() > 1).ToList())
+            foreach (var x in same.Skip(1)) x.Key += "-" + x.Gdi.TrimStart('\\', '.');
     }
 
     /// <summary>
@@ -586,6 +603,8 @@ public static class DisplayCheck
         string fail = null;
         void Check(string what, bool ok) { sb.AppendLine((ok ? "  ok   " : "  FAIL ") + what); if (!ok) fail ??= what; }
 
+        Check("встроенный экран от батареи — о 60 Гц не напоминать; от сети и внешний — напоминать",
+            QuietOnBattery(true, true) && !QuietOnBattery(true, false) && !QuietOnBattery(false, true));
         int[] g = { 60, 75, 100, 120, 144, 165 };
         Check("60 Гц при максимуме 165 — ниже, включать 165", Judge(60, g) == (true, 165));
         Check("164,96 Гц при максимуме 165 — это и есть 165", !Judge(164.956, g).Low);
@@ -787,6 +806,68 @@ public static class DisplayCheck
         finally { Marshal.FreeHGlobal(buf); }
     }
 
+    // ================================================================== HDR: включить и выключить
+    /// <summary>
+    /// Тип запроса DisplayConfigSetDeviceInfo. 10 — DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE (есть в wingdi.h Windows SDK 22621);
+    /// 16 — SET_HDR_STATE (Windows 11 24H2+, в SDK 22621 его нет). Размер обоих пакетов — 24 байта: заголовок 20 + бит 0 значения.
+    /// </summary>
+    internal const uint SetAdvancedColorState = 10, SetHdrState = 16;
+
+    /// <summary>Пакет «включить/выключить»: заголовок (тип, размер 24, LUID адаптера, номер цели) и значение, бит 0 — включено.</summary>
+    internal static byte[] HdrPacket(uint type, int adapterLow, int adapterHigh, uint targetId, bool on)
+    {
+        var b = new byte[24];
+        BitConverter.GetBytes(type).CopyTo(b, 0);
+        BitConverter.GetBytes(24).CopyTo(b, 4);
+        BitConverter.GetBytes(adapterLow).CopyTo(b, 8);
+        BitConverter.GetBytes(adapterHigh).CopyTo(b, 12);
+        BitConverter.GetBytes(targetId).CopyTo(b, 16);
+        BitConverter.GetBytes(on ? 1u : 0u).CopyTo(b, 20);
+        return b;
+    }
+
+    /// <summary>Отправка пакета в Windows: код ответа (0 — получилось). Подменяется в проверках — настоящий HDR они не трогают.</summary>
+    internal static Func<byte[], int> HdrSend = SendHdrPacket;
+    /// <summary>Экраны для поиска по ключу. Подменяется в проверках.</summary>
+    internal static Func<List<ScreenInfo>> HdrScreens = ReadScreens;
+    /// <summary>Есть ли у экрана новый запрос чтения (24H2+): от этого зависит, каким запросом включать.</summary>
+    internal static Func<ScreenInfo, bool> HdrIsNewApi = s =>
+    {
+        IntPtr buf = Info(15, 36, new Luid { Low = (uint)s.AdapterLow, High = s.AdapterHigh }, s.TargetId);
+        if (buf == IntPtr.Zero) return false;
+        Marshal.FreeHGlobal(buf);
+        return true;
+    };
+
+    private static int SendHdrPacket(byte[] packet)
+    {
+        IntPtr buf = Marshal.AllocHGlobal(packet.Length);
+        try { Marshal.Copy(packet, 0, buf, packet.Length); return DisplayConfigSetDeviceInfo(buf); }
+        finally { Marshal.FreeHGlobal(buf); }
+    }
+
+    internal static string HdrError(int code) => code switch
+    {
+        5 => L.T("Windows не разрешила — нужны права администратора"),
+        50 or 87 => L.T("Экран не принял переключение HDR"),
+        _ => L.F("Не получилось переключить HDR (код {0})", code),
+    };
+
+    /// <summary>Включить или выключить HDR на экране по ключу (<see cref="ScreenInfo.Key"/>). Windows 11 24H2+ — SET_HDR_STATE, раньше — SET_ADVANCED_COLOR_STATE.</summary>
+    public static (bool Ok, string Message) SetHdr(string key, bool on)
+    {
+        try
+        {
+            var s = (HdrScreens() ?? new List<ScreenInfo>()).FirstOrDefault(x => x.Key == key);
+            if (s == null) return (false, L.T("Экран не найден"));
+            if (!s.HdrKnown || !s.HdrSupported) return (false, L.T("Этот экран не поддерживает HDR"));
+            uint type = HdrIsNewApi(s) ? SetHdrState : SetAdvancedColorState;
+            int code = HdrSend(HdrPacket(type, s.AdapterLow, s.AdapterHigh, s.TargetId, on));
+            return code == 0 ? (true, "") : (false, HdrError(code));
+        }
+        catch (Exception ex) { Log.Info("HDR: " + ex.Message); return (false, L.T("Не получилось переключить HDR")); }
+    }
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct DevMode
     {
@@ -843,9 +924,88 @@ public static class DisplayCheck
     private static int ResetToRegistry(string gdi) =>
         gdi.Length == 0 ? -1 : ChangeDisplaySettingsExReset(gdi, IntPtr.Zero, IntPtr.Zero, 0, IntPtr.Zero);
 
+    // ================================================================== на время игры («Сценарии», идея из отзыва 25.11.2026)
+    private const uint SdcApply = 0x80, SdcUseSupplied = 0x20, SdcAllowChanges = 0x400, SdcUseDatabaseCurrent = 0x0F;
+    private const uint PathActive = 1, ModeIdxInvalid = 0xFFFFFFFF;
+
+    [DllImport("user32.dll")] private static extern int SetDisplayConfig(uint numPaths, [In] PathInfo[] paths, uint numModes, [In] ModeInfo[] modes, uint flags);
+    [DllImport("user32.dll", EntryPoint = "SetDisplayConfig")] private static extern int SetDisplayConfigReset(uint numPaths, IntPtr paths, uint numModes, IntPtr modes, uint flags);
+
+    /// <summary>
+    /// Выключить экран на время игры (не основной). Ничего не записывается в базу экранов Windows: после перезагрузки
+    /// или <see cref="ScreensBack"/> Windows сама вернёт прежнюю раскладку — с тем же разрешением и местом второго экрана.
+    /// </summary>
+    public static (bool Ok, string Message) ScreenOff(string screenKey)
+    {
+        if (!Query(out var paths, out var modes)) return (false, L.T("Windows не отдала список экранов."));
+        int target = -1, active = 0;
+        for (int i = 0; i < paths.Length; i++)
+        {
+            if ((paths[i].Flags & PathActive) == 0) continue;
+            active++;
+            var name = TargetName(paths[i].Target.Adapter, paths[i].Target.Id);
+            string key = (name.EdidValid ? $"{EdidMaker(name.Maker)}{name.Product:X4}" : $"T{paths[i].Target.Id:X}") + "-" + name.Connector;
+            if (key != screenKey) continue;
+            bool primary = paths[i].Source.ModeIdx < modes.Length && modes[paths[i].Source.ModeIdx].InfoType == 1
+                           && modes[paths[i].Source.ModeIdx].SrcX == 0 && modes[paths[i].Source.ModeIdx].SrcY == 0;
+            if (primary) return (false, L.T("Это основной экран — его программа не выключает."));
+            target = i;
+        }
+        if (target < 0) return (false, L.T("Этот экран сейчас не включён."));
+        if (active < 2) return (false, L.T("Включён только один экран."));
+        paths[target].Flags &= ~PathActive;
+        paths[target].Source.ModeIdx = ModeIdxInvalid;
+        paths[target].Target.ModeIdx = ModeIdxInvalid;
+        int code = SetDisplayConfig((uint)paths.Length, paths, (uint)modes.Length, modes, SdcApply | SdcUseSupplied | SdcAllowChanges);
+        return code == 0 ? (true, "") : (false, L.F("Windows не выключила экран ({0}).", Explain(code)));
+    }
+
+    /// <summary>Вернуть раскладку экранов из базы Windows (как было до игры). Безопасно звать и без выключенного экрана.</summary>
+    public static int ScreensBack() => SetDisplayConfigReset(0, IntPtr.Zero, 0, IntPtr.Zero, SdcApply | SdcUseDatabaseCurrent);
+
+    /// <summary>
+    /// Основной экран — на наибольшую частоту при текущем разрешении, только на этот сеанс (в реестр не пишется).
+    /// Не применилась — сразу назад. Возвращает (было, стало) в Гц; (0, 0) — менять нечего или не вышло.
+    /// </summary>
+    public static (int From, int To) PrimaryToMax(out string gdi)
+    {
+        gdi = "";
+        var s = ReadScreens().FirstOrDefault(x => x.Primary);
+        if (s == null || s.Rates.Length == 0 || !Current(s.Gdi, out var was)) return (0, 0);
+        int max = s.MaxHz, from = (int)was.dmDisplayFrequency;
+        if (max <= from) return (0, 0);
+        if (SetMode(s.Gdi, (int)was.dmPelsWidth, (int)was.dmPelsHeight, max, test: true) != 0) return (0, 0);
+        if (SetMode(s.Gdi, (int)was.dmPelsWidth, (int)was.dmPelsHeight, max, test: false, persist: false) != 0) return (0, 0);
+        Thread.Sleep(1500);
+        if (!Applied(ReadScreens().FirstOrDefault(x => x.Key == s.Key)?.Hz ?? double.NaN, max)) { ResetToRegistry(s.Gdi); return (0, 0); }
+        gdi = s.Gdi;
+        return (from, max);
+    }
+
+    /// <summary>
+    /// Частота экрана с ключом screenKey — hz, только на этот сеанс (в реестр не пишется), при том же разрешении. Драйвер не принял
+    /// или частота не применилась — сразу назад. Возвращает частоту после смены; 0 — не вышло. Вызывать не из потока интерфейса.
+    /// </summary>
+    public static int SetRate(string screenKey, int hz)
+    {
+        var s = ReadScreens().FirstOrDefault(x => x.Key == screenKey);
+        if (s == null || !s.Rates.Contains(hz) || !Current(s.Gdi, out var was)) return 0;
+        int w = (int)was.dmPelsWidth, h = (int)was.dmPelsHeight;
+        if ((int)was.dmDisplayFrequency == hz) return hz;
+        if (SetMode(s.Gdi, w, h, hz, test: true) != 0) return 0;
+        if (SetMode(s.Gdi, w, h, hz, test: false, persist: false) != 0) return 0;
+        Thread.Sleep(1500);
+        if (!Applied(ReadScreens().FirstOrDefault(x => x.Key == s.Key)?.Hz ?? double.NaN, hz)) { ResetToRegistry(s.Gdi); return 0; }
+        return hz;
+    }
+
+    /// <summary>Вернуть частоту экрана из реестра Windows (временная частота туда не записывалась).</summary>
+    public static void HzBack(string gdi) { if (!string.IsNullOrEmpty(gdi)) ResetToRegistry(gdi); }
+
     [DllImport("user32.dll")] private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPaths, out uint numModes);
     [DllImport("user32.dll")] private static extern int QueryDisplayConfig(uint flags, ref uint numPaths, [Out] PathInfo[] paths, ref uint numModes, [Out] ModeInfo[] modes, IntPtr topology);
     [DllImport("user32.dll")] private static extern int DisplayConfigGetDeviceInfo(IntPtr packet);
+    [DllImport("user32.dll")] private static extern int DisplayConfigSetDeviceInfo(IntPtr packet);
     [DllImport("user32.dll", EntryPoint = "EnumDisplaySettingsW", CharSet = CharSet.Unicode)] private static extern bool EnumDisplaySettings(string device, int mode, ref DevMode devMode);
     [DllImport("user32.dll", EntryPoint = "ChangeDisplaySettingsExW", CharSet = CharSet.Unicode)] private static extern int ChangeDisplaySettingsEx(string device, ref DevMode devMode, IntPtr hwnd, uint flags, IntPtr param);
     [DllImport("user32.dll", EntryPoint = "ChangeDisplaySettingsExW", CharSet = CharSet.Unicode)] private static extern int ChangeDisplaySettingsExReset(string device, IntPtr devMode, IntPtr hwnd, uint flags, IntPtr param);
@@ -868,16 +1028,27 @@ public static class DisplayCheck
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int GetProfile(IntPtr session, out IntPtr profile);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int GetSetting(IntPtr session, IntPtr profile, uint id, IntPtr setting);
 
+        /// <summary>Библиотека драйвера открывается только на время чтения: на ноутбуке открытая библиотека не даёт карте уснуть.</summary>
         public static (bool Nvidia, int Mode, string Name) Read()
+        {
+            if (NvLib.Spare) return (true, -2, "");
+            IntPtr lib = IntPtr.Zero;
+            bool initialized = false;
+            try { return ReadWith(ref lib, ref initialized); }
+            finally { NvLib.Unload(lib, initialized); }
+        }
+
+        private static (bool Nvidia, int Mode, string Name) ReadWith(ref IntPtr lib, ref bool initialized)
         {
             string dll = Path.Combine(Environment.SystemDirectory, "nvapi64.dll");
             if (!Environment.Is64BitProcess || !File.Exists(dll)) return (false, -2, "");
-            if (!NativeLibrary.TryLoad(dll, out IntPtr lib) || !NativeLibrary.TryGetExport(lib, "nvapi_QueryInterface", out IntPtr entry)) return (false, -2, "");
+            if (!NativeLibrary.TryLoad(dll, out lib) || !NativeLibrary.TryGetExport(lib, "nvapi_QueryInterface", out IntPtr entry)) return (false, -2, "");
             var query = Marshal.GetDelegateForFunctionPointer<QueryInterface>(entry);
             T Fn<T>(uint id) where T : Delegate { IntPtr p = query(id); return p == IntPtr.Zero ? null : Marshal.GetDelegateForFunctionPointer<T>(p); }
 
             var init = Fn<Plain>(0x0150E828);                   // NvAPI_Initialize
             if (init == null || init() != NvOk) return (false, -2, "");
+            initialized = true;
             var create = Fn<OutHandle>(0x0694D52E);             // NvAPI_DRS_CreateSession
             var destroy = Fn<OnSession>(0xDAD9CFF8);            // NvAPI_DRS_DestroySession
             var load = Fn<OnSession>(0x375DBD6B);               // NvAPI_DRS_LoadSettings

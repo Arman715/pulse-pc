@@ -81,6 +81,8 @@ public sealed class SetupRequest
 public sealed class SetupTarget
 {
     public string Dir;
+    /// <summary>Прежняя папка установки с русским именем («Program Files\Пульс ПК»), из которой программа переезжает в «Pulse PC», или null.</summary>
+    public string MoveFrom;
     public bool Test;
     public string StartMenuDir, DesktopDir, UserDataDir;
     /// <summary>Защищённая папка программы (%ProgramData%\PulsePC: копии для отката, загрузки обновлений).</summary>
@@ -135,7 +137,16 @@ public static class Installer
     /// <summary>Издатель в записи «Установленных приложений».</summary>
     public const string Publisher = "Arman715";
     public const string ExeName = "PulsePC.exe";
-    public const string ShortcutName = AppName + ".lnk";
+    /// <summary>
+    /// Название в «Пуске», на рабочем столе и в «Установленных приложениях» — на языке программы: на английской Windows
+    /// «Pulse PC» (жалоба 29.11.2026: «название на русском, даже если система на английском»). Папка установки — прежняя.
+    /// </summary>
+    public static string DisplayName => L.En ? "Pulse PC" : AppName;
+    /// <summary>Имена файлов и папок — только латиницей (просьба 30.11.2026): ярлык «Pulse PC.lnk», папка «Program Files\Pulse PC».</summary>
+    public const string FileName = "Pulse PC";
+    public static string ShortcutName => FileName + ".lnk";
+    /// <summary>Ярлыки обоих языков: при обновлении и удалении убирается и ярлык прежнего языка.</summary>
+    public static readonly string[] AllShortcutNames = { AppName + ".lnk", "Pulse PC.lnk" };
     private const string UninstallRoot = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ThirdPartyFile = "THIRD-PARTY.txt";
@@ -154,7 +165,14 @@ public static class Installer
     /// <summary>Файлы сборки для разработки: при установке из архива они больше не нужны и убираются.</summary>
     private static readonly string[] DevFiles = { "PulsePC.dll", "PulsePC.runtimeconfig.json", "PulsePC.deps.json", "PulsePC.pdb" };
 
-    public static string DefaultDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), AppName);
+    public static string DefaultDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), FileName);
+
+    /// <summary>Папка установки до 1.6.0 — с русским именем. При обновлении программа из неё переезжает в <see cref="DefaultDir"/>.</summary>
+    public static string OldDefaultDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), AppName);
+
+    /// <summary>Нужно ли переезжать: установлена в прежнюю папку с русским именем.</summary>
+    public static bool ShouldMove(string installedDir) =>
+        installedDir != null && string.Equals(Path.GetFullPath(installedDir).TrimEnd('\\'), Path.GetFullPath(OldDefaultDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Версия программы. Четвёртая часть показывается, если она не 0 («1.4.1.1»): иначе установленная 1.4.1.1 выглядела бы
@@ -283,6 +301,8 @@ public static class Installer
         var warnings = new List<SetupWarning>();
         step?.Invoke(0);
         CloseRunning(t);
+        SetupTarget old = t.MoveFrom != null ? SetupTarget.Real(t.MoveFrom) : null;
+        if (old != null) CloseRunning(old);
 
         step?.Invoke(1);
         string problem = CheckInstallDir(t.Dir, t.Test);
@@ -311,6 +331,14 @@ public static class Installer
         {
             Directory.CreateDirectory(t.StartMenuDir);
             CreateShortcut(Path.Combine(t.StartMenuDir, ShortcutName), t.Exe, t.Dir);
+            foreach (var other in AllShortcutNames.Where(n => n != ShortcutName))
+            {
+                DeleteShortcutIfOurs(Path.Combine(t.StartMenuDir, other), t.Exe);
+                DeleteShortcutIfOurs(Path.Combine(t.DesktopDir, other), t.Exe);
+                if (old == null) continue;
+                DeleteShortcutIfOurs(Path.Combine(t.StartMenuDir, other), old.Exe);
+                DeleteShortcutIfOurs(Path.Combine(t.DesktopDir, other), old.Exe);
+            }
         });
         string desk = Path.Combine(t.DesktopDir, ShortcutName);
         if (desktopShortcut)
@@ -325,7 +353,34 @@ public static class Installer
 
         step?.Invoke(4);
         WriteUninstallKey(t);
+        // Переезд из «Пульс ПК» в «Pulse PC»: прежняя папка убирается целиком (только если в ней действительно наша программа).
+        if (old != null)
+            Try(SetupWarningKind.OldDesktop, L.T("прежняя папка программы не удалена"), () =>
+            {
+                if (!t.Test) DeleteFirewallRules(old.Exe);
+                if (LooksInstalled(old)) DeleteAppFiles(old);
+                if (Directory.Exists(old.Dir) && !Directory.EnumerateFileSystemEntries(old.Dir).Any()) Directory.Delete(old.Dir);
+            });
         return warnings;
+    }
+
+    // ------------------------------------------------------------------ автозапуск из самой программы
+    /// <summary>Цель для автозапуска из программы: та копия, что запущена сейчас (установленная или переносная).</summary>
+    private static SetupTarget Running() => SetupTarget.Real(Path.GetDirectoryName(Environment.ProcessPath) ?? DefaultDir);
+
+    /// <summary>Включён ли автозапуск этой копии. Запускает schtasks — звать не из потока интерфейса.</summary>
+    public static bool AutostartOn() { try { return AutostartExists(Running()); } catch { return false; } }
+
+    /// <summary>Включить или выключить запуск вместе с Windows (та же задача, что ставит установщик). null — получилось, иначе причина.</summary>
+    public static string SetAutostart(bool on)
+    {
+        try
+        {
+            var t = Running();
+            if (on) CreateAutostart(t); else DeleteAutostart(t);
+            return null;
+        }
+        catch (Exception ex) { Log.Error("автозапуск из программы", ex); return Reason(ex); }
     }
 
     /// <summary>
@@ -624,7 +679,7 @@ public static class Installer
         string uninstall = t.Test ? $"\"{exe}\" --uninstall-test \"{t.Dir}\"" : $"\"{exe}\" --uninstall";
         long bytes = InstalledBytes(t);
 
-        key.SetValue("DisplayName", t.Test ? AppName + " (проверка установщика)" : AppName);
+        key.SetValue("DisplayName", t.Test ? AppName + " (проверка установщика)" : DisplayName);
         key.SetValue("DisplayVersion", Version);
         // Издатель — нейтральной латиницей (автор на GitHub), чтобы в «Установленных приложениях» на любом языке Windows он читался.
         // Свою запись программа узнаёт по имени раздела и папке (ProgramsList.IsSelf), а не по издателю.
@@ -655,12 +710,12 @@ public static class Installer
         CloseRunning(t);
 
         step?.Invoke(1);
-        DeleteShortcutIfOurs(Path.Combine(t.StartMenuDir, ShortcutName), t.Exe);
-        DeleteShortcutIfOurs(Path.Combine(t.DesktopDir, ShortcutName), t.Exe);
-        if (!t.Test)
+        foreach (var name in AllShortcutNames)
         {
+            DeleteShortcutIfOurs(Path.Combine(t.StartMenuDir, name), t.Exe);
+            DeleteShortcutIfOurs(Path.Combine(t.DesktopDir, name), t.Exe);
             // Ярлык мог оказаться и на общем рабочем столе — только если он ведёт на эту программу.
-            DeleteShortcutIfOurs(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), ShortcutName), t.Exe);
+            if (!t.Test) DeleteShortcutIfOurs(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), name), t.Exe);
         }
 
         step?.Invoke(2);
@@ -675,6 +730,7 @@ public static class Installer
         DeleteFolder(Path.Combine(t.SecureDir, "update"));
         DeleteFolder(Path.Combine(t.UserDataDir, "update"));
         DeleteFolder(Path.Combine(t.UserDataDir, "PresentMon"));
+        DeleteFolder(Path.Combine(t.UserDataDir, "WebView2"));          // данные окна редактора (кэш браузера) — тоже не данные пользователя
 
         if (removeUserData)
         {
@@ -756,6 +812,21 @@ public static class Installer
         foreach (string f in locked) sb.Append($" & del /f /q \"{f}\" 2>nul");
         sb.Append($" & rmdir \"{pm}\" 2>nul & rmdir \"{t.Dir}\" 2>nul & if not exist \"{t.Dir}\" exit)");
         pendingCleanup = sb.ToString();
+    }
+
+    /// <summary>
+    /// Пустая прежняя папка «Пульс ПК» после переезда в «Pulse PC»: при установке её могла держать открытая программа
+    /// (папка остаётся пустой). Убирается при запуске установленной копии — только пустая и только если программа уже в новой папке.
+    /// </summary>
+    public static void TidyOldFolder()
+    {
+        try
+        {
+            string here = Path.GetDirectoryName(Environment.ProcessPath) ?? "";
+            if (!string.Equals(Path.GetFullPath(here).TrimEnd('\\'), Path.GetFullPath(DefaultDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return;
+            TryRemoveEmpty(OldDefaultDir);
+        }
+        catch { }
     }
 
     private static void TryRemoveEmpty(string dir)

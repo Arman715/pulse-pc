@@ -158,7 +158,7 @@
                         <TextBlock Grid.Column="1" Style="{StaticResource Head}" Text="часов в сутки"/>
                         <TextBlock Grid.Column="2" Style="{StaticResource Head}" Text="компьютер, из розетки"/>
                         <TextBlock Grid.Column="3" Style="{StaticResource Head}" Text="кВт·ч в сутки"/>
-                        <TextBlock x:Name="ModeRubHead" Grid.Column="4" Style="{StaticResource Head}" Text="₽ в месяц"/>
+                        <TextBlock x:Name="ModeRubHead" Grid.Column="4" Style="{StaticResource Head}" Text="в месяц"/>
 
                         <Border Grid.Row="1" Grid.ColumnSpan="5" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,1"/>
                         <StackPanel Grid.Row="1" Margin="0,10,0,10">
@@ -218,7 +218,7 @@
                             <TextBlock Grid.Column="1" Style="{StaticResource Head}" Text="видеокарта, измерено"/>
                             <TextBlock Grid.Column="2" Style="{StaticResource Head}" Text="компьютер, оценка"/>
                             <TextBlock Grid.Column="3" Style="{StaticResource Head}" Text="кВт·ч за час игры"/>
-                            <TextBlock Grid.Column="4" Style="{StaticResource Head}" Text="₽ за час игры"/>
+                            <TextBlock x:Name="GameRubHead" Grid.Column="4" Style="{StaticResource Head}" Text="за час игры"/>
                         </Grid>
                         <Rectangle Style="{StaticResource Hairline}"/>
                         <ItemsControl x:Name="GameList" Focusable="False">
@@ -302,8 +302,24 @@
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBox x:Name="TariffBox" Style="{StaticResource Field}" MaxLength="8" KeyDown="Box_KeyDown" TextChanged="Box_TextChanged"
                                      AutomationProperties.Name="Цена киловатт-часа"/>
-                            <TextBlock Style="{StaticResource Unit}" Text="₽ за кВт·ч"/>
+                            <TextBlock x:Name="TariffUnit" Style="{StaticResource Unit}" Text="за кВт·ч"/>
                         </StackPanel>
+                    </Grid>
+                </Border>
+                <!-- 1.6: валюта (просьба 29.11.2026) — знак у цены и у всех сумм раздела; деньги не пересчитываются -->
+                <Border Style="{StaticResource SetRow}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,24,0">
+                            <TextBlock Style="{StaticResource PkCardTitle}" Text="Валюта"/>
+                            <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" TextWrapping="Wrap"
+                                       Text="В ней показываются цена и все суммы раздела. Сами деньги не пересчитываются — впишите цену в своей валюте."/>
+                        </StackPanel>
+                        <ComboBox x:Name="CurrencyBox" Grid.Column="1" Width="250" VerticalAlignment="Center" SelectionChanged="CurrencyBox_Changed"
+                                  AutomationProperties.Name="Валюта"/>
                     </Grid>
                 </Border>
                 <!-- Зоны суток (расчёт — SPYmesu, pull request 3): спрятаны за выключателем, у кого цена одна — раздел как раньше -->

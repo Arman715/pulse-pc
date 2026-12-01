@@ -158,20 +158,42 @@ public static class L
     }
 
     /// <summary>Строка, собранная из шаблона: «Освобождено 2,1 ГБ» по ключу «Освобождено {0}». Подставленные части тоже переводятся.</summary>
-    private static string Match(string ru)
+    private static string Match(string ru, IEnumerable<Pattern> only = null)
     {
-        IEnumerable<Pattern> candidates = noPrefix;
+        IEnumerable<Pattern> candidates = only ?? noPrefix;
         string head = Head(ru);
-        if (head != null && byPrefix.TryGetValue(head, out var list)) candidates = list.Concat(noPrefix);
+        if (only == null && head != null && byPrefix.TryGetValue(head, out var list)) candidates = list.Concat(noPrefix);
         foreach (var p in candidates)
         {
             var m = p.Regex?.Match(ru);
             if (m is not { Success: true }) continue;
+            // Подстановка — вся строка целиком: её перевод снова пришёл бы сюда же (бесконечная рекурсия). Такой шаблон не годится.
+            bool whole = false;
+            for (int i = 0; i < p.Slots && !whole; i++) whole = m.Groups["a" + i].Length == ru.Length;
+            if (whole) continue;
             var args = new object[p.Slots];
             for (int i = 0; i < p.Slots; i++) args[i] = Units(T(m.Groups["a" + i].Value));
             try { return string.Format(Culture, p.Template, args); } catch { return null; }
         }
         return null;
+    }
+
+    /// <summary>Ключ только из подстановок, без своего текста («{0}», «{0:d MMMM}»): шаблоном не служит.</summary>
+    internal static bool SlotOnly(string key) => Regex.Replace(key ?? "", @"\{\d+(:[^}]*)?\}", "").Trim().Length == 0;
+
+    /// <summary>
+    /// Проверка защиты от зацикливания (самопроверка раздела «Телефон», где ключ «{0:d MMMM}» уронил английский интерфейс):
+    /// такие ключи не становятся шаблонами, а шаблон, чья подстановка — вся строка, пропускается. "" — всё верно.
+    /// </summary>
+    internal static string LoopGuardTest()
+    {
+        if (!SlotOnly("{0:d MMMM}") || !SlotOnly(" {0} ") || !SlotOnly("{0}{1}")) return "ключ из одних подстановок не распознан";
+        if (SlotOnly("Подключён {0:d MMMM}") || SlotOnly("{0} мин") || SlotOnly("{0}, {1}")) return "обычный шаблон принят за пустой";
+        var loop = new Pattern("{0:d MMMM}", "{0:MMMM d}");
+        if (Match("Окно да", new[] { loop }) != null) return "шаблон с подстановкой во всю строку применён";
+        var normal = new Pattern("Подключён {0:d MMMM}", "Paired {0:MMMM d}");
+        if (Match("Подключён 24 ноября", new[] { normal }) is not { } ok || !ok.StartsWith("Paired ", StringComparison.Ordinal)) return "обычный шаблон перестал работать";
+        return "";
     }
 
     private static string Head(string s) => s.Length >= 3 ? s[..3] : null;
@@ -222,6 +244,7 @@ public static class L
         foreach (var (k, v) in map)
         {
             if (!Regex.IsMatch(k, @"\{\d+(:[^}]*)?\}")) continue;
+            if (SlotOnly(k)) continue;          // «{0:d MMMM}»: подходит к любой строке и переводил бы её через себя же
             var p = new Pattern(k, v);
             patterns.Add(p);
             int brace = k.IndexOf('{');

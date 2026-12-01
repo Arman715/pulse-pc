@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -156,6 +156,8 @@ public sealed class GameIcon : FrameworkElement
         ["pointer"] = "M5,3 L17,11 L12,12.5 L9.5,18 Z",
         ["plug"] = "M9,3 V8 M15,3 V8 M7,8 H17 V11 A5,5 0 0 1 7,11 Z M12,16 V21",
         ["clock"] = "M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 Z M12,7 V12 L15,14",
+        ["note"] = "M9,17 V5 L20,3 V15 M9,17 A3,3 0 1 1 3,17 A3,3 0 1 1 9,17 Z M20,15 A3,3 0 1 1 14,15 A3,3 0 1 1 20,15 Z",
+        ["rec"] = "M21,12 A9,9 0 1 1 3,12 A9,9 0 1 1 21,12 Z M15,12 A3,3 0 1 1 9,12 A3,3 0 1 1 15,12 Z",
     };
 
     public static Geometry Get(string kind)
@@ -764,12 +766,21 @@ public sealed class RateRuler : FrameworkElement
 /// <summary>
 /// Схема клавиатуры: клавиши, которые выбивают из игры, с номерами как у карточек ниже. 1 — левый Shift (залипание),
 /// 2 — правый Shift (фильтрация), 3 — Num Lock (озвучивание), 4 — Win. Срабатывает — охрой, отключено — зелёным,
-/// Win заблокирована в игре — акцентом; не прочитано — без цвета.
+/// заблокирована в игре — акцентом; не прочитано — без цвета. Щелчок по клавише (если <see cref="Clickable"/>) —
+/// событие <see cref="KeyClicked"/>: раздел отмечает её как блокируемую в игре. Fn не нажимается: её видит только клавиатура.
 /// </summary>
 public sealed class KeyboardMap : FrameworkElement
 {
     private bool? sticky, filter, toggle;
     private bool winLock;
+    private IReadOnlySet<KeyId> blocked = new HashSet<KeyId>();
+    private readonly List<(Rect R, KeyId Key)> hits = new();
+
+    /// <summary>Щелчок по клавише схемы.</summary>
+    public event Action<KeyId> KeyClicked;
+
+    /// <summary>Клавиши можно выбирать щелчком (без прав администратора блокировка в игре не работает — тогда нельзя).</summary>
+    public bool Clickable { get; set; }
 
     public void Set(bool? stickyOn, bool? filterOn, bool? toggleOn, bool winLocked)
     {
@@ -777,25 +788,66 @@ public sealed class KeyboardMap : FrameworkElement
         InvalidateVisual();
     }
 
-    private const double U = 30, Gap = 3;
-    private static readonly double VbW = 4 + 19 * U + 22, VbH = 8 + 5 * U + 4;
+    /// <summary>Клавиши, которые в игре не срабатывают (набор, который сейчас показан в разделе).</summary>
+    public void SetBlocked(IReadOnlySet<KeyId> keys)
+    {
+        blocked = keys ?? new HashSet<KeyId>();
+        InvalidateVisual();
+    }
 
-    private static readonly (string T, double W, string Id)[][] Main =
+    private const double U = 30, Gap = 3, FRow = 8 + U + 10;
+    private static readonly double VbW = 4 + 19 * U + 22, VbH = FRow + 5 * U + 4;
+
+    // Sc — скан-код набора 1; E | код — «расширенная» клавиша (E0); 0 — без клавиши (Fn, пустое место); -1 — промежуток.
+    private const int E = 0x100;
+    private static readonly (string T, double W, string Id, int Sc)[] FKeys =
     {
-        new[] { ("`", 1.0, ""), ("1", 1, ""), ("2", 1, ""), ("3", 1, ""), ("4", 1, ""), ("5", 1, ""), ("6", 1, ""), ("7", 1, ""), ("8", 1, ""), ("9", 1, ""), ("0", 1, ""), ("-", 1, ""), ("=", 1, ""), ("Bksp", 2, "") },
-        new[] { ("Tab", 1.5, ""), ("Q", 1, ""), ("W", 1, ""), ("E", 1, ""), ("R", 1, ""), ("T", 1, ""), ("Y", 1, ""), ("U", 1, ""), ("I", 1, ""), ("O", 1, ""), ("P", 1, ""), ("[", 1, ""), ("]", 1, ""), ("\\", 1.5, "") },
-        new[] { ("Caps", 1.75, ""), ("A", 1, ""), ("S", 1, ""), ("D", 1, ""), ("F", 1, ""), ("G", 1, ""), ("H", 1, ""), ("J", 1, ""), ("K", 1, ""), ("L", 1, ""), (";", 1, ""), ("'", 1, ""), ("Enter", 2.25, "") },
-        new[] { ("Shift", 2.25, "ls"), ("Z", 1, ""), ("X", 1, ""), ("C", 1, ""), ("V", 1, ""), ("B", 1, ""), ("N", 1, ""), ("M", 1, ""), (",", 1, ""), (".", 1, ""), ("/", 1, ""), ("Shift", 2.75, "rs") },
-        new[] { ("Ctrl", 1.25, ""), ("Win", 1.25, "win"), ("Alt", 1.25, ""), ("", 6.25, ""), ("Alt", 1.25, ""), ("Fn", 1.25, ""), ("Menu", 1.25, ""), ("Ctrl", 1.25, "") },
+        ("Esc", 1.0, "", 0x01), ("", 1, "", -1), ("F1", 1, "", 0x3B), ("F2", 1, "", 0x3C), ("F3", 1, "", 0x3D), ("F4", 1, "", 0x3E), ("", 0.5, "", -1),
+        ("F5", 1, "", 0x3F), ("F6", 1, "", 0x40), ("F7", 1, "", 0x41), ("F8", 1, "", 0x42), ("", 0.5, "", -1),
+        ("F9", 1, "", 0x43), ("F10", 1, "", 0x44), ("F11", 1, "", 0x57), ("F12", 1, "", 0x58),
     };
-    private static readonly (string T, double W, string Id)[][] Pad =
+    private static readonly (string T, double W, string Id, int Sc)[][] Main =
     {
-        new[] { ("Num", 1.0, "nl"), ("/", 1, ""), ("*", 1, ""), ("−", 1, "") },
-        new[] { ("7", 1.0, ""), ("8", 1, ""), ("9", 1, ""), ("+", 1, "") },
-        new[] { ("4", 1.0, ""), ("5", 1, ""), ("6", 1, ""), ("", 1, "") },
-        new[] { ("1", 1.0, ""), ("2", 1, ""), ("3", 1, ""), ("Ent", 1, "") },
-        new[] { ("0", 2.0, ""), (".", 1, ""), ("", 1, "") },
+        new[] { ("`", 1.0, "", 0x29), ("1", 1, "", 0x02), ("2", 1, "", 0x03), ("3", 1, "", 0x04), ("4", 1, "", 0x05), ("5", 1, "", 0x06), ("6", 1, "", 0x07), ("7", 1, "", 0x08), ("8", 1, "", 0x09), ("9", 1, "", 0x0A), ("0", 1, "", 0x0B), ("-", 1, "", 0x0C), ("=", 1, "", 0x0D), ("Bksp", 2, "", 0x0E) },
+        new[] { ("Tab", 1.5, "", 0x0F), ("Q", 1, "", 0x10), ("W", 1, "", 0x11), ("E", 1, "", 0x12), ("R", 1, "", 0x13), ("T", 1, "", 0x14), ("Y", 1, "", 0x15), ("U", 1, "", 0x16), ("I", 1, "", 0x17), ("O", 1, "", 0x18), ("P", 1, "", 0x19), ("[", 1, "", 0x1A), ("]", 1, "", 0x1B), ("\\", 1.5, "", 0x2B) },
+        new[] { ("Caps", 1.75, "", 0x3A), ("A", 1, "", 0x1E), ("S", 1, "", 0x1F), ("D", 1, "", 0x20), ("F", 1, "", 0x21), ("G", 1, "", 0x22), ("H", 1, "", 0x23), ("J", 1, "", 0x24), ("K", 1, "", 0x25), ("L", 1, "", 0x26), (";", 1, "", 0x27), ("'", 1, "", 0x28), ("Enter", 2.25, "", 0x1C) },
+        new[] { ("Shift", 2.25, "ls", 0x2A), ("Z", 1, "", 0x2C), ("X", 1, "", 0x2D), ("C", 1, "", 0x2E), ("V", 1, "", 0x2F), ("B", 1, "", 0x30), ("N", 1, "", 0x31), ("M", 1, "", 0x32), (",", 1, "", 0x33), (".", 1, "", 0x34), ("/", 1, "", 0x35), ("Shift", 2.75, "rs", 0x36) },
+        new[] { ("Ctrl", 1.25, "", 0x1D), ("Win", 1.25, "win", E | 0x5B), ("Alt", 1.25, "", 0x38), ("", 6.25, "", 0x39), ("Alt", 1.25, "", E | 0x38), ("Fn", 1.25, "", 0), ("Menu", 1.25, "", E | 0x5D), ("Ctrl", 1.25, "", E | 0x1D) },
     };
+    private static readonly (string T, double W, string Id, int Sc)[][] Pad =
+    {
+        new[] { ("Num", 1.0, "nl", E | 0x45), ("/", 1, "", E | 0x35), ("*", 1, "", 0x37), ("−", 1, "", 0x4A) },
+        new[] { ("7", 1.0, "", 0x47), ("8", 1, "", 0x48), ("9", 1, "", 0x49), ("+", 1, "", 0x4E) },
+        new[] { ("4", 1.0, "", 0x4B), ("5", 1, "", 0x4C), ("6", 1, "", 0x4D), ("", 1, "", 0) },
+        new[] { ("1", 1.0, "", 0x4F), ("2", 1, "", 0x50), ("3", 1, "", 0x51), ("Ent", 1, "", E | 0x1C) },
+        new[] { ("0", 2.0, "", 0x52), (".", 1, "", 0x53), ("", 1, "", 0) },
+    };
+
+    private static KeyId? IdOf(int sc) => sc <= 0 ? null : new KeyId(sc & 0xFF, (sc & E) != 0);
+
+    /// <summary>Все клавиши схемы, которые можно выбрать (для проверок).</summary>
+    public static IEnumerable<KeyId> AllKeys()
+    {
+        foreach (var k in FKeys) if (IdOf(k.Sc) is { } id) yield return id;
+        foreach (var row in Main.Concat(Pad))
+            foreach (var k in row) if (IdOf(k.Sc) is { } id) yield return id;
+    }
+
+    /// <summary>Название клавиши для строки «Заблокировано в игре: …»: правые, левые и цифровой блок — с пометкой.</summary>
+    public static string TitleOf(KeyId key)
+    {
+        if (key == BlockedKeys.LWin || key == BlockedKeys.RWin) return "Win";
+        foreach (var k in FKeys) if (IdOf(k.Sc) == key) return k.T;
+        foreach (var row in Main)
+            foreach (var k in row)
+                if (IdOf(k.Sc) == key)
+                    return k.T.Length == 0 ? L.T("Пробел")
+                         : k.T is "Shift" or "Ctrl" or "Alt" ? (key.Ext || key.Scan == 0x36 ? L.F("{0} справа", k.T) : L.F("{0} слева", k.T)) : k.T;
+        foreach (var row in Pad)
+            foreach (var k in row)
+                if (IdOf(k.Sc) == key) return k.Id == "nl" ? "Num Lock" : L.F("{0} цифр.", k.T);
+        return key.Token;
+    }
 
     protected override Size MeasureOverride(Size s)
     {
@@ -815,42 +867,54 @@ public sealed class KeyboardMap : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         double w = ActualWidth;
+        hits.Clear();
         if (w < 100) return;
         double k = w / VbW;
         dc.PushTransform(new ScaleTransform(k, k));
         var line = GV.P(GV.B(this, "Line"), 1 / k);
+        var faint = GV.P(GV.A(this, "Line", 0.6), 1 / k, new[] { 2.0, 2.0 });
         var baseB = GV.B(this, "Base");
         double r = GV.Corner(this, 4);
         var badges = new List<(double X, double Y, string Cls, int N)>();
-        void Draw((string T, double W, string Id)[][] rows, double ox)
+        void Key(string t, double kw, string id, int sc, double x, double y)
+        {
+            double kwid = kw * U - Gap;
+            var keyId = IdOf(sc);
+            bool isBlocked = keyId is { } kid && blocked.Contains(kid);
+            string c = isBlocked ? "lock" : id.Length > 0 ? Cls(id) : "";
+            string key = c switch { "hot" => "Warn", "safe" => "Good", "lock" => "Accent", _ => "" };
+            var rect = new Rect(x, y, kwid, U - Gap);
+            bool dim = sc == 0 && t.Length > 0;                     // Fn: не выбирается
+            if (key.Length > 0)
+            {
+                dc.DrawRoundedRectangle(baseB, null, rect, r, r);
+                dc.DrawRoundedRectangle(GV.A(this, key, c == "safe" ? 0.12 : 0.18), GV.P(GV.B(this, key), 1.6), rect, r, r);
+            }
+            else dc.DrawRoundedRectangle(baseB, dim ? faint : line, rect, r, r);
+            if (t.Length > 0)
+            {
+                var ft = GV.Text(this, t, 10, key.Length > 0 ? GV.B(this, key) : dim ? GV.A(this, "Ink3", 0.5) : GV.B(this, "Ink3"), "TextFont", key.Length > 0);
+                dc.DrawText(ft, new Point(x + kwid / 2 - ft.Width / 2, y + (U - Gap) / 2 - ft.Height / 2));
+            }
+            // Номер сочетания остаётся на своей клавише; у заблокированной клавиши номер не нужен (кроме Win — она и есть «4»).
+            if (id.Length > 0 && c.Length > 0 && (!isBlocked || id == "win")) badges.Add((x + kwid - 2, y + 2, key, id switch { "ls" => 1, "rs" => 2, "nl" => 3, _ => 4 }));
+            if (keyId is { } hit) hits.Add((new Rect(x * k, y * k, kwid * k, (U - Gap) * k), hit));
+        }
+        void Draw((string T, double W, string Id, int Sc)[][] rows, double ox, double oy)
         {
             for (int ri = 0; ri < rows.Length; ri++)
             {
                 double x = ox;
-                foreach (var (t, kw, id) in rows[ri])
+                foreach (var (t, kw, id, sc) in rows[ri])
                 {
-                    double kwid = kw * U - Gap, y = 8 + ri * U;
-                    string c = id.Length > 0 ? Cls(id) : "";
-                    string key = c switch { "hot" => "Warn", "safe" => "Good", "lock" => "Accent", _ => "" };
-                    var rect = new Rect(x, y, kwid, U - Gap);
-                    if (key.Length > 0)
-                    {
-                        dc.DrawRoundedRectangle(baseB, null, rect, r, r);
-                        dc.DrawRoundedRectangle(GV.A(this, key, c == "safe" ? 0.12 : 0.18), GV.P(GV.B(this, key), 1.6), rect, r, r);
-                    }
-                    else dc.DrawRoundedRectangle(baseB, line, rect, r, r);
-                    if (t.Length > 0)
-                    {
-                        var ft = GV.Text(this, t, 10, GV.B(this, key.Length > 0 ? key : "Ink3"), "TextFont", key.Length > 0);
-                        dc.DrawText(ft, new Point(x + kwid / 2 - ft.Width / 2, y + (U - Gap) / 2 - ft.Height / 2));
-                    }
-                    if (id.Length > 0 && c.Length > 0) badges.Add((x + kwid - 2, y + 2, key, id switch { "ls" => 1, "rs" => 2, "nl" => 3, _ => 4 }));
+                    if (sc >= 0) Key(t, kw, id, sc, x, oy + ri * U);
                     x += kw * U;
                 }
             }
         }
-        Draw(Main, 4);
-        Draw(Pad, 4 + 15 * U + 14);
+        Draw(new[] { FKeys }, 4, 8);
+        Draw(Main, 4, FRow);
+        Draw(Pad, 4 + 15 * U + 14, FRow);
         foreach (var (x, y, key, n) in badges)
         {
             dc.DrawEllipse(GV.B(this, key), null, new Point(x, y), 8, 8);
@@ -859,6 +923,42 @@ public sealed class KeyboardMap : FrameworkElement
         }
         dc.Pop();
     }
+
+    private KeyId? HitAt(Point p)
+    {
+        foreach (var (rect, key) in hits) if (rect.Contains(p)) return key;
+        return null;
+    }
+
+    protected override void OnMouseMove(System.Windows.Input.MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        Cursor = Clickable && HitAt(e.GetPosition(this)) != null ? System.Windows.Input.Cursors.Hand : null;
+    }
+
+    private KeyId? pressed;
+
+    protected override void OnMouseLeftButtonDown(System.Windows.Input.MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonDown(e);
+        pressed = Clickable ? HitAt(e.GetPosition(this)) : null;
+        if (pressed != null) { CaptureMouse(); e.Handled = true; }
+    }
+
+    protected override void OnMouseLeftButtonUp(System.Windows.Input.MouseButtonEventArgs e)
+    {
+        base.OnMouseLeftButtonUp(e);
+        var down = pressed;
+        pressed = null;
+        if (IsMouseCaptured) ReleaseMouseCapture();
+        // Щелчок — нажали и отпустили на одной клавише; отпускание после перетаскивания полосы прокрутки не считается.
+        if (!Clickable || down == null || HitAt(e.GetPosition(this)) != down) return;
+        e.Handled = true;
+        KeyClicked?.Invoke(down.Value);
+    }
+
+    /// <summary>Мышь ловится по всей схеме, а не только по нарисованным линиям.</summary>
+    protected override HitTestResult HitTestCore(PointHitTestParameters p) => new PointHitTestResult(this, p.HitPoint);
 }
 
 /// <summary>

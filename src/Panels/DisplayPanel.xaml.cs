@@ -287,6 +287,16 @@ public partial class DisplayPanel : UserControl, ISystemPanel
     }
 
     // ================================================================== слежение
+    // ------------------------------------------------------------------ битые пиксели
+    private void PixelTest_Click(object sender, RoutedEventArgs e) => PixelTestWindow.Show(Window.GetWindow(this), fixer: false);
+
+    private void PixelFix_Click(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show(Window.GetWindow(this), L.T("Квадрат будет быстро мигать разными цветами. Если у вас или близких бывают приступы от мигающего света — не запускайте. Запустить?"),
+                L.T("Пульс ПК"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        PixelTestWindow.Show(Window.GetWindow(this), fixer: true);
+    }
+
     private void Watch_Click(object sender, RoutedEventArgs e)
     {
         if (loading || host?.Admin != true) return;

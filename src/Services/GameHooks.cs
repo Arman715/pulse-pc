@@ -1,4 +1,4 @@
-namespace PulsePC.Services;
+﻿namespace PulsePC.Services;
 
 /// <summary>
 /// «Игра началась» и «игра закончилась» для функций, которые что-то меняют только на время игры
@@ -29,6 +29,12 @@ public static class GameHooks
     public static bool IsCurrent(int pid)
     {
         lock (Gate) return InGame && Pid == pid;
+    }
+
+    /// <summary>Идёт ли игра, её название и процесс — одним согласованным снимком (при смене игр поля меняются не разом).</summary>
+    public static (bool InGame, string Game, int Pid) Snapshot()
+    {
+        lock (Gate) return (InGame, Game, Pid);
     }
 
     // Поставить работу в общую очередь. Вызывается под Gate: порядок в очереди совпадает с порядком событий.

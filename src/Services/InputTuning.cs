@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using PulsePC.Panels;
@@ -46,14 +46,10 @@ public static class InputTuning
     {
         host = panelHost;
         // Игра могла закончиться, пока очередь GameHooks дошла до обработчика: тогда перехват не ставится.
-        GameHooks.Started += (_, pid) => { if (WinLockWanted && GameHooks.IsCurrent(pid)) StartHook(pid); };
+        GameHooks.Started += (_, _) => ApplyBlocked();
         GameHooks.Ended += StopHook;
         AppDomain.CurrentDomain.ProcessExit += (_, _) => StopHook();
-        if (GameHooks.InGame && WinLockWanted)
-        {
-            int pid = GameHooks.Pid;
-            Task.Run(() => StartHook(pid));
-        }
+        if (GameHooks.InGame) Task.Run(ApplyBlocked);
     }
 
     // ======================================================================================
@@ -164,6 +160,7 @@ public static class InputTuning
     // ======================================================================================
 
     private const int VK_LWIN = 0x5B, VK_RWIN = 0x5C;
+    private const int LlkhfInjected = 0x10;
     private const int WH_KEYBOARD_LL = 13, WM_KEYUP = 0x0101, WM_SYSKEYUP = 0x0105, WM_QUIT = 0x0012;
 
     private static readonly object HookGate = new();
@@ -172,12 +169,37 @@ public static class InputTuning
     private static IntPtr hookHandle;
     private static LowLevelProc hookProc;      // ссылка держит делегат живым, пока перехват стоит
     private static volatile int gamePid;
-    private static WinKeys winKeys;            // читается и меняется только в потоке перехвата
+    private static KeyStates keyStates = new();  // читается и меняется только в потоке перехвата
+    // Действующий набор игры: подменяется целиком (ApplyBlocked), поток перехвата только читает.
+    private static volatile HashSet<KeyId> blockedNow = new();
 
-    private static bool WinLockWanted => host?.Settings.GetBool(WinLockKey) == true;
-
-    /// <summary>Перехват сейчас стоит (идёт игра и блокировка включена).</summary>
+    /// <summary>Перехват сейчас стоит (идёт игра и в её наборе есть клавиши).</summary>
     public static bool WinLockActive => hookHandle != IntPtr.Zero;
+    public static bool KeysLockActive => hookHandle != IntPtr.Zero;
+    /// <summary>Сколько клавиш блокируется в идущей игре (0 — игры нет или набор пуст).</summary>
+    public static int ActiveBlockedCount => GameHooks.InGame ? blockedNow.Count : 0;
+
+    /// <summary>
+    /// Набор поменяли (или началась игра): пересчитать действующий набор и поставить или снять перехват сразу,
+    /// без перезапуска игры. Вызывать не из потока интерфейса: постановка перехвата ждёт свой поток.
+    /// </summary>
+    public static void ApplyBlocked()
+    {
+        if (host == null) return;
+        // Под замком перехвата и по одному снимку игры: щелчок по схеме в момент начала игры, смена игры и два быстрых
+        // щелчка не перебивают друг друга, и последним действует набор, прочитанный последним.
+        lock (HookGate)
+        {
+            var (inGame, game, pid) = GameHooks.Snapshot();
+            var set = inGame ? BlockedKeys.ActiveFor(host.Settings, game) : new HashSet<KeyId>();
+            blockedNow = set;
+            if (inGame && set.Count > 0) StartHook(pid);
+            else StopHook();
+        }
+    }
+
+    /// <summary>В идущей игре блокируется клавиша Win (с учётом своего набора игры).</summary>
+    public static bool WinBlockedNow => KeysLockActive && blockedNow.Contains(BlockedKeys.LWin);
 
     /// <summary>
     /// Включить или выключить блокировку. Настройка сохраняется; если игра уже идёт, перехват ставится или снимается сразу.
@@ -188,8 +210,7 @@ public static class InputTuning
         settings.SetBool(WinLockKey, on);
         settings.Save();
         if (host == null || !ReferenceEquals(host.Settings, settings)) return;   // раздел открыт вне программы (снимок для проверки)
-        if (on && GameHooks.InGame) StartHook(GameHooks.Pid);
-        if (!on) StopHook();
+        ApplyBlocked();
     }
 
     /// <summary>
@@ -243,7 +264,7 @@ public static class InputTuning
         {
             hookThreadId = GetCurrentThreadId();
             PeekMessage(out _, IntPtr.Zero, 0, 0, 0);   // создаёт очередь сообщений потока до того, как ему пошлют WM_QUIT
-            winKeys = default;
+            keyStates = new KeyStates();
             hookProc = HookProc;
             hookHandle = SetWindowsHookEx(WH_KEYBOARD_LL, hookProc, GetModuleHandle(null), 0);
         }
@@ -277,14 +298,17 @@ public static class InputTuning
         {
             if (code == 0)
             {
-                int vk = Marshal.ReadInt32(lParam);   // KBDLLHOOKSTRUCT.vkCode
-                if (vk == VK_LWIN || vk == VK_RWIN)
+                // KBDLLHOOKSTRUCT: vkCode, scanCode, flags. Вставленные программами нажатия (пульт телефона) не трогаем.
+                int vk = Marshal.ReadInt32(lParam), scan = Marshal.ReadInt32(lParam, 4), flags = Marshal.ReadInt32(lParam, 8);
+                var blocked = blockedNow;
+                if ((flags & LlkhfInjected) == 0 && blocked.Count > 0)
                 {
                     int msg = (int)wParam;
                     bool up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
                     // Внутри перехвата GetAsyncKeyState ещё показывает состояние до этого события.
                     bool systemDown = (GetAsyncKeyState(vk) & 0x8000) != 0;
-                    if (DecideWin(ref winKeys, vk, up, GameInFront(), systemDown)) return (IntPtr)1;
+                    var key = BlockedKeys.FromHook(vk, scan, flags);
+                    if (BlockedKeys.Decide(ref keyStates, key, blocked, up, GameInFront(), systemDown)) return (IntPtr)1;
                 }
             }
         }
@@ -642,7 +666,7 @@ public static class InputTuning
         var pointer = ReadPointer();
         if (!pointer.Ok) problems.Add("не читаются настройки указателя");
         sb.AppendLine($"Скорость указателя: {pointer.Speed} из 20; повышенная точность указателя: {(pointer.Acceleration ? "включена" : "выключена")}");
-        sb.AppendLine($"Блокировка клавиши Win: настройка {(WinLockWanted ? "включена" : "выключена")}, перехват {(WinLockActive ? "стоит" : "не стоит")}");
+        sb.AppendLine($"Блокировка клавиш в игре: Win {(host?.Settings.GetBool(WinLockKey) == true ? "включена" : "выключена")}, общий набор {BlockedKeys.Common(host?.Settings).Count}, своих наборов игр {(host == null ? 0 : BlockedKeys.GamesWithSet(host.Settings).Count)}, перехват {(WinLockActive ? "стоит" : "не стоит")}");
 
         // Решение «проглотить или пропустить» — по входным данным, без перехвата.
         var winCases = new (string Name, Func<bool> Check)[]

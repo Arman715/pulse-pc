@@ -52,7 +52,8 @@ public sealed class HealthWatch : Notifier
 
     private HealthWatch()
     {
-        timer = new Timer(_ => Poll(), null, 0, 5000);
+        // Тревога — после 10 минут неисправности: проверки раз в 15 с хватает (раньше — раз в 5 с, и в покое тоже).
+        timer = new Timer(_ => Poll(), null, 0, 15000);
     }
 
     /// <summary>Запустить сторожа, если он ещё не запущен (повторный вызов ничего не делает).</summary>

@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -129,23 +129,48 @@ public partial class SoundPanel : UserControl, ISystemPanel
         var saved = AudioDevices.SavedCycle(h.Settings);
         Task.Run(() =>
         {
-            var devices = AudioDevices.Outputs();
+            var devices = AudioDevices.Outputs(out string error);
             var mic = AudioDevices.DefaultInput();
             var writable = devices.Where(d => AudioDevices.Enhancements.CanWrite(d.Id)).Select(d => d.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             // Отмеченные раньше, но сейчас отключённые устройства остаются в круге: показываем их по имени.
             var away = saved.Where(id => !devices.Any(d => AudioDevices.SameId(d.Id, id)))
                 .Select(id => (Id: id, Name: AudioDevices.NameOf(id))).ToList();
             bool backup = AudioDevices.Enhancements.HasBackup;
-            h.Ui(() => { if (mine == ticket) Render(devices, mic, writable, away, saved, backup); });
+            h.Ui(() =>
+            {
+                if (mine != ticket) return;
+                Render(devices, mic, writable, away, saved, backup, error);
+                // Список пуст, а раздел открыт: Windows могла не ответить — спросить ещё раз через 5 секунд.
+                if (devices.Count == 0 && IsVisible) RetryLater();
+            });
         });
     }
 
+    private System.Windows.Threading.DispatcherTimer retry;
+
+    private void RetryLater()
+    {
+        retry ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+        retry.Stop();
+        retry.Tick -= RetryTick;
+        retry.Tick += RetryTick;
+        retry.Start();
+    }
+
+    private void RetryTick(object sender, EventArgs e)
+    {
+        retry.Stop();
+        if (IsVisible) Reload();
+    }
+
     internal void Render(List<AudioDevice> devices, AudioDevice mic, HashSet<string> writable,
-        List<(string Id, string Name)> away, List<string> saved, bool backup)
+        List<(string Id, string Name)> away, List<string> saved, bool backup, string error = null)
     {
         if (devices.Count == 0)
         {
-            State.Text = L.T("Звуковых устройств вывода не найдено. Подключите наушники или колонки — они появятся здесь.");
+            State.Text = error == null
+                ? L.T("Звуковых устройств вывода не найдено. Подключите наушники или колонки — они появятся здесь.")
+                : L.F("Windows не отдала список звуковых устройств ({0}). Программа спросит ещё раз через 5 секунд.", error);
             Intro.Visibility = Visibility.Collapsed;
             NoAdmin.Visibility = Visibility.Collapsed;
             Sections.Visibility = Visibility.Collapsed;

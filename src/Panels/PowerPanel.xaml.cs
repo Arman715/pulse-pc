@@ -148,7 +148,8 @@ public partial class PowerPanel : UserControl, ISystemPanel
 
         // Ноутбук: от батареи полная скорость быстро сажает заряд.
         var bat = FakeBattery() ?? st.Battery;
-        string battery = BatteryInfo.Advice(bat, st.ActiveIsFast || st.Mode != PowerAuto.ModeOff);
+        // «Не повышаем» — только когда схема и правда не повышена; стоит быстрая — прежнее предупреждение о заряде.
+        string battery = BatteryInfo.Advice(bat, st.ActiveIsFast || st.Mode != PowerAuto.ModeOff, held: st.Mode != PowerAuto.ModeOff && !st.ActiveIsFast);
         BatteryNote.Visibility = battery == "" ? Visibility.Collapsed : Visibility.Visible;
         BatteryNote.Text = battery;
         BatteryNote.Kind = bat.OnBattery ? PkKind.Warn : PkKind.Neutral;

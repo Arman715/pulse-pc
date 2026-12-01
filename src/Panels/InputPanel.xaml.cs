@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -46,6 +46,8 @@ public partial class InputPanel : UserControl, ISystemPanel
         AdminNote.Visibility = host.Admin ? Visibility.Collapsed : Visibility.Visible;
         WinLock.IsChecked = host.Settings.GetBool(InputTuning.WinLockKey);
         WinLock.IsEnabled = host.Admin;
+        Keys.Clickable = host.Admin;
+        Keys.KeyClicked += OnKeyClicked;
     }
 
     public void Shown()
@@ -100,7 +102,9 @@ public partial class InputPanel : UserControl, ISystemPanel
         bool winLock = WinLock.IsChecked == true;
         bool readable = hotkeys != null && hotkeys.Readable;
         // Схема клавиатуры и пилюля: сколько клавиш может выбить из игры.
-        Keys.Set(readable ? hotkeys.Sticky : null, readable ? hotkeys.Filter : null, readable ? hotkeys.Toggle : null, winLock);
+        Keys.Set(readable ? hotkeys.Sticky : null, readable ? hotkeys.Filter : null, readable ? hotkeys.Toggle : null,
+                 keyGame == null ? winLock : CurrentSet().Contains(BlockedKeys.LWin));
+        ShowKeys();
         int hits = (readable ? hotkeys.Count : 0) + (winLock ? 0 : 1);
         (Pill.Text, Pill.Kind) = hits > 0 ? (Fmt.Plural(hits, "помеха", "помехи", "помех"), PkKind.Warn) : (L.T("в игре ничего не выбьет"), PkKind.Good);
         Pill.Visibility = readable ? Visibility.Visible : Visibility.Collapsed;
@@ -117,7 +121,9 @@ public partial class InputPanel : UserControl, ISystemPanel
         else State.Text = winLock ? L.T("Сочетания отключены, клавиша Win в игре блокируется") : L.T("Сочетания отключены, клавиша Win в игре работает");
 
         WinNote.Text = !winLock ? L.T("Сейчас блокировка выключена: клавиша Win работает везде.")
-            : InputTuning.WinLockActive ? (GameHooks.Game.Length > 0 ? L.F("Клавиша Win заблокирована: идёт игра «{0}».", GameHooks.Game) : L.T("Клавиша Win заблокирована: идёт игра."))
+            : InputTuning.WinBlockedNow ? (GameHooks.Game.Length > 0 ? L.F("Клавиша Win заблокирована: идёт игра «{0}».", GameHooks.Game) : L.T("Клавиша Win заблокирована: идёт игра."))
+            : GameHooks.InGame && BlockedKeys.GamesWithSet(host.Settings).Any(g => OverlayOptions.GameKey(g) == OverlayOptions.GameKey(GameHooks.Game))
+                ? L.F("У «{0}» свой набор клавиш без Win: в этой игре клавиша Win работает.", GameHooks.Game)
             : GameHooks.InGame ? L.T("Блокировка включена, но заблокировать клавишу не удалось. Выключите и снова включите переключатель.")
             : L.T("Блокировка включена. Клавиша Win заблокируется, когда программа увидит запущенную игру, и снова заработает, когда игра закроется.");
     }
@@ -194,6 +200,115 @@ public partial class InputPanel : UserControl, ISystemPanel
                 PointerNote.Text = message + L.T(" Если обновление Windows снова включит ускорение, программа выключит его сама.");
             });
         });
+    }
+
+    // ---------- Свои клавиши в игре ----------
+
+    private string keyGame;          // null — общий набор для всех игр, иначе — свой набор этой игры
+    private bool keysLoading;
+
+    private HashSet<KeyId> CurrentSet() =>
+        host == null ? new HashSet<KeyId>() : keyGame == null ? BlockedKeys.Common(host.Settings) : BlockedKeys.ForGame(host.Settings, keyGame);
+
+    private void ShowKeys()
+    {
+        if (host == null) return;
+        var set = CurrentSet();
+        Keys.SetBlocked(set);
+        BuildKeyProfiles();
+        // В порядке клавиатуры: F-ряд, ряды слева направо, цифровой блок.
+        var order = KeyboardMap.AllKeys().ToList();
+        var names = set.Where(k => k != BlockedKeys.RWin).OrderBy(k => order.IndexOf(k) is int i && i >= 0 ? i : int.MaxValue)
+                       .Select(KeyboardMap.TitleOf).ToList();
+        string list = string.Join(", ", names);
+        KeyList.Text = names.Count == 0
+            ? (keyGame == null ? L.T("Ни одна клавиша не заблокирована.")
+                               : L.F("У «{0}» свой набор, пока пустой: в этой игре не блокируется ничего.", keyGame))
+            : (keyGame == null ? L.F("Заблокировано во всех играх: {0} ({1})", list, names.Count)
+                               : L.F("Заблокировано в «{0}»: {1} ({2})", keyGame, list, names.Count));
+        BtnKeysClear.IsEnabled = host.Admin && set.Count > 0;
+    }
+
+    private void BuildKeyProfiles()
+    {
+        keysLoading = true;
+        try
+        {
+            KeyProfiles.Children.Clear();
+            var mine = BlockedKeys.GamesWithSet(host.Settings);
+            AddKeyPill(L.T("всех игр"), null);
+            foreach (var g in mine) AddKeyPill(g, g);
+            // Игры, для которых можно собрать свой набор: идущая сейчас и записанные раньше.
+            var have = mine.Select(OverlayOptions.GameKey).ToHashSet();
+            var games = new List<string>();
+            if (GameHooks.InGame && GameHooks.Game.Length > 0) games.Add(GameHooks.Game);
+            foreach (var s in host.Sessions()) if (!string.IsNullOrWhiteSpace(s.Game)) games.Add(s.Game);
+            var list = games.Where(g => !have.Contains(OverlayOptions.GameKey(g))).GroupBy(OverlayOptions.GameKey).Select(g => g.First()).Take(40).ToList();
+            KeyGameBox.ItemsSource = new[] { L.T("Свой набор для игры…") }.Concat(list).ToList();
+            KeyGameBox.SelectedIndex = 0;
+            KeyGameBox.IsEnabled = host.Admin && list.Count > 0;
+            BtnKeyResetGame.Visibility = keyGame != null ? Visibility.Visible : Visibility.Collapsed;
+            BtnKeyResetGame.IsEnabled = host.Admin;
+        }
+        finally { keysLoading = false; }
+    }
+
+    private void AddKeyPill(string text, string game)
+    {
+        bool on = game == null ? keyGame == null : keyGame != null && OverlayOptions.GameKey(game) == OverlayOptions.GameKey(keyGame);
+        var rb = new RadioButton { Style = (Style)FindResource("Range"), GroupName = "KeyProfile", Content = text, IsChecked = on };
+        rb.Click += (_, _) => { if (!keysLoading) { keyGame = game; ShowState(); } };
+        KeyProfiles.Children.Add(rb);
+    }
+
+    private void OnKeyClicked(KeyId key)
+    {
+        if (host?.Admin != true) return;
+        var set = CurrentSet();
+        if (key == BlockedKeys.LWin || key == BlockedKeys.RWin)
+        {
+            // На схеме одна Win — она отвечает за обе.
+            if (set.Contains(BlockedKeys.LWin)) { set.Remove(BlockedKeys.LWin); set.Remove(BlockedKeys.RWin); }
+            else { set.Add(BlockedKeys.LWin); set.Add(BlockedKeys.RWin); }
+        }
+        else if (!set.Remove(key)) set.Add(key);
+        SaveKeys(set);
+    }
+
+    private void SaveKeys(HashSet<KeyId> set)
+    {
+        if (keyGame == null)
+        {
+            BlockedKeys.SetCommon(host.Settings, set);
+            WinLock.IsChecked = set.Contains(BlockedKeys.LWin);
+        }
+        else BlockedKeys.SetForGame(host.Settings, keyGame, set);
+        ShowState();
+        // Новый набор действует сразу, даже посреди игры. Постановка перехвата ждёт свой поток — не в потоке интерфейса.
+        Task.Run(() => { try { InputTuning.ApplyBlocked(); } catch { } host.Ui(ShowState); });
+    }
+
+    private void KeysClear_Click(object sender, RoutedEventArgs e)
+    {
+        if (host?.Admin != true) return;
+        SaveKeys(new HashSet<KeyId>());
+    }
+
+    private void KeyGame_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (keysLoading || host?.Admin != true || KeyGameBox.SelectedIndex <= 0 || KeyGameBox.SelectedItem is not string game) return;
+        // Свой набор начинается с общего: дальше его можно менять, не задевая остальные игры.
+        keyGame = game;
+        SaveKeys(BlockedKeys.Common(host.Settings));
+    }
+
+    private void KeyResetGame_Click(object sender, RoutedEventArgs e)
+    {
+        if (host?.Admin != true || keyGame == null) return;
+        BlockedKeys.ResetGame(host.Settings, keyGame);
+        keyGame = null;
+        ShowState();
+        Task.Run(() => { try { InputTuning.ApplyBlocked(); } catch { } host.Ui(ShowState); });
     }
 
     // ---------- Клавиша Win ----------

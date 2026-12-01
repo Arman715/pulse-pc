@@ -89,7 +89,8 @@ public partial class MainWindow
         StyledScene.PartClicked += part => { if (!detail && CompOf(part) is Comp c) OpenComp(c); };
 
         // Паспорт железа читается один раз в фоне.
-        Task.Run(() => { var info = HardwareInfo.Query(); OnUi(() => { hw = info; metrics.FallbackGpuName = info.MainGpu?.Name ?? ""; metrics.FallbackGpuDriver = info.MainGpu?.Driver ?? ""; metrics.FallbackVramGb = info.MainGpu?.VramGb ?? 0; ApplyBlueprintLabels(); UpdateFooter(); if (!Hidden) UpdatePanelValues(); }); });
+        // Запуск в трей (автозапуск при входе в Windows): чтение отложено до 25 с, пока окно не откроют, — не спорит с запуском Windows и игр.
+        Task.Run(async () => { for (int i = 0; i < 50 && heavyDeferred; i++) await Task.Delay(500); var info = HardwareInfo.Query(); PixelDigits.RamMts = info.Ram.Select(m => m.Mhz).DefaultIfEmpty(0).Max(); OnUi(() => { hw = info; metrics.FallbackGpuName = info.MainGpu?.Name ?? ""; metrics.FallbackGpuDriver = info.MainGpu?.Driver ?? ""; metrics.FallbackVramGb = info.MainGpu?.VramGb ?? 0; ApplyBlueprintLabels(); UpdateFooter(); if (!Hidden) UpdatePanelValues(); }); });
 
         ShowGeneral(animate: false);
     }
@@ -525,19 +526,21 @@ public partial class MainWindow
                 SetRow(1, hw.Cores > 0 ? $"{hw.Cores} / {hw.Threads}" : "—");
                 SetRow(2, hw.MaxMhz > 0 ? $"{hw.MaxMhz / 1000.0:0.0} {L.Pick("ГГц", "GHz")}" : "—");
                 SetRow(3, CpuSocket());
-                // Температура — из MSI Afterburner, если он запущен (своего драйвера у программы нет).
+                // Температура — из MSI Afterburner или HWiNFO, если запущен один из них (своего драйвера у программы нет).
                 double cpuTemp = Afterburner.CpuTempC();
                 if (!double.IsNaN(cpuTemp))
                 {
                     SetRow(4, $"{cpuTemp:0} °C", cpuTemp >= 85 ? Palette.Warn : null);
-                    CompNote.Text = L.T("Температуру процессора передаёт MSI Afterburner.");
+                    CompNote.Text = L.F("Температуру процессора передаёт {0}.", Afterburner.CpuSource);
                 }
                 else
                 {
-                    SetRow(4, Afterburner.Lost ? L.T("Afterburner закрыт") : "—", Afterburner.Lost ? Palette.Warn : null);
-                    CompNote.Text = Afterburner.Lost
-                        ? L.T("Температура пропала: MSI Afterburner закрыт. Запустите его снова — и она вернётся здесь и в оверлее.")
-                        : L.T("Температуру процессора Windows не сообщает без стороннего драйвера. Запустите бесплатный MSI Afterburner (работает на любых ПК, не только MSI) — и она появится здесь, в оверлее и в отчёте об игре.");
+                    bool hwi = Afterburner.CpuSource == "HWiNFO";
+                    SetRow(4, Afterburner.Lost ? L.F("{0} закрыт", hwi ? "HWiNFO" : "Afterburner") : "—", Afterburner.Lost ? Palette.Warn : null);
+                    CompNote.Text = !Afterburner.Lost
+                        ? L.T("Температуру процессора Windows не сообщает без стороннего драйвера. Запустите бесплатный MSI Afterburner (работает на любых ПК, не только MSI) или HWiNFO с включённой «Shared Memory Support» — и она появится здесь, в оверлее и в отчёте об игре.")
+                        : hwi ? L.T("Температура пропала: HWiNFO закрыт или выключил общую память (в бесплатной версии — через 12 часов). Включите в его настройках «Shared Memory Support» — и она вернётся здесь и в оверлее.")
+                        : L.T("Температура пропала: MSI Afterburner закрыт. Запустите его снова — и она вернётся здесь и в оверлее.");
                 }
                 break;
             case Comp.Ram:
@@ -874,10 +877,10 @@ public partial class MainWindow
     private void UpdateStrip()
     {
         StripCpuVal.Value = load;
-        // Температура процессора — из MSI Afterburner, если он запущен.
+        // Температура процессора — из MSI Afterburner или HWiNFO, если запущен один из них.
         double cpuT = Afterburner.CpuTempC();
         StripCpuVal.Unit = !double.IsNaN(cpuT) ? $"% · {cpuT:0} °C"
-            : Afterburner.Lost ? "% · " + L.T("Afterburner закрыт — температуры нет") : "%";
+            : Afterburner.Lost ? "% · " + L.F("{0} закрыт — температуры нет", Afterburner.CpuSource == "HWiNFO" ? "HWiNFO" : "Afterburner") : "%";
         StripGpuVal.Value = gpuOk ? gpu.Temp : double.NaN;     // у видеокарт без датчика в Windows — прочерк
         StripGpuVal.Foreground = gpuOk && gpu.Temp >= 83 ? Palette.Warn : Palette.Ink1;
         StripRamVal.Unit = $"/ {total:0.0} {Fmt.GbUnit}";

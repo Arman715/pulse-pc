@@ -33,6 +33,12 @@ public class GameEntry
 /// </summary>
 public static class GameLibrary
 {
+    /// <summary>
+    /// Для самопроверок: пока задан (в этом потоке), Launch и OpenAsUser ничего не запускают, а пишут сюда «explorer цель».
+    /// Свой у каждого потока: проверка в одном потоке не отключает настоящий запуск в другом.
+    /// </summary>
+    [ThreadStatic] internal static List<string> DryRun;
+
     private static readonly string[] NotGames = { "Steamworks", "Proton", "Steam Linux", "Blender", "Godot", "Redistributable", "SDK", "Dedicated Server", "Wallpaper Engine" };
 
     public static List<GameEntry> Load()
@@ -101,7 +107,7 @@ public static class GameLibrary
     }
 
     /// <summary>Все библиотеки Steam: папка самого Steam и каждая из libraryfolders.vdf.</summary>
-    private static List<string> SteamLibraries()
+    internal static List<string> SteamLibraries()
     {
         string steam = SteamRoot();
         var libraries = new List<string>();
@@ -473,6 +479,7 @@ public static class GameLibrary
     public static void Launch(GameEntry game)
     {
         if (string.IsNullOrEmpty(game.Arguments)) OpenAsUser(game.Target);
+        else if (DryRun != null) DryRun.Add("explorer " + game.Target + " " + game.Arguments);
         else
         {
             // Проводник не передаёт программе параметры, поэтому запускаем через временный ярлык. Имя случайное: папка TEMP
@@ -498,6 +505,7 @@ public static class GameLibrary
     /// </summary>
     public static void OpenAsUser(string target)
     {
+        if (DryRun != null) { DryRun.Add("explorer " + target); return; }
         if (NeedsShortcut(target))
         {
             string url = Path.Combine(Path.GetTempPath(), "PulsePC-link-" + Guid.NewGuid().ToString("N") + ".url");

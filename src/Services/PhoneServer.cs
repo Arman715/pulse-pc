@@ -11,12 +11,13 @@ namespace PulsePC.Services;
 
 /// <summary>
 /// «Панель на телефоне»: страница в домашней сети с показаниями во время игры.
-/// Маленький HTTP-сервер на TcpListener внутри программы. Отдаёт только страницу и показания — никаких действий
-/// и никакого доступа к файлам. Правила доступа в сеть программа не создаёт и не меняет: при первом включении
+/// Маленький HTTP-сервер на TcpListener внутри программы. Отдаёт страницу панели (встроенные файлы Web\panel, PanelWeb),
+/// показания и сопряжение; действия — только через WebSocket, доступа к файлам компьютера нет. Правила доступа в сеть программа не создаёт и не меняет: при первом включении
 /// Windows сама спрашивает пользователя.
 /// Кого пускает: только устройства из подсетей подключений, которые Windows считает частными или доменными (не «общедоступная
-/// сеть» в кафе или гостинице) и которые не похожи на VPN или виртуальную сеть; не больше двух соединений с одного адреса;
-/// заголовок запроса — за 1,5 секунды. Ключ в адресе — 12 знаков из 31 (около 59 бит).
+/// сеть» в кафе или гостинице) и которые не похожи на VPN или виртуальную сеть; не больше восьми соединений с одного адреса
+/// (лишние получают 503 с Retry-After, а не сброс); заголовок запроса — за 1,5 секунды. Панель телефона держит WebSocket
+/// /{ключ}/ws (PanelSocket): вход ключом телефона, Origin — только своя страница. Ключ в адресе — 12 знаков из 31 (около 59 бит).
 /// Настройки: phone.enabled (по умолчанию выключено), phone.key (случайный ключ в адресе), phone.port (первый порт, 8765).
 /// Для проверки без запроса Windows: переменная PULSEPC_PHONE_TEST=127.0.0.1[:порт[:ключ]] — сервер слушает только этот
 /// адрес (допускаются лишь адреса 127.x) и считается включённым, настройки при этом не записываются.
@@ -25,11 +26,13 @@ public static class PhoneServer
 {
     public const int DefaultPort = 8765;
     private const int PortTries = 20;
-    private const int MaxConnections = 8;        // одновременно; остальные закрываются сразу
-    private const int MaxPerAddress = 2;         // одновременно с одного адреса
+    private const int MaxConnections = 32;       // одновременно со всех адресов (с WebSocket телефонов); сверх — ответ 503
+    private const int MaxPerAddress = 8;         // одновременно с одного адреса: WebSocket и запросы страницы, значков; сверх — 503
+    private const int MaxBusyReplies = 16;       // ответов 503 одновременно; сверх них лишнее соединение сбрасывается
     private const int MaxRequestBytes = 4096;    // строка запроса и заголовки
+    private const int MaxBodyBytes = 64 * 1024;  // тело POST (только сопряжение pair; читается и частями после заголовка)
     private const int HeaderTimeoutMs = 1500;    // столько ждём строку запроса и заголовки
-    private const int IoTimeoutMs = 4000;        // весь ответ
+    private const int IoTimeoutMs = 4000;        // весь ответ (WebSocket этому не подчиняется)
     private const int HistorySize = 80;          // две минуты при шаге 1,5 с
     private const int GamesShown = 8;            // «Последние игры» на телефоне
     private const string KeyAlphabet = "abcdefghjkmnpqrstuvwxyz23456789";   // без похожих знаков: i, l, o, 0, 1
@@ -42,6 +45,9 @@ public static class PhoneServer
         /// <summary>Старый короткий ключ заменён длинным: QR-код и значок на телефоне нужно получить заново.</summary>
         public bool KeyRenewed;
         public string Url = "", Adapter = "", Problem = "";
+        /// <summary>Порт TLS рядом с http (0 — шифрования нет) и отпечаток сертификата программы для QR-кода приложения.</summary>
+        public int TlsPort;
+        public string Fingerprint = "";
         /// <summary>Компьютер в домашней сети только по кабелю (Wi-Fi на нём нет или выключен).</summary>
         public bool WiredOnly;
         public int Devices;
@@ -71,6 +77,9 @@ public static class PhoneServer
 
     public static bool Enabled => host != null && (test.Address != null ? testOn : host.Settings.GetBool("phone.enabled"));
 
+    /// <summary>Телефон спрашивал показания последние 10 с (тогда показания видеокарты нужны часто).</summary>
+    public static bool Watching => current?.LastRequest is DateTime at && (DateTime.Now - at).TotalSeconds < 10;
+
     // ───────────── Договор службы ─────────────
 
     public static void Init(PanelHost panelHost)
@@ -80,6 +89,9 @@ public static class PhoneServer
             if (host != null || panelHost == null) return;
             host = panelHost;
             test = TestEndpoint();
+            // Недокачанные файлы телефона прошлых запусков (.<номер>.part в папке для телефона) — убрать, в фоне.
+            var h0 = panelHost;
+            Task.Run(() => PanelFiles.SweepParts(h0));
         }
         // Адрес компьютера может смениться (другая сеть, перезапуск роутера): сервер переезжает на новый.
         try
@@ -102,6 +114,8 @@ public static class PhoneServer
             else if (Enabled && test.Address == null && ++ticks % 15 == 0) Restart(onlyIfMoved: true);
         }, null, 20000, 20000);
         try { AppDomain.CurrentDomain.ProcessExit += (_, _) => { try { current?.Dispose(); } catch { } }; } catch { }
+        // Кабель USB: проброс adb идёт за сервером (порт, запуск, остановка); в проверочном режиме — только по пробе.
+        if (test.Address == null) AdbBridge.Init(panelHost);
         if (Enabled) Task.Run(() => Restart(onlyIfMoved: false));
     }
 
@@ -136,8 +150,23 @@ public static class PhoneServer
         });
     }
 
+    /// <summary>Порт и ключ работающего сервера (адрес редактора на ПК); (0, null) — сервер не работает.</summary>
+    internal static int TlsPort()
+    {
+        lock (Gate) return current?.TlsPort ?? 0;
+    }
+
+    internal static (int Port, string Key) Endpoint()
+    {
+        lock (Gate) return current != null ? (current.Port, current.Key) : (0, null);
+    }
+
+    /// <summary>Только снимки раздела (--render-panel … --server-on): готовое состояние вместо настоящего.</summary>
+    internal static Func<State> RenderState;
+
     public static State Snapshot()
     {
+        if (RenderState is { } fixedState) return fixedState();
         lock (Gate)
         {
             var s = new State { Enabled = Enabled, Test = test.Address != null, Adapter = adapterText, Problem = problem, KeyRenewed = keyRenewed, WiredOnly = wiredOnly,
@@ -146,6 +175,8 @@ public static class PhoneServer
             {
                 s.Running = true;
                 s.Url = current.Url;
+                s.TlsPort = current.TlsPort;
+                s.Fingerprint = current.TlsPort > 0 ? PanelTls.Fingerprint : "";
                 (s.Devices, s.LastRequest) = current.Clients();
             }
             return s;
@@ -160,6 +191,8 @@ public static class PhoneServer
             Instance old;
             lock (Gate) { old = current; current = null; problem = ""; }
             old?.Dispose();
+            AppCatalog.Stop();
+            AudioWorker.Stop();         // поток звука отпускает Core Audio и уведомления
         }
         Changed?.Invoke();
     }
@@ -213,6 +246,10 @@ public static class PhoneServer
                 if (fresh != null && !Enabled) { fresh.Dispose(); fresh = null; trouble = ""; }
                 current = fresh; adapterText = adapter ?? ""; problem = trouble ?? "";
             }
+            // Список программ для кнопок собирается в фоне при запуске сервера (и дальше — по изменениям «Пуска»), не в запросах.
+            // Сервера нет — наблюдение за «Пуском» и отложенная пересборка не нужны.
+            // Звук — так же: поток запускается при первом обращении, пока сервер работает; без сервера — остановлен.
+            if (test.Address == null) { if (fresh != null) { AppCatalog.Start(); AudioWorker.Start(); } else { AppCatalog.Stop(); AudioWorker.Stop(); } }
         }
         catch (Exception ex)
         {
@@ -511,6 +548,8 @@ public static class PhoneServer
     private sealed class Instance : IDisposable
     {
         private readonly TcpListener listener;
+        /// <summary>Второй слушатель — TLS (PanelTls) на соседнем порту; null — сертификата нет или порты заняты (http работает).</summary>
+        private readonly TcpListener tlsListener;
         private readonly CancellationTokenSource stop = new();
         private readonly string key;
         private readonly Func<LiveData> live;
@@ -521,22 +560,23 @@ public static class PhoneServer
         private readonly Dictionary<IPAddress, int> perAddress = new();     // открытые соединения по адресам (под замком perAddress, с active)
         private readonly double[] history = new double[HistorySize];
         private readonly Timer sampler;
-        private int historyCount, active;
+        private int historyCount, active, busyReplies;
         private string historyGame = "";
         private DateTime lastRequest;
 
         public IPAddress Address { get; }
         public int Port { get; }
+        public int TlsPort { get; }
         public string Url => $"http://{Address}:{Port}/{key}/";
         public string Key => key;
-        private readonly byte[] pageBytes;
 
-        private Instance(TcpListener listener, IPAddress address, int port, string key, Func<LiveData> live, Func<double> vramTotal, Func<IReadOnlyList<GameSession>> sessions)
+        private Instance(TcpListener listener, TcpListener tlsListener, IPAddress address, int port, string key, Func<LiveData> live, Func<double> vramTotal, Func<IReadOnlyList<GameSession>> sessions)
         {
-            this.listener = listener; Address = address; Port = port; this.key = key; this.live = live; this.vramTotal = vramTotal; this.sessions = sessions;
-            pageBytes = Encoding.UTF8.GetBytes(Page(key));
+            this.listener = listener; this.tlsListener = tlsListener; Address = address; Port = port; this.key = key; this.live = live; this.vramTotal = vramTotal; this.sessions = sessions;
+            TlsPort = tlsListener != null ? ((IPEndPoint)tlsListener.LocalEndpoint).Port : 0;
             sampler = new Timer(_ => Sample(), null, 0, 1500);
-            _ = Task.Run(AcceptLoop);
+            _ = Task.Run(() => AcceptLoop(listener, false));
+            if (tlsListener != null) _ = Task.Run(() => AcceptLoop(tlsListener, true));
         }
 
         /// <summary>Занять первый свободный порт начиная с заданного. port = 0 — любой свободный (для самопроверки).</summary>
@@ -553,13 +593,41 @@ public static class PhoneServer
                 {
                     l.Server.ExclusiveAddressUse = true;
                     l.Start(16);
-                    return new Instance(l, address, ((IPEndPoint)l.LocalEndpoint).Port, key, live, vramTotal, sessions);
+                    int actual = ((IPEndPoint)l.LocalEndpoint).Port;
+                    return new Instance(l, StartTls(address, port == 0 ? 0 : actual + 1, port == 0 ? 1 : tries, actual), address, actual, key, live, vramTotal, sessions);
                 }
                 catch (SocketException) { try { l.Stop(); } catch { } }
             }
             problem = L.F("Панель не запустилась: порты с {0} по {1} заняты другими программами.", port, port + tries - 1);
             return null;
         }
+
+        /// <summary>Слушатель TLS на первом свободном порту после http (тот же адрес); null — нет сертификата или все порты заняты.</summary>
+        private static TcpListener StartTls(IPAddress address, int port, int tries, int httpPort)
+        {
+            if (PanelTls.Context() == null) return null;
+            for (int i = 0; i < tries; i++)
+            {
+                if (port != 0 && port + i == httpPort) continue;
+                var l = new TcpListener(IPAddress.IsLoopback(address) ? address : IPAddress.Any, port == 0 ? 0 : port + i);
+                try
+                {
+                    l.Server.ExclusiveAddressUse = true;
+                    l.Start(16);
+                    return l;
+                }
+                catch (SocketException) { try { l.Stop(); } catch { } }
+            }
+            return null;
+        }
+
+        /// <summary>Телефон с этого адреса на связи: счётчик устройств в разделе считает адреса, отмеченные за последние 6 с.</summary>
+        internal void Seen(string ip)
+        {
+            lock (clients) { clients[ip ?? "?"] = DateTime.UtcNow; lastRequest = DateTime.Now; }
+        }
+
+        public DateTime LastRequest { get { lock (clients) return lastRequest; } }
 
         public (int Devices, DateTime Last) Clients()
         {
@@ -588,18 +656,18 @@ public static class PhoneServer
             catch { }
         }
 
-        private async Task AcceptLoop()
+        private async Task AcceptLoop(TcpListener from, bool tls)
         {
             while (!stop.IsCancellationRequested)
             {
                 TcpClient client;
-                try { client = await listener.AcceptTcpClientAsync(stop.Token); }
+                try { client = await from.AcceptTcpClientAsync(stop.Token); }
                 catch (OperationCanceledException) { break; }
                 catch (ObjectDisposedException) { break; }
                 catch { if (stop.IsCancellationRequested) break; await Task.Delay(50); continue; }
 
                 // Только частная домашняя сеть: подключения из общедоступных и виртуальных сетей (кафе, VPN, ZeroTier, Radmin VPN)
-                // и из интернета закрываются молча, ещё до чтения запроса. С одного адреса — не больше двух соединений сразу.
+                // и из интернета закрываются молча (сбросом), ещё до чтения запроса. Своим устройствам сверх лимита — ответ 503.
                 // Адреса соединения, оборванного сразу после приёма, могут не прочитаться: такое соединение просто закрывается —
                 // исключение здесь навсегда остановило бы приём, а раздел продолжал бы показывать «работает».
                 IPAddress remote = null, local = null;
@@ -610,7 +678,7 @@ public static class PhoneServer
                     local = (client.Client.LocalEndPoint as IPEndPoint)?.Address;
                 }
                 catch { remote = null; }
-                bool admit = false;
+                bool admit = false, busy = false;
                 bool allowed = ClientAllowed(remote, local);
                 if (!allowed && remote != null)
                 {
@@ -637,6 +705,15 @@ public static class PhoneServer
                             admit = true;
                         }
                     }
+                    // Лишнее соединение своего устройства — не сброс (страница видела бы обрыв), а «занято, повторите через секунду».
+                    // По TLS ответ 503 открытым текстом не прочитать: такое соединение сбрасывается.
+                    if (!admit && !tls && Interlocked.Increment(ref busyReplies) <= MaxBusyReplies) busy = true;
+                    else if (!admit && !tls) Interlocked.Decrement(ref busyReplies);
+                }
+                if (busy)
+                {
+                    _ = Task.Run(() => Busy(client));
+                    continue;
                 }
                 if (!admit)
                 {
@@ -644,8 +721,35 @@ public static class PhoneServer
                     try { client.Dispose(); } catch { }
                     continue;
                 }
-                _ = Task.Run(() => Serve(client, remote));
+                _ = Task.Run(() => Serve(client, remote, tls));
             }
+        }
+
+        /// <summary>Ответ 503 с Retry-After: 1 соединению сверх лимита. Не занимает место в лимите и живёт не дольше секунды.</summary>
+        private async Task Busy(TcpClient client)
+        {
+            try
+            {
+                using var _ = client;
+                using var t = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                t.CancelAfter(1000);
+                var stream = client.GetStream();
+                byte[] body = Encoding.UTF8.GetBytes(L.T("Компьютер занят другими запросами. Повторите через секунду."));
+                await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {body.Length}\r\n" +
+                                                                "Connection: close\r\nRetry-After: 1\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n"), t.Token);
+                await stream.WriteAsync(body, t.Token);
+                try { client.Client.Shutdown(SocketShutdown.Send); } catch { }
+                // Дочитать то, что телефон успел прислать: закрытие с непрочитанными данными уходит в сеть сбросом (RST).
+                var sink = new byte[4096];
+                for (int total = 0; total < MaxRequestBytes * 4;)
+                {
+                    int read = await stream.ReadAsync(sink, t.Token);
+                    if (read == 0) break;
+                    total += read;
+                }
+            }
+            catch { }
+            finally { Interlocked.Decrement(ref busyReplies); }
         }
 
         private void Release(IPAddress remote)
@@ -658,18 +762,28 @@ public static class PhoneServer
             }
         }
 
-        private async Task Serve(TcpClient client, IPAddress remote)
+        private async Task Serve(TcpClient client, IPAddress remote, bool tls)
         {
+            System.Net.Security.SslStream ssl = null;
             try
             {
                 using var _ = client;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
                 timeout.CancelAfter(IoTimeoutMs);
                 client.NoDelay = true;
-                var stream = client.GetStream();
+                Stream stream = client.GetStream();
+                // Порт TLS: сначала рукопожатие (не дольше 2 с), дальше — тот же разбор запроса поверх SslStream.
+                if (tls)
+                {
+                    using var shake = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+                    shake.CancelAfter(2000);
+                    ssl = await PanelTls.Accept(stream, shake.Token);
+                    if (ssl == null) return;
+                    stream = ssl;
+                }
 
-                // Читаем только заголовок, не больше 4 КБ и не дольше 1,5 секунды: тело запросов нам не нужно,
-                // а медленный «запрос по байту» не должен держать соединение.
+                // Читаем заголовок — не больше 4 КБ и не дольше 1,5 секунды: медленный «запрос по байту» не должен держать
+                // соединение. Тело читается только у POST старого пульта (до 64 КБ).
                 using var headerTimeout = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
                 headerTimeout.CancelAfter(HeaderTimeoutMs);
                 var buffer = new byte[MaxRequestBytes];
@@ -692,25 +806,78 @@ public static class PhoneServer
                 string path = parts[1];
                 int query = path.IndexOf('?');
                 if (query >= 0) path = path[..query];
+                string headers = Encoding.ASCII.GetString(buffer, 0, end);
+                string Header(string name)
+                {
+                    foreach (var line in headers.Split("\r\n"))
+                        if (line.StartsWith(name + ":", StringComparison.OrdinalIgnoreCase)) return line[(name.Length + 1)..].Trim();
+                    return "";
+                }
+                // Host нужен CSP страницы (PanelWeb.Csp проверяет его строго) и проверке WebSocket.
+                string host = Header("Host");
 
-                // Пульт (Remote): свои адреса после ключа — r, pair, pair/<номер>, b, apps, a. Только они принимают POST;
-                // команды требуют ключ телефона в заголовке X-Pulse-Token, а всё решает Remote.Handle.
+                // Пульт (Remote): свои адреса после ключа — pair, pair/<номер>, ic/<номер>, obs/shot. POST принимает только pair;
+                // снимок OBS требует ключ телефона в заголовке X-Pulse-Token, а всё решает Remote.Handle.
                 string prefix = "/" + key + "/";
                 string sub = path.Length > prefix.Length && Same(path[..prefix.Length], prefix) ? path[prefix.Length..] : null;
-                bool pult = sub is "r" or "pair" or "b" or "apps" or "a" || (sub != null && System.Text.RegularExpressions.Regex.IsMatch(sub, "^pair/[0-9a-f]{16}$"));
+
+                // Панель телефона: постоянное соединение. Host — только IP или localhost (защита от перепривязки DNS),
+                // Origin — только своя страница (WebSocket не защищён CORS), дальше PanelSocket: 101, вход ключом телефона.
+                // Время ответа HTTP (IoTimeoutMs) на него не действует.
+                if (sub == "ws" && parts[0] == "GET" && Header("Upgrade").Equals("websocket", StringComparison.OrdinalIgnoreCase)
+                    && Header("Connection").Split(',').Any(x => x.Trim().Equals("upgrade", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (!PanelSocket.HostOk(host) || !PanelSocket.OriginOk(Header("Origin"), host, tls))
+                    { await Send(stream, 403, "Forbidden", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Чужая страница.")), false, timeout.Token); return; }
+                    string from = remote?.ToString() ?? "?";
+                    // С этого компьютера может войти редактор раскладок — он не телефон; телефон с loopback (кабель)
+                    // отметит хаб после первого же сообщения.
+                    if (remote == null || !IPAddress.IsLoopback(remote)) Seen(from);
+                    // Телефон с одним WebSocket не шлёт HTTP-запросов: на связи он, пока PanelHub отмечает его (seen).
+                    await PanelSocket.Run(stream, headers, remote, IPAddress.IsLoopback(remote), stop.Token, () => Seen(from), tls, TlsPort);
+                    return;
+                }
+                // Файлы (PanelFiles, план 5а): POST up — файл с телефона потоком (ключ телефона в X-Pulse-Token), GET dl/<ключ> — отданный
+                // на ПК файл по одноразовой ссылке. Только по защищённому каналу; время ответа (IoTimeoutMs) на них не действует —
+                // у загрузки свой предел тишины.
+                bool secureFiles = tls || (remote != null && IPAddress.IsLoopback(remote) && !PanelSocket.TestNotLoopback);
+                if (sub == "up" && post)
+                {
+                    timeout.CancelAfter(Timeout.Infinite);
+                    if (Header("Transfer-Encoding").Length > 0)
+                    { await Send(stream, 411, "Length Required", "application/json; charset=utf-8", Encoding.UTF8.GetBytes("{\"error\":\"" + L.T("Нужна длина файла.") + "\"}"), false, stop.Token); return; }
+                    long upLen = long.TryParse(Header("Content-Length"), out long ul) ? ul : -1;
+                    var (upCode, upJson) = await PanelFiles.Receive(stream, buffer.AsMemory(end + 4, length - (end + 4)), upLen, Header("X-Pulse-Token"), Header("X-Pulse-Name"),
+                        Header("X-Pulse-Sha256"), secureFiles, stop.Token);
+                    string upIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?";
+                    lock (clients) { clients[upIp] = DateTime.UtcNow; lastRequest = DateTime.Now; }
+                    string upReason = upCode switch { 200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 408 => "Request Timeout", 411 => "Length Required",
+                        413 => "Payload Too Large", 422 => "Unprocessable Content", 429 => "Too Many Requests", 507 => "Insufficient Storage", _ => "Error" };
+                    using var upT = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+                    upT.CancelAfter(IoTimeoutMs);
+                    await Send(stream, upCode, upReason, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(upJson), false, upT.Token);
+                    return;
+                }
+                if (PanelFiles.IsLink(sub) && (parts[0] == "GET" || head))
+                {
+                    timeout.CancelAfter(Timeout.Infinite);
+                    await PanelFiles.ServeLink(stream, sub, secureFiles, head, stop.Token);
+                    if (stream is System.Net.Security.SslStream dlTls) try { await dlTls.ShutdownAsync(); } catch { }
+                    if (stream is NetworkStream dlNs) try { dlNs.Socket.Shutdown(SocketShutdown.Send); } catch { }
+                    return;
+                }
+                // Значки ic/<номер>: g, s — игры и ярлыки, a — приложения Магазина, u — установленные и открытые, c — свои (AppCatalog), p — звучащие программы.
+                // Редактор раскладок берёт те же значки по своему адресу editor/ic/<номер> — они не отмечают телефон в счётчике.
+                bool editorIcon = sub != null && sub.StartsWith("editor/ic/", StringComparison.Ordinal);
+                if (editorIcon) sub = sub[7..];
+                bool pult = (!editorIcon && sub is "pair" or "obs/shot")
+                           || (sub != null && System.Text.RegularExpressions.Regex.IsMatch(sub, editorIcon ? "^ic/[gspauc]:[A-Za-z0-9._%-]{1,120}$" : "^(pair/[0-9a-f]{16}|ic/[gspauc]:[A-Za-z0-9._%-]{1,120})$"));
                 if (pult && (parts[0] == "GET" || post))
                 {
-                    string headers = Encoding.ASCII.GetString(buffer, 0, end);
-                    string Header(string name)
-                    {
-                        foreach (var line in headers.Split("\r\n"))
-                            if (line.StartsWith(name + ":", StringComparison.OrdinalIgnoreCase)) return line[(name.Length + 1)..].Trim();
-                        return "";
-                    }
                     string body = "";
                     if (post)
                     {
-                        if (!int.TryParse(Header("Content-Length"), out int len) || len < 0 || len > MaxRequestBytes)
+                        if (!int.TryParse(Header("Content-Length"), out int len) || len < 0 || len > MaxBodyBytes)
                         { await Send(stream, 413, "Payload Too Large", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Запрос слишком длинный.")), false, timeout.Token); return; }
                         var payload = new byte[len];
                         int have = Math.Min(len, length - (end + 4));
@@ -724,37 +891,47 @@ public static class PhoneServer
                         body = Encoding.UTF8.GetString(payload);
                     }
                     string ip = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?";
-                    var reply = await Task.Run(() => Remote.Handle(parts[0], sub, Header("X-Pulse-Token"), body, ip), timeout.Token);
-                    lock (clients) { clients[ip] = DateTime.UtcNow; lastRequest = DateTime.Now; }
+                    bool secureHere = tls || (remote != null && IPAddress.IsLoopback(remote));
+                    var reply = await Task.Run(() => Remote.Handle(parts[0], sub, Header("X-Pulse-Token"), body, ip, secureHere), timeout.Token);
+                    if (!editorIcon) lock (clients) { clients[ip] = DateTime.UtcNow; lastRequest = DateTime.Now; }
                     string reason = reply.Code switch { 200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 429 => "Too Many Requests", _ => "Error" };
-                    string extraHeaders = sub == "r"
-                        ? "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'\r\nCache-Control: no-store\r\n"
-                        : "Cache-Control: no-store\r\n";
+                    string extraHeaders = sub.StartsWith("ic/") && reply.Code == 200 ? "Cache-Control: private, max-age=86400\r\n" : "Cache-Control: no-store\r\n";
                     await Send(stream, reply.Code, reason, reply.Type, reply.Body, false, timeout.Token, extraHeaders);
                     return;
                 }
-                if (parts[0] != "GET" && !head)
-                { await Send(stream, 405, "Method Not Allowed", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Страница только для чтения.")), false, timeout.Token, "Allow: GET, HEAD\r\n"); return; }
 
                 // Адрес сверяется целиком и за постоянное время; путь никогда не превращается в имя файла.
-                bool page = Same(path, "/" + key + "/") || Same(path, "/" + key);
+                // Страница панели (PanelWeb): /{ключ}/ и /{ключ}/r (приложение Android) — index.html, /{ключ}/p/<файл> — встроенные файлы.
+                bool page = Same(path, prefix) || sub == "r";
+                bool file = sub != null && sub.StartsWith("p/", StringComparison.Ordinal);
+                // Редактор раскладок на ПК (PanelEditor): /{ключ}/editor/ и его файлы /{ключ}/editor/<файл>.
+                bool editorPage = sub != null && sub.StartsWith("editor/", StringComparison.Ordinal);
+                bool bare = Same(path, "/" + key);
                 bool data = Same(path, "/" + key + "/d");
                 bool games = Same(path, "/" + key + "/s");
                 bool icon = Same(path, "/" + key + "/icon.png");
                 bool manifest = Same(path, "/" + key + "/manifest.json");
                 bool profile = Same(path, "/" + key + "/pulse.mobileconfig");
-                if (!page && !data && !games && !icon && !manifest && !profile)
+                PanelWeb.Reply web = page || file || editorPage
+                    ? PanelWeb.Get(page ? null : editorPage ? PanelWeb.EditorFile(sub) : sub[2..], Header("If-None-Match"), host, parts[0] == "GET" || head, tls) : null;
+                // Чужой адрес (и прежние b, a, apps, mix) — 404 при любом способе запроса; свой, но не GET/HEAD — 405.
+                if (web == null && !bare && !data && !games && !icon && !manifest && !profile)
                 {
                     await Task.Delay(300, timeout.Token);        // подбор ключа перебором становится бессмысленно долгим
                     await Send(stream, 404, "Not Found", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Такой страницы нет.")), head, timeout.Token);
                     return;
                 }
+                if (parts[0] != "GET" && !head)
+                { await Send(stream, 405, "Method Not Allowed", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Страница только для чтения.")), false, timeout.Token, "Allow: GET, HEAD\r\n"); return; }
 
                 string who = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?";
-                lock (clients) { clients[who] = DateTime.UtcNow; lastRequest = DateTime.Now; }
+                if (!editorPage) lock (clients) { clients[who] = DateTime.UtcNow; lastRequest = DateTime.Now; }     // редактор — не телефон
 
-                if (page) await Send(stream, 200, "OK", "text/html; charset=utf-8", pageBytes, head, timeout.Token,
-                    "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'\r\n");
+                // Один экран на телефоне: старые адреса панели и пульта открывают новую страницу — показатели на ней видны без
+                // подтверждения (гостем), кнопки — после «Разрешить». QR-коды и значки на главном экране продолжают работать.
+                if (web != null) await Send(stream, web.Code, web.Code == 304 ? "Not Modified" : "OK", web.Type, web.Body, head, timeout.Token, web.Headers);
+                // Без косой черты относительные адреса p/… вели бы мимо ключа.
+                else if (bare) await Send(stream, 301, "Moved Permanently", "text/plain; charset=utf-8", Array.Empty<byte>(), head, timeout.Token, "Location: " + prefix + "\r\n");
                 else if (icon) await Send(stream, 200, "OK", "image/png", IconBytes, head, timeout.Token);
                 else if (games) await Send(stream, 200, "OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(GamesJson()), head, timeout.Token);
                 else if (manifest) await Send(stream, 200, "OK", "application/manifest+json; charset=utf-8", Encoding.UTF8.GetBytes(Manifest(key)), head, timeout.Token);
@@ -763,7 +940,11 @@ public static class PhoneServer
                 else await Send(stream, 200, "OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(Json()), head, timeout.Token);
             }
             catch { }
-            finally { Release(remote); }
+            finally
+            {
+                if (ssl != null) try { await ssl.DisposeAsync(); } catch { }
+                Release(remote);
+            }
         }
 
         private static bool Same(string a, string b)
@@ -772,15 +953,21 @@ public static class PhoneServer
             return x.Length == y.Length && CryptographicOperations.FixedTimeEquals(x, y);
         }
 
-        private static async Task Send(NetworkStream stream, int code, string reason, string type, byte[] body, bool headOnly, CancellationToken ct, string extra = "")
+        private static async Task Send(Stream stream, int code, string reason, string type, byte[] body, bool headOnly, CancellationToken ct, string extra = "")
         {
-            string header = $"HTTP/1.1 {code} {reason}\r\nContent-Type: {type}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n" +
-                            "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n" + extra + "\r\n";
+            // Кэш запрещён всему, кроме значков программ пульта и файлов страницы (их ответ передаёт свой Cache-Control).
+            string cache = extra.Contains("Cache-Control:", StringComparison.OrdinalIgnoreCase) ? "" : "Cache-Control: no-store\r\n";
+            // 304 — без тела и без Content-Length (длина в нём означала бы длину самого файла).
+            string length = code == 304 ? "" : $"Content-Length: {body.Length}\r\n";
+            string header = $"HTTP/1.1 {code} {reason}\r\nContent-Type: {type}\r\n{length}Connection: close\r\n" +
+                            cache + "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n" + extra + "\r\n";
             byte[] head = Encoding.ASCII.GetBytes(header);
             await stream.WriteAsync(head, ct);
             if (!headOnly) await stream.WriteAsync(body, ct);
             await stream.FlushAsync(ct);
-            try { stream.Socket.Shutdown(SocketShutdown.Send); } catch { }
+            // По TLS — close_notify (сокет закроет Serve), по http — половина сокета: телефон дочитывает ответ до конца, без сброса.
+            if (stream is System.Net.Security.SslStream tlsStream) try { await tlsStream.ShutdownAsync(); } catch { }
+            if (stream is NetworkStream ns) try { ns.Socket.Shutdown(SocketShutdown.Send); } catch { }
         }
 
         /// <summary>Показания одной строкой JSON. Чего нет (NaN) — null: страница покажет прочерк.</summary>
@@ -804,6 +991,12 @@ public static class PhoneServer
             sb.Append(",\"ramF\":").Append(Num(d.RamFreeGb, 1));
             sb.Append(",\"ramT\":").Append(Num(d.RamTotalGb, 1));
             sb.Append(",\"ping\":").Append(Num(d.PingMs, 0));
+            // Для экрана «Показатели»: худший 1 % за последние 30 с и температура процессора (MSI Afterburner, если запущен).
+            double low = double.NaN;
+            try { if (d.Recording) low = PhoneServer.host?.GameFeed()?.Frames?.Recent(30, 10, 1).Low1Fps ?? double.NaN; } catch { }
+            sb.Append(",\"low\":").Append(Num(low, 0));
+            sb.Append(",\"cpuT\":").Append(Num(Afterburner.CpuTempC(), 0));
+            sb.Append(",\"pc\":").Append(JsonSerializer.Serialize(Environment.MachineName));
             sb.Append(",\"h\":[");
             lock (history)
                 for (int i = 0; i < historyCount; i++) { if (i > 0) sb.Append(','); sb.Append(Num(history[i], 0)); }
@@ -838,11 +1031,17 @@ public static class PhoneServer
             return sb.ToString();
         }
 
+        /// <summary>После закрытия (один раз): проверочный сервер возвращает подменённые список программ и звук.</summary>
+        internal event Action Closed;
+
         public void Dispose()
         {
             try { stop.Cancel(); } catch { }
             try { sampler.Dispose(); } catch { }
             try { listener.Stop(); } catch { }
+            try { tlsListener?.Stop(); } catch { }
+            var done = Interlocked.Exchange(ref Closed, null);
+            try { done?.Invoke(); } catch (Exception ex) { Log.Error("панель: закрытие проверочного сервера", ex); }
         }
     }
 
@@ -937,7 +1136,7 @@ public static class PhoneServer
                 }
                 catch (Exception ex) { gamesNote = ex.Message; }
                 Check("последние игры в JSON: новые первыми, FPS, 1 %, плавность; без замера — null", gamesOk, gamesNote);
-                Check("страница показывает последние игры и пишет имя игры текстом, а не разметкой", Body(page).Contains("id=\"hist\"") && Body(page).Contains("textContent = g.g"));
+                Check("по ключу открывается новая страница панели (PanelWeb, index.html)", PanelWeb.Files().TryGetValue("index.html", out var index) && Body(page) == Encoding.UTF8.GetString(index.Body));
 
                 Check("без ключа — 404", Code(Ask("GET / HTTP/1.1\r\nHost: x\r\n\r\n")) == 404);
                 Check("чужой ключ — 404", Code(Ask("GET /abcdef/ HTTP/1.1\r\nHost: x\r\n\r\n")) == 404 && Code(Ask("GET /abcdef/d HTTP/1.1\r\nHost: x\r\n\r\n")) == 404);
@@ -951,14 +1150,14 @@ public static class PhoneServer
                 string slow = Ask($"GET /{key}/ HTTP/1.1\r\nHost:", HeaderTimeoutMs + 3000);      // запрос оборван на полуслове
                 Check("незаконченный заголовок обрывается за 1,5 с", slow.Length == 0 && watch.ElapsedMilliseconds < HeaderTimeoutMs + 1200, $"{watch.ElapsedMilliseconds} мс");
 
-                // С одного адреса — не больше двух соединений сразу; после их закрытия сервер снова отвечает.
+                // С одного адреса — не больше MaxPerAddress соединений сразу: лишнее получает 503, после их закрытия сервер снова отвечает.
                 var idle = new List<TcpClient>();
                 try
                 {
                     for (int i = 0; i < MaxPerAddress; i++) { var c = new TcpClient(); c.Connect(IPAddress.Loopback, port); idle.Add(c); }
                     Thread.Sleep(300);
                     string extra = Ask($"GET /{key}/d HTTP/1.1\r\nHost: x\r\n\r\n", 1000);
-                    Check("третье соединение с одного адреса не обслуживается", Code(extra) != 200);
+                    Check("лишнее соединение с одного адреса получает 503 с Retry-After, а не сброс", Code(extra) == 503 && extra.Contains("Retry-After: 1\r\n"), $"код {Code(extra)}");
                 }
                 finally { foreach (var c in idle) c.Dispose(); }
                 Thread.Sleep(300);
@@ -1010,6 +1209,42 @@ public static class PhoneServer
         return string.Join(Environment.NewLine, lines);
     }
 
+    /// <summary>
+    /// Для проверок: отдельный сервер только на 127.0.0.1, свободный порт, свой ключ, пустые показания. Настройки не трогает.
+    /// Как настоящий запуск, может поднять список программ и поток звука — только из тестовых источников:
+    /// apps — источники AppCatalog (список собирается из них, настоящий компьютер не читается), audio — поток звука на заглушке.
+    /// Не заданы — список программ и звук не запускаются (как раньше). Закрыть — Dispose (слушатель и все соединения,
+    /// включая WebSocket); прежний список программ и поток звука возвращаются.
+    /// </summary>
+    internal static IDisposable TestServer(string key, out int port, AppCatalog.Sources apps = null, AudioEngine audio = null)
+    {
+        var s = Instance.TryStart(IPAddress.Loopback, 0, 1, key, () => new LiveData(), () => 0, out _);
+        port = s?.Port ?? 0;
+        if (s == null) return null;
+        if (apps != null)
+        {
+            var keepSources = AppCatalog.TestSources;
+            var pin = AppCatalog.UseForTest(Array.Empty<AppEntry>());      // настоящий снимок вернётся при закрытии
+            AppCatalog.TestSources = apps;
+            AppCatalog.RebuildNow();
+            AppCatalog.WaitIdle(5000);
+            s.Closed += () => { AppCatalog.WaitIdle(5000); AppCatalog.TestSources = keepSources; pin.Dispose(); };
+        }
+        if (audio != null)
+        {
+            var keepAudio = AudioWorker.UseForTest(audio);
+            AudioWorker.Start();
+            s.Closed += () => { AudioWorker.Stop(); AudioWorker.UseForTest(keepAudio); };
+        }
+        return s;
+    }
+
+    /// <summary>Для проверок: счётчик телефонов сервера, поднятого TestServer.</summary>
+    internal static (int Devices, DateTime Last) TestClients(IDisposable server) => server is Instance s ? s.Clients() : (0, DateTime.MinValue);
+
+    /// <summary>Для проверок: порт TLS сервера, поднятого TestServer (0 — TLS не поднялся).</summary>
+    internal static int TestTlsPort(IDisposable server) => server is Instance s ? s.TlsPort : 0;
+
     /// <summary>Сырой запрос к 127.0.0.1 и весь ответ текстом (пусто — соединение не удалось или закрыто без ответа).</summary>
     private static string Raw(int port, byte[] request, int waitMs)
     {
@@ -1028,8 +1263,6 @@ public static class PhoneServer
         }
         catch { return ""; }
     }
-
-    // ───────────── Страница ─────────────
 
     // ───────────── Значок и установка на iPhone ─────────────
     // Своё приложение для iPhone без Mac и подписи Apple не собрать, поэтому панель ставится как приложение «на экран Домой»:
@@ -1119,373 +1352,4 @@ public static class PhoneServer
             return Profile(current.Url, current.Key);
         }
     }
-
-    /// <summary>
-    /// Страница с ключом и текстами на языке программы: {K} — ключ, {T:имя} — текст из PageTexts. Значения подставляются
-    /// и в разметку, и в строки скрипта в одинарных кавычках, поэтому апостроф заменяется типографским.
-    /// </summary>
-    private static string Page(string key)
-    {
-        var sb = new StringBuilder(PageHtml).Replace("{K}", key);
-        foreach (var (id, text) in PageTexts()) sb.Replace("{T:" + id + "}", text.Replace("'", "’"));
-        return sb.ToString();
-    }
-
-    private static (string Id, string Text)[] PageTexts() => new[]
-    {
-        ("lang", L.Code),
-        ("app", L.Pick("Пульс ПК", "Pulse PC")),
-        ("kicker", L.Pick("Пульс ПК · приборы", "Pulse PC · live stats")),
-        ("connecting", L.Pick("подключаюсь", "connecting")),
-        ("lostTitle", L.Pick("Нет связи с компьютером", "No connection to the PC")),
-        ("lostText", L.Pick("Проверьте, что телефон в той же сети Wi-Fi, что и компьютер, и что программа «Пульс ПК» запущена.",
-                            "Check that the phone is on the same Wi-Fi network as the PC and that Pulse PC is running.")),
-        ("lostRetry", L.Pick("Проверьте, что телефон в той же сети Wi-Fi, что и компьютер, и что программа «Пульс ПК» запущена. Страница подключится сама.",
-                             "Check that the phone is on the same Wi-Fi network as the PC and that Pulse PC is running. The page will reconnect on its own.")),
-        ("goneTitle", L.Pick("Этот адрес больше не действует", "This address no longer works")),
-        ("goneText", L.Pick("На компьютере сменили ключ. Откройте в «Пульс ПК» вкладку «Система» → «Панель на телефоне» и наведите камеру на новый код.",
-                            "The key was changed on the PC. In Pulse PC, open System → Phone panel and scan the new code with the camera.")),
-        ("plot", L.Pick("FPS за последние две минуты", "FPS over the last two minutes")),
-        ("cpu", L.Pick("Процессор", "CPU")),
-        ("gpu", L.Pick("Видеокарта", "GPU")),
-        ("vram", L.Pick("Видеопамять", "VRAM")),
-        ("ram", L.Pick("Память", "RAM")),
-        ("ping", L.Pick("Пинг", "Ping")),
-        ("note", L.Pick("Страница только показывает числа с компьютера и обновляется сама.", "This page only shows readings from the PC and updates on its own.")),
-        ("dec", L.Pick(",", ".")),
-        ("h", L.Pick("ч", "h")),
-        ("min", L.Pick("мин", "min")),
-        ("s", L.Pick("с", "s")),
-        ("noGame", L.Pick("игра не запущена", "no game running")),
-        ("noFps", L.Pick("FPS не считается", "FPS not measured")),
-        ("countingFps", L.Pick("считаю FPS…", "measuring FPS…")),
-        ("idleSub", L.Pick("Числа ниже — как компьютер работает сейчас.", "The numbers below show how the PC is doing right now.")),
-        ("running", L.Pick("идёт ", "running for ")),
-        ("antiCheat", L.Pick(" · в этой игре строгий античит, поэтому FPS не считается", " · this game has a strict anti-cheat, so FPS is not measured")),
-        ("of", L.Pick("из", "of")),
-        ("gb", L.Pick("ГБ", "GB")),
-        ("free", L.Pick("свободно", "free")),
-        ("ms", L.Pick("мс", "ms")),
-        ("offline", L.Pick("нет связи", "offline")),
-        ("online", L.Pick("на связи", "online")),
-        ("noData", L.Pick("показаний нет", "no readings")),
-        ("histTitle", L.Pick("Последние игры", "Recent games")),
-        ("histEmpty", L.Pick("Игр ещё не было. После первой игры здесь появится её итог: FPS, 1 % и плавность.", "No games yet. After your first game its summary will appear here: FPS, 1% low and smoothness.")),
-        ("low", L.Pick("1 %", "1% low")),
-        ("smooth", L.Pick("плавность", "smoothness")),
-        ("noFpsShort", L.Pick("FPS не считался", "FPS not measured")),
-    };
-
-    /// <summary>Вся страница одним файлом: без внешних шрифтов, картинок и библиотек. Тексты — метки {T:имя}, см. Page.</summary>
-    private const string PageHtml = """
-<!doctype html>
-<html lang="{T:lang}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#F2EEE5">
-<meta name="format-detection" content="telephone=no">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="{T:app}">
-<meta name="apple-mobile-web-app-status-bar-style" content="default">
-<link rel="apple-touch-icon" href="/{K}/icon.png">
-<link rel="icon" type="image/png" href="/{K}/icon.png">
-<link rel="manifest" href="/{K}/manifest.json">
-<title>{T:app}</title>
-<style>
-:root {
-  --paper: #F2EEE5; --ink: #1A1917; --ink2: #45423C; --ink3: #6F6A60; --ink4: #A8A194;
-  --line: #CFC7B8; --rule: #A39B8C; --grid: #E4DED2; --red: #C23B22; --warn: #95580F;
-  --num: Bahnschrift, "DIN Alternate", "DIN Condensed", "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", sans-serif-condensed, sans-serif;
-  --text: -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
-}
-* { box-sizing: border-box; margin: 0; padding: 0; }
-html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; background: var(--paper); }
-body {
-  background: var(--paper); color: var(--ink); font: 15px/1.35 var(--text);
-  padding: 14px 18px;
-  padding: max(14px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
-  -webkit-tap-highlight-color: transparent;
-}
-.sheet { max-width: 1000px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 32px; }
-.head { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--ink); padding-bottom: 8px; }
-.kicker { font: 600 11px/14px var(--num); letter-spacing: .14em; text-transform: uppercase; color: var(--ink3); white-space: nowrap; }
-.link { display: flex; align-items: center; gap: 7px; }
-.dot { width: 7px; height: 7px; background: var(--red); }
-.off .dot { background: none; border: 1px solid var(--ink4); }
-.lost { grid-column: 1 / -1; display: none; border-bottom: 1px solid var(--line); padding: 12px 0; color: var(--ink); }
-.lost b { display: block; font-weight: 600; font-size: 16px; }
-.lost span { display: block; color: var(--ink2); font-size: 13.5px; margin-top: 3px; }
-.off .lost { display: block; }
-
-.hero { padding: 18px 0 4px; min-height: 148px; }
-.fps { display: flex; align-items: baseline; gap: 10px; font-family: var(--num); font-stretch: condensed; }
-.fps .n { font-weight: 700; font-size: 124px; line-height: .9; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
-.fps .u { font-weight: 600; font-size: 15px; color: var(--ink3); letter-spacing: .04em; }
-.idle { display: none; font: 600 30px/1.15 var(--text); padding: 26px 0 6px; }
-.rest .fps { display: none; }
-.rest .idle { display: block; }
-.game { font-weight: 600; font-size: 19px; line-height: 1.25; margin-top: 10px; overflow-wrap: anywhere; }
-.sub { color: var(--ink3); font-size: 13.5px; margin-top: 2px; min-height: 18px; }
-
-.plot { padding: 14px 0 6px; }
-.plot canvas { display: block; width: 100%; height: 120px; margin-top: 8px; }
-.rest .plot { display: none; }
-
-.rows { border-top: 1px solid var(--ink); margin-top: 12px; }
-.row { padding: 11px 0 12px; border-bottom: 1px solid var(--line); }
-.row:last-child { border-bottom-color: var(--ink); }
-.top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-.name { font-weight: 600; font-size: 14.5px; color: var(--ink2); }
-.val { font: 600 23px/1 var(--num); font-stretch: condensed; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.val small { font-size: 13.5px; font-weight: 600; color: var(--ink3); }
-.bar { position: relative; height: 4px; margin-top: 9px; }
-.bar::before { content: ""; position: absolute; left: 0; right: 0; top: 2px; height: 1px; background: var(--line); }
-.bar i { position: absolute; left: 0; top: 0; height: 4px; width: 0; background: var(--ink); }
-.warn .val { color: var(--warn); }
-.warn .bar i { background: repeating-linear-gradient(135deg, var(--warn) 0 1.5px, transparent 1.5px 4px); outline: 1px solid var(--warn); outline-offset: -1px; }
-.warn .name::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border: 1px solid var(--warn);
-  background: repeating-linear-gradient(135deg, var(--warn) 0 1px, transparent 1px 3px); }
-.note { color: var(--ink3); font-size: 12px; padding: 12px 0 4px; }
-.hist { margin-top: 18px; }
-.hist .kicker { display: block; padding-bottom: 6px; border-bottom: 1px solid var(--ink); }
-.hrow { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 9px 0 10px; border-bottom: 1px solid var(--line); }
-.hg { min-width: 0; }
-.hg b { display: block; font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; }
-.hg span { display: block; color: var(--ink3); font-size: 12.5px; margin-top: 2px; }
-.hv { text-align: right; white-space: nowrap; }
-.hv .hn { font: 600 21px/1 var(--num); font-stretch: condensed; font-variant-numeric: tabular-nums; }
-.hv small { font-size: 12px; font-weight: 600; color: var(--ink3); }
-.hv span { display: block; color: var(--ink3); font-size: 12px; margin-top: 3px; }
-.hv .bad { color: var(--warn); }
-.histEmpty { color: var(--ink3); font-size: 13px; padding: 10px 0; display: none; }
-.off .hist { opacity: .38; }
-.off .hero, .off .plot, .off .rows { opacity: .38; }
-
-@media (orientation: landscape) and (min-width: 560px) {
-  .sheet { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
-  .left { grid-column: 1; } .right { grid-column: 2; }
-  .hero { padding-top: 12px; min-height: 0; }
-  .fps .n { font-size: 104px; }
-  .idle { font-size: 26px; padding-top: 18px; }
-  .plot canvas { height: 96px; }
-  .rows { margin-top: 12px; }
-  .row { padding: 8px 0 9px; }
-  .val { font-size: 21px; }
-}
-@media (max-width: 340px) { .fps .n { font-size: 100px; } .val { font-size: 21px; } }
-</style>
-</head>
-<body>
-<div class="sheet rest" id="sheet">
-  <div class="head">
-    <span class="kicker">{T:kicker}</span>
-    <span class="kicker link"><span class="dot"></span><span id="link">{T:connecting}</span></span>
-  </div>
-  <div class="lost"><b id="lostTitle">{T:lostTitle}</b><span id="lostText">{T:lostText}</span></div>
-
-  <div class="left">
-    <div class="hero">
-      <div class="fps"><span class="n" id="fps">—</span><span class="u">FPS</span></div>
-      <div class="idle" id="idle">{T:connecting}…</div>
-      <div class="game" id="game"></div>
-      <div class="sub" id="sub"></div>
-    </div>
-    <div class="plot">
-      <div class="kicker">{T:plot}</div>
-      <canvas id="chart"></canvas>
-    </div>
-  </div>
-
-  <div class="right">
-    <div class="rows">
-      <div class="row" id="cpu"><div class="top"><span class="name">{T:cpu}</span><span class="val">—</span></div><div class="bar"><i></i></div></div>
-      <div class="row" id="gpu"><div class="top"><span class="name">{T:gpu}</span><span class="val">—</span></div><div class="bar"><i></i></div></div>
-      <div class="row" id="vram"><div class="top"><span class="name">{T:vram}</span><span class="val">—</span></div><div class="bar"><i></i></div></div>
-      <div class="row" id="ram"><div class="top"><span class="name">{T:ram}</span><span class="val">—</span></div><div class="bar"><i></i></div></div>
-      <div class="row" id="ping"><div class="top"><span class="name">{T:ping}</span><span class="val">—</span></div><div class="bar"><i></i></div></div>
-    </div>
-    <div class="hist" id="hist">
-      <span class="kicker">{T:histTitle}</span>
-      <div id="histRows"></div>
-      <div class="histEmpty" id="histEmpty">{T:histEmpty}</div>
-    </div>
-    <div class="note">{T:note}</div>
-  </div>
-</div>
-<script>
-(function () {
-  'use strict';
-  var $ = function (id) { return document.getElementById(id); };
-  var sheet = $('sheet'), chart = $('chart');
-  var url = location.pathname.replace(/\/+$/, '') + '/d', gamesUrl = location.pathname.replace(/\/+$/, '') + '/s';
-  var data = null, fails = 0, gone = false, timer = 0, gamesAt = 0, wasRec = false;
-
-  function has(v) { return typeof v === 'number' && isFinite(v); }
-  function num(v, digits) { return has(v) ? v.toFixed(digits || 0).replace('.', '{T:dec}') : '—'; }
-  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
-  function span(sec) {
-    if (!has(sec)) return '';
-    var m = Math.floor(sec / 60), h = Math.floor(m / 60);
-    if (h > 0) return h + ' {T:h} ' + (m % 60) + ' {T:min}';
-    if (m > 0) return m + ' {T:min}';
-    return Math.max(0, Math.floor(sec)) + ' {T:s}';
-  }
-  // Строка-полоса: текст значения, доля заполнения 0..1 (null — без полосы), предупреждение.
-  function row(id, html, part, warn) {
-    var el = $(id);
-    el.querySelector('.val').innerHTML = html;
-    el.querySelector('i').style.width = has(part) ? Math.max(0, Math.min(1, part)) * 100 + '%' : '0';
-    el.className = warn ? 'row warn' : 'row';
-  }
-  function unit(text) { return '<small> ' + text + '</small>'; }
-
-  function render(d) {
-    var h = d.h || [], any = false, i;
-    for (i = 0; i < h.length; i++) if (has(h[i])) { any = true; break; }
-    // Крупное число и график — только когда кадры есть; иначе короткая надпись на их месте.
-    sheet.classList.toggle('rest', !d.rec || (!has(d.fps) && !any));
-    $('idle').textContent = !d.rec ? '{T:noGame}' : d.nofps ? '{T:noFps}' : '{T:countingFps}';
-    $('fps').textContent = num(d.fps);
-    $('game').textContent = d.rec ? d.game : '';
-    $('sub').textContent = !d.rec ? '{T:idleSub}'
-      : d.nofps ? '{T:running}' + span(d.sec) + '{T:antiCheat}'
-      : '{T:running}' + span(d.sec);
-
-    row('cpu', num(d.cpu) + unit('%'), has(d.cpu) ? d.cpu / 100 : null, false);
-    row('gpu', num(d.gpu) + unit('%') + (has(d.gpuT) ? '<small> ·</small> ' + num(d.gpuT) + unit('°C') : ''),
-      has(d.gpu) ? d.gpu / 100 : null, has(d.gpuT) && d.gpuT >= 85);
-    var full = has(d.vram) && has(d.vramT) && d.vramT > 0 ? d.vram / d.vramT : null;
-    row('vram', num(d.vram, 1) + (has(d.vramT) && has(d.vram) ? unit('{T:of} ' + num(d.vramT, d.vramT % 1 ? 1 : 0) + ' {T:gb}') : unit('{T:gb}')), full, has(full) && full >= 0.93);
-    var free = has(d.ramF) && has(d.ramT) && d.ramT > 0 ? d.ramF / d.ramT : null;
-    row('ram', (has(d.ramF) ? '<small>{T:free} </small>' : '') + num(d.ramF, 1) + (has(d.ramT) && has(d.ramF) ? unit('{T:of} ' + num(d.ramT, 1) + ' {T:gb}') : unit('{T:gb}')),
-      has(free) ? 1 - free : null, has(d.ramF) && d.ramF < 1);
-    row('ping', num(d.ping) + unit('{T:ms}'), has(d.ping) ? d.ping / 150 : null, has(d.ping) && d.ping >= 90);
-    draw(h);
-  }
-
-  // График: клетка, оси слева и снизу, линия тушью, пунктир среднего, точка на последнем значении.
-  function draw(h) {
-    var ratio = window.devicePixelRatio || 1, w = chart.clientWidth, ht = chart.clientHeight;
-    if (!w || !ht) return;
-    if (chart.width !== Math.round(w * ratio) || chart.height !== Math.round(ht * ratio)) { chart.width = Math.round(w * ratio); chart.height = Math.round(ht * ratio); }
-    var g = chart.getContext('2d');
-    g.setTransform(ratio, 0, 0, ratio, 0, 0);
-    g.clearRect(0, 0, w, ht);
-    var css = getComputedStyle(document.documentElement);
-    var c = function (name) { return css.getPropertyValue(name).trim(); };
-    var left = 30, right = w - 34, top = 6, bottom = ht - 1, pw = right - left, ph = bottom - top;
-    var peak = 0, sum = 0, n = 0, i;
-    for (i = 0; i < h.length; i++) if (has(h[i])) { peak = Math.max(peak, h[i]); sum += h[i]; n++; }
-    var steps = [30, 60, 90, 120, 180, 240, 360, 480, 720, 1000], max = 1000;
-    for (i = 0; i < steps.length; i++) if (peak * 1.08 <= steps[i]) { max = steps[i]; break; }
-
-    g.lineWidth = 1;
-    for (i = 1; i <= 4; i++) {
-      var gy = Math.round(bottom - ph * i / 4) + .5;
-      g.strokeStyle = c('--grid'); g.beginPath(); g.moveTo(left, gy); g.lineTo(right, gy); g.stroke();
-    }
-    for (i = 1; i <= 8; i++) {
-      var gx = Math.round(left + pw * i / 8) + .5;
-      g.strokeStyle = c('--grid'); g.beginPath(); g.moveTo(gx, top); g.lineTo(gx, bottom); g.stroke();
-    }
-    g.strokeStyle = c('--rule'); g.beginPath(); g.moveTo(left + .5, top); g.lineTo(left + .5, bottom + .5); g.lineTo(right, bottom + .5); g.stroke();
-    g.fillStyle = c('--ink3'); g.font = '11px ' + c('--num'); g.textBaseline = 'middle'; g.textAlign = 'right';
-    g.fillText(String(max), left - 6, top + 5); g.fillText(String(max / 2), left - 6, top + ph / 2); g.fillText('0', left - 6, bottom - 4);
-    if (!n) return;
-
-    var cap = 80, stepX = pw / (cap - 1);
-    var X = function (k) { return right - (h.length - 1 - k) * stepX; };
-    var Y = function (v) { return bottom - ph * Math.min(1, v / max); };
-    var avg = sum / n, ay = Math.round(Y(avg)) + .5;
-    g.setLineDash([4, 3]); g.strokeStyle = c('--ink3'); g.beginPath(); g.moveTo(left, ay); g.lineTo(right, ay); g.stroke(); g.setLineDash([]);
-    g.textAlign = 'left'; g.fillText(num(avg), right + 6, ay);
-
-    g.strokeStyle = c('--ink'); g.lineWidth = 1.5; g.lineJoin = 'round'; g.beginPath();
-    var open = false, lx = 0, ly = 0;
-    for (i = 0; i < h.length; i++) {
-      if (!has(h[i])) { open = false; continue; }
-      lx = X(i); ly = Y(h[i]);
-      if (open) g.lineTo(lx, ly); else g.moveTo(lx, ly);
-      open = true;
-    }
-    g.stroke();
-    g.fillStyle = c('--ink'); g.beginPath(); g.arc(lx, ly, 2.5, 0, 6.2832); g.fill();
-  }
-
-  function status() {
-    var off = gone || fails >= 2;
-    sheet.classList.toggle('off', off);
-    $('link').textContent = off ? '{T:offline}' : data ? '{T:online}' : '{T:connecting}';
-    if (!data) $('idle').textContent = off ? '{T:noData}' : '{T:connecting}…';
-    $('lostTitle').textContent = gone ? '{T:goneTitle}' : '{T:lostTitle}';
-    $('lostText').textContent = gone
-      ? '{T:goneText}'
-      : '{T:lostRetry}';
-  }
-
-  // Последние игры: строка — игра, когда и сколько; справа FPS, ниже 1 % и плавность.
-  function games(list) {
-    var box = $('histRows');
-    box.textContent = '';
-    $('histEmpty').style.display = list.length ? 'none' : 'block';
-    list.forEach(function (g) {
-      var row = document.createElement('div'); row.className = 'hrow';
-      var left = document.createElement('div'); left.className = 'hg';
-      var name = document.createElement('b'); name.textContent = g.g;
-      var when = document.createElement('span'); when.textContent = g.w + ' · ' + g.d;
-      left.appendChild(name); left.appendChild(when);
-      var right = document.createElement('div'); right.className = 'hv';
-      if (has(g.fps)) {
-        var n = document.createElement('span'); n.className = 'hn'; n.style.display = 'inline'; n.style.marginTop = '0'; n.style.color = 'var(--ink)'; n.textContent = num(g.fps);
-        var u = document.createElement('small'); u.textContent = ' FPS';
-        right.appendChild(n); right.appendChild(u);
-        var sub = document.createElement('span');
-        var parts = [];
-        if (has(g.low)) parts.push('{T:low} ' + num(g.low));
-        if (has(g.sm)) parts.push('{T:smooth} ' + num(g.sm));
-        sub.textContent = parts.join(' · ');
-        if (has(g.sm) && g.sm < 60) sub.className = 'bad';
-        right.appendChild(sub);
-      } else {
-        var none = document.createElement('span'); none.textContent = '{T:noFpsShort}';
-        right.appendChild(none);
-      }
-      row.appendChild(left); row.appendChild(right);
-      box.appendChild(row);
-    });
-  }
-  function pollGames() {
-    gamesAt = Date.now();
-    fetch(gamesUrl, { cache: 'no-store' })
-      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
-      .then(function (d) { games(d.s || []); })
-      .catch(function () { });
-  }
-
-  function poll() {
-    var stopper = window.AbortController ? new AbortController() : null;
-    var guard = stopper ? setTimeout(function () { stopper.abort(); }, 4000) : 0;
-    fetch(url, { cache: 'no-store', signal: stopper ? stopper.signal : undefined })
-      .then(function (r) { gone = r.status === 404; if (!r.ok) throw new Error(String(r.status)); return r.json(); })
-      .then(function (d) {
-        fails = 0; data = d; render(d);
-        // Игра закончилась — через несколько секунд в списке появится её итог; иначе список обновляется раз в минуту.
-        if (wasRec && !d.rec) setTimeout(pollGames, 6000);
-        else if (Date.now() - gamesAt > 60000) pollGames();
-        wasRec = !!d.rec;
-      })
-      .catch(function () { fails++; })
-      .then(function () { clearTimeout(guard); status(); clearTimeout(timer); if (!document.hidden) timer = setTimeout(poll, 1500); });
-  }
-
-  document.addEventListener('visibilitychange', function () { clearTimeout(timer); if (!document.hidden) poll(); });
-  window.addEventListener('resize', function () { if (data) draw(data.h || []); });
-  poll();
-})();
-</script>
-</body>
-</html>
-""";
 }

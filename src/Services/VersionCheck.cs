@@ -1239,7 +1239,7 @@ public static class VersionCheck
     {
         bool visible = false;
         try { visible = System.Windows.Application.Current?.Dispatcher.Invoke(() => System.Windows.Application.Current.MainWindow?.IsVisible == true) == true; } catch { }
-        bool desktop = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Installer.ShortcutName));
+        bool desktop = Installer.AllShortcutNames.Any(n => File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), n)));
         bool autostart = false;
         try { autostart = Installer.AutostartExists(SetupTarget.Real(Installer.InstalledDir(SetupTarget.Real(Installer.DefaultDir)) ?? Installer.DefaultDir)); } catch { }
         string log = Path.Combine(Path.GetDirectoryName(file) ?? UpdateFolder, "auto-install.log");

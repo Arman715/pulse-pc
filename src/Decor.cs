@@ -56,7 +56,7 @@ public static class LabelCase
         { ["МС"] = "мс", ["ГГЦ"] = "ГГц", ["МГЦ"] = "МГц", ["ГЦ"] = "Гц", ["ВТ"] = "Вт", ["КВТ"] = "кВт", ["ОБ/МИН"] = "об/мин" };
     private static readonly HashSet<string> KeepEn = new(StringComparer.Ordinal)
     {
-        "FPS", "CPU", "GPU", "RAM", "SSD", "HDD", "NVME", "USB", "HDR", "DNS", "MSI", "ASUS", "AMD", "NVIDIA", "DLSS", "FSR", "BIOS", "UEFI",
+        "FPS", "OBS", "CPU", "GPU", "RAM", "SSD", "HDD", "NVME", "USB", "HDR", "DNS", "MSI", "ASUS", "AMD", "NVIDIA", "DLSS", "FSR", "BIOS", "UEFI",
         "VRAM", "RGB", "ARGB", "JRGB", "LED", "PC", "ID", "OK", "FG", "AFMF", "XESS", "VRR", "HAGS", "DPC", "ISR", "IP", "GB", "MB", "KB",
         "TB", "QR", "TCP", "UDP", "ETW", "API", "DX", "DX12", "PCIE", "RTX", "GTX", "RX", "ATX", "SATA", "M.2", "PWM", "OS", "UI", "VPN",
         "AI", "AMD64", "CSV", "PDF", "HID", "VID", "PID", "LAN", "WAN", "ISP", "TV", "AC", "DC", "RMB", "LMB", "UTC",

@@ -1,0 +1,16 @@
+/* Пульс ПК — вид телефона в редакторе раскладки (editor/phone.html): только то, чего нет в panel.css. */
+html,body{overflow:hidden}
+.pages{pointer-events:none}
+/* выбранная плитка — красный карандаш программы (макет «программа.html», .selt) */
+.m.selt{outline:3px solid #E2583B!important;outline-offset:1px;animation:selt-in .18s cubic-bezier(.2,.8,.2,1)}
+@keyframes selt-in{from{outline-color:rgba(226,88,59,0);transform:scale(.97)}to{outline-color:#E2583B;transform:none}}
+.m.lift{opacity:.35;transform:scale(.96)}
+.m{transition:opacity .16s cubic-bezier(.2,.8,.2,1),transform .16s cubic-bezier(.2,.8,.2,1)}
+/* место, куда тянут плитку («Кнопка сюда»): поверх сетки, едет по клеткам transform'ом */
+.m.ghost{position:absolute;left:0;top:0;background:transparent;outline:2px dashed rgba(238,231,215,.35);outline-offset:-2px;align-items:center;justify-content:center;
+  color:var(--bone3);font:400 13px/1.2 var(--f);text-align:center;white-space:pre-line;z-index:2;
+  transition:transform .12s cubic-bezier(.2,.8,.2,1),width .12s cubic-bezier(.2,.8,.2,1),height .12s cubic-bezier(.2,.8,.2,1);animation:fade-in .12s}
+.m.ghost.still{transition:none}
+@keyframes fade-in{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){.m,.m.ghost,.m.selt{transition:none;animation:none}}
+.m.ghost.bad{outline-color:rgba(240,122,122,.75);color:#F07A7A}

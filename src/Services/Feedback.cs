@@ -127,6 +127,18 @@ public static class Feedback
         catch (Exception ex) { text = "report failed: " + ex.Message; }
         // Окно обещает «версия, процессор и видеокарта» — модели берутся из реестра (только названия, ничего личного).
         try { text = Hardware() + Environment.NewLine + text; } catch { }
+        // Планки памяти и итог проверки целостности Windows — без них не разобрать «разные планки» и «файлы повреждены» (письмо 29.11.2026).
+        string extra = "";
+        try { extra += Memory() + Environment.NewLine; } catch { }
+        try { extra += StabilityChecks.ReportLine() + Environment.NewLine; } catch { }
+        if (extra.Length > 0)
+        {
+            // Сразу после строк о железе (их три), до заголовка отчёта.
+            var lines = text.Split(Environment.NewLine).ToList();
+            int at = Math.Min(3, lines.Count);
+            lines.Insert(at, extra.TrimEnd());
+            text = string.Join(Environment.NewLine, lines);
+        }
         // Устройства ввода (VID:PID, модель) — чтобы по отчёту можно было добавить заряд новой мыши или гарнитуры.
         try { text += Environment.NewLine + Environment.NewLine + DeviceBattery.HidSummary(); } catch { }
         // Те же правила, что в самом отчёте: имя пользователя и компьютера — только целым словом. Простая замена подстроки
@@ -157,6 +169,24 @@ public static class Feedback
         try { ram = Math.Round(Metrics.ReadRam().TotalGb); } catch { }
         return $"Processor: {(cpu == "" ? "?" : cpu)}{Environment.NewLine}Graphics: {(gpus.Count == 0 ? "?" : string.Join("; ", gpus))}{Environment.NewLine}"
              + $"RAM: {ram:0} GB; laptop: {(LaptopCheck.Applies ? "yes" : "no")}";
+    }
+
+    /// <summary>Проверка (--feature-test Feedback): отчёт о проблеме начинается со строк о железе, памяти и целостности Windows.</summary>
+    public static string SelfTest()
+    {
+        string report = SafeReport(false);
+        var head = report.Split(Environment.NewLine).Take(6).ToList();
+        bool ok = head.Count >= 5 && head[0].StartsWith("Processor:") && head[3].StartsWith("Memory sticks") && head[4].StartsWith("Windows integrity (DISM):");
+        return (ok ? "OK" : "ОШИБКА: строки о памяти и целостности не на месте") + Environment.NewLine + string.Join(Environment.NewLine, head);
+    }
+
+    /// <summary>«Memory sticks: …» — планки по слотам: объём, частота сейчас и по паспорту, производитель и модель; плюс вывод «разные планки».</summary>
+    private static string Memory()
+    {
+        var ram = UpgradeAdvisor.ReadRam();
+        if (!ram.Loaded || ram.Sticks.Count == 0) return "Memory sticks: not reported by Windows";
+        var sticks = ram.Sticks.Select(s => $"{s.Slot} {s.SizeGb:0} GB {s.Mts} MT/s (rated {s.RatedMts}) {s.Maker} {s.Part}".Replace("  ", " ").Trim());
+        return $"Memory sticks ({ram.Type}, slots {ram.Slots}): " + string.Join("; ", sticks) + $"; mixed: {(UpgradeAdvisor.Mixed(ram) ? "yes" : "no")}";
     }
 
     /// <summary>mailto: с темой и текстом (длинный текст укорачивается, см. <see cref="ComposeUrl"/>).</summary>

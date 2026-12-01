@@ -139,5 +139,27 @@
         </p:SetCard>
         <TextBlock Style="{StaticResource Caption}" Margin="0,10,0,0"
                    Text="После смены частоты программа ждёт подтверждения 15 секунд. Если картинка пропала и нажать «Оставить» нельзя, прежняя частота вернётся сама."/>
+
+        <!-- Битые пиксели (1.6, просьба 29.11.2026): только рисует цвета на экране, в монитор и драйвер ничего не пишет -->
+        <local:SectionHead Title="Битые пиксели"/>
+        <UniformGrid Columns="2">
+            <p:SetCard Icon="monitor" Title="Проверить экран" Margin="0,0,10,10"
+                       Text="Экран по очереди заливается чёрным, белым, красным, зелёным и синим. Точка, которая не меняет цвет, — битый или застрявший пиксель. Стрелки — следующий цвет, Esc — выход.">
+                <p:SetCard.More>
+                    <Button Style="{StaticResource Outline}" Content="Начать проверку" HorizontalAlignment="Left" Margin="0,10,0,0" Click="PixelTest_Click"/>
+                </p:SetCard.More>
+            </p:SetCard>
+            <p:SetCard Icon="fx" Title="Расшевелить застрявший пиксель" Margin="0,0,0,10"
+                       Text="Небольшой квадрат быстро меняет цвета. Перетащите его на застрявшую точку и оставьте на 10–20 минут. Помогает с пикселями, застрявшими в одном цвете; чёрный «мёртвый» пиксель не оживает.">
+                <p:SetCard.More>
+                    <StackPanel>
+                        <p:Callout Kind="Warn" Margin="0,10,0,0" Text="Мигание быстрое. Если у вас или близких бывают приступы от мигающего света — не запускайте и не смотрите на экран."/>
+                        <Button Style="{StaticResource Outline}" Content="Запустить квадрат" HorizontalAlignment="Left" Margin="0,10,0,0" Click="PixelFix_Click"/>
+                    </StackPanel>
+                </p:SetCard.More>
+            </p:SetCard>
+        </UniformGrid>
+        <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,0"
+                   Text="Программа только рисует цвета на экране — в монитор и драйвер ничего не записывается. Подписи внизу пропадают через 3 секунды, чтобы не мешать."/>
     </StackPanel>
 </UserControl>

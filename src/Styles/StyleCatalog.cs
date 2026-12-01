@@ -78,7 +78,9 @@ public static class StyleCatalog
         using var s = Open($"pc-{id}-{comp}.svg");
         if (s == null) return null;
         using var r = new StreamReader(s);
-        return r.ReadToEnd();
+        string svg = r.ReadToEnd();
+        // «Аркада»: на табличке планки — частота памяти этого компьютера, а не нарисованная «6400».
+        return comp.StartsWith("ram", StringComparison.Ordinal) ? PixelDigits.Apply(svg) : svg;
     }
 
     /// <summary>Геймпад раздела «Сессии» в стиле или null.</summary>

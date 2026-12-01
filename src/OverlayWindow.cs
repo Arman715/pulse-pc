@@ -153,6 +153,11 @@ public sealed class OverlayView : Border
         return b;
     }
 
+    /// <summary>Для самопроверки: текст всех значений таблички и их кусочки (Run).</summary>
+    internal (string Text, List<Run> Runs) TestValues() =>
+        (string.Join(" | ", values.Select(v => string.Concat(v.Value.Inlines.OfType<Run>().Select(r => r.Text)))),
+         values.SelectMany(v => v.Value.Inlines.OfType<Run>()).ToList());
+
     /// <summary>Показать числа. Табличка пересобирается, только если поменялись настройки вида или язык.</summary>
     public void Show(OverlayReading r, OverlayOptions o)
     {
@@ -439,20 +444,56 @@ public sealed class OverlayView : Border
 
     private bool Down(Overlay.Seg s) => look.Colors == "traffic" ? s.Level == Overlay.Lv.Bad : s.Alarm;
 
+    /// <summary>Один кусок строки таблички: текст, размер (NaN — как у строки), цвет (null — как у строки), по центру строки или по базовой линии.</summary>
+    private readonly record struct Piece(string Text, double Size, Brush Brush, bool Center);
+
+    private readonly List<Piece> pieces = new();
+
+    /// <summary>
+    /// Значения таблички — раз в 500 мс. Кусочки текста (Run) не создаются заново, если их столько же и они так же выровнены:
+    /// меняются только текст, размер и цвет (разбор Михаила, P-05).
+    /// </summary>
     private void Fill(TextBlock tb, Overlay.Seg[] segs, double size, bool widest = false, bool fps = false)
     {
-        tb.Inlines.Clear();
+        pieces.Clear();
         for (int i = 0; i < segs.Length; i++)
         {
             var s = segs[i];
             var brush = ColorOf(s);
             if (fps && i == 0 && fpsBrush != null && brush == ink) brush = fpsBrush;     // «Аркада»: FPS как на табло
-            if (i > 0) tb.Inlines.Add(new Run(" "));
+            if (i > 0) pieces.Add(new Piece(" ", double.NaN, null, false));
             if (Down(s) || (widest && i == 0))
-                tb.Inlines.Add(new Run("▼ ") { FontSize = size * 0.55, Foreground = widest && !Down(s) ? Brushes.Transparent : brush, BaselineAlignment = BaselineAlignment.Center });
-            tb.Inlines.Add(new Run(s.Text) { Foreground = brush });
+                pieces.Add(new Piece("▼ ", size * 0.55, widest && !Down(s) ? Brushes.Transparent : brush, true));
+            pieces.Add(new Piece(s.Text, double.NaN, brush, false));
             if (s.Unit.Length > 0)
-                tb.Inlines.Add(new Run(" " + s.Unit) { FontSize = size * 0.62, Foreground = brush == ink ? unit : brush });
+                pieces.Add(new Piece(" " + s.Unit, size * 0.62, brush == ink ? unit : brush, false));
+        }
+
+        var runs = tb.Inlines.OfType<Run>().ToList();
+        bool same = runs.Count == tb.Inlines.Count && runs.Count == pieces.Count;
+        for (int i = 0; same && i < pieces.Count; i++)
+            same = (runs[i].BaselineAlignment == BaselineAlignment.Center) == pieces[i].Center;
+        if (!same)
+        {
+            tb.Inlines.Clear();
+            runs.Clear();
+            foreach (var p in pieces)
+            {
+                var r = new Run();
+                if (p.Center) r.BaselineAlignment = BaselineAlignment.Center;
+                tb.Inlines.Add(r);
+                runs.Add(r);
+            }
+        }
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            var (text, sz, brush, _) = pieces[i];
+            var r = runs[i];
+            if (r.Text != text) r.Text = text;
+            if (double.IsNaN(sz)) { if (r.ReadLocalValue(TextElement.FontSizeProperty) != DependencyProperty.UnsetValue) r.ClearValue(TextElement.FontSizeProperty); }
+            else if (r.FontSize != sz) r.FontSize = sz;
+            if (brush == null) { if (r.ReadLocalValue(TextElement.ForegroundProperty) != DependencyProperty.UnsetValue) r.ClearValue(TextElement.ForegroundProperty); }
+            else if (!ReferenceEquals(r.Foreground, brush)) r.Foreground = brush;
         }
     }
 }
@@ -535,6 +576,7 @@ public sealed class FrameGraph : FrameworkElement
     private readonly Brush fill, bars, spikeBars;
     private readonly string style;
     private float[] data = Array.Empty<float>();
+    private float[] work = Array.Empty<float>();      // разбор Михаила, P-04: без LINQ и новых массивов на каждом обновлении
 
     public FrameGraph() : this("line", Theme.DarkColorOf("Ink1"), Theme.DarkColorOf("Accent")) { }
 
@@ -561,7 +603,9 @@ public sealed class FrameGraph : FrameworkElement
 
     public void SetData(float[] frameMs)
     {
-        data = frameMs ?? Array.Empty<float>();
+        frameMs ??= Array.Empty<float>();
+        if (frameMs.AsSpan().SequenceEqual(data)) return;      // то же самое (кадров не было) — не перерисовывать
+        data = frameMs;
         InvalidateVisual();
     }
 
@@ -570,15 +614,17 @@ public sealed class FrameGraph : FrameworkElement
         double w = ActualWidth, h = ActualHeight;
         if (w <= 0 || h <= 0) return;
         dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
-        var valid = data.Where(v => !float.IsNaN(v) && v > 0).ToArray();
-        if (valid.Length < 2)
+        if (work.Length < data.Length) work = new float[data.Length];
+        int valid = 0;
+        foreach (float v in data) if (!float.IsNaN(v) && v > 0) work[valid++] = v;
+        if (valid < 2)
         {
             dc.DrawLine(normalPen, new Point(0, h / 2), new Point(w, h / 2));
             return;
         }
-        var sorted = valid.OrderBy(v => v).ToArray();
-        double normal = sorted[sorted.Length / 2];
-        double top = Math.Max(sorted[^1], normal * 2.5) * 1.05;
+        Array.Sort(work, 0, valid);
+        double normal = work[valid / 2];
+        double top = Math.Max(work[valid - 1], normal * 2.5) * 1.05;
         double Y(double v) => h - Math.Min(v, top) / top * (h - 1) - 0.5;
         double step = data.Length > 1 ? w / (data.Length - 1) : w;
 

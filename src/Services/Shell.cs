@@ -88,6 +88,38 @@ public static class Shell
     internal static string Explorer => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
 
     /// <summary>
+    /// Показать в Проводнике: файл — выделенным в его папке, папку — открытой. Ничего не запускает, кроме Проводника.
+    /// false — ни файла, ни папки нет.
+    /// </summary>
+    public static bool ShowInExplorer(string path)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path)) return false;
+            if (File.Exists(path))
+            {
+                Process.Start(new ProcessStartInfo(Explorer, "/select,\"" + path + "\"") { UseShellExecute = false })?.Dispose();
+                return true;
+            }
+            if (Directory.Exists(path))
+            {
+                Process.Start(new ProcessStartInfo(Explorer, "\"" + path.TrimEnd('\\') + "\"") { UseShellExecute = false })?.Dispose();
+                return true;
+            }
+        }
+        catch (Exception ex) { Log.Error("открыть в Проводнике", ex); }
+        return false;
+    }
+
+    /// <summary>Где лежит игра: запускаемый файл (если есть на диске), иначе папка установки. null — неизвестно.</summary>
+    public static string GameLocation(string target, string installDir)
+    {
+        bool exe = !string.IsNullOrEmpty(target) && target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && File.Exists(target);
+        if (exe) return target;
+        return !string.IsNullOrEmpty(installDir) && Directory.Exists(installDir) ? installDir : null;
+    }
+
+    /// <summary>
     /// Выполнить фрагмент PowerShell. Команда передаётся в кодировке Base64, вывод читается как UTF-8.
     /// Данные — только через env (см. Run), не вставкой в текст сценария.
     /// </summary>

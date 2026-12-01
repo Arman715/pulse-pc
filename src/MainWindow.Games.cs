@@ -173,7 +173,7 @@ public partial class MainWindow
 
     private DockPanel behaviorMark;
     private TextBlock behaviorText;
-    private Button behaviorReject;
+    private Button behaviorReject, behaviorFolder;
 
     /// <summary>Под заголовком отчёта: игра найдена по поведению — откуда программа это взяла и кнопка «Это не игра».</summary>
     private void ShowBehaviorMark(GameSession s)
@@ -188,6 +188,10 @@ public partial class MainWindow
             behaviorReject.Click += (_, _) => { if (behaviorReject.Tag is FoundGame f) RejectGame(f.Title, f.Exe, behaviorReject); };
             DockPanel.SetDock(behaviorReject, Dock.Right);
             behaviorMark.Children.Add(behaviorReject);
+            behaviorFolder = new Button { Style = (Style)FindResource("Link"), Content = L.T("Открыть папку"), Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+            behaviorFolder.Click += (_, _) => { if (behaviorFolder.Tag is string p) Shell.ShowInExplorer(p); };
+            DockPanel.SetDock(behaviorFolder, Dock.Right);
+            behaviorMark.Children.Add(behaviorFolder);
             behaviorText = new TextBlock { Style = (Style)FindResource("Caption"), TextWrapping = TextWrapping.Wrap };
             behaviorMark.Children.Add(behaviorText);
             parent.Children.Insert(parent.Children.IndexOf(SessWhen) + 1, behaviorMark);
@@ -195,7 +199,9 @@ public partial class MainWindow
         behaviorMark.Visibility = g != null ? Visibility.Visible : Visibility.Collapsed;
         if (g == null) return;
         behaviorReject.Tag = g;
+        behaviorFolder.Tag = g.Exe;
+        behaviorFolder.Visibility = File.Exists(g.Exe) ? Visibility.Visible : Visibility.Collapsed;
         behaviorText.Text = L.F("Найдена по поведению: {0} больше минуты рисовала кадры на весь экран и нагружала видеокарту, поэтому программа записала её как игру.",
-            Path.GetFileName(g.Exe));
+            Path.GetFileName(g.Exe)) + " " + L.F("Файл: {0}", g.Exe);
     }
 }

@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using System.Windows.Media;
 
 namespace PulsePC.Styles;
@@ -16,6 +16,17 @@ public static class StyleChecks
         void Check(string what, bool ok) { sb.AppendLine((ok ? "  ok  " : "  FAIL ") + what); if (!ok) fails++; }
 
         var all = StyleCatalog.All;
+        {
+            // «Аркада»: пиксельный шрифт цифр совпадает с нарисованной «6400», и вместо неё встаёт частота этого ПК.
+            int was = PixelDigits.RamMts;
+            PixelDigits.RamMts = 0;
+            string orig = System.Text.RegularExpressions.Regex.Match(StyleCatalog.DetailSvg("arcade", "ram") ?? "", @"d=""(M238\.4,46h[^""]*)""").Groups[1].Value;
+            Check("«Аркада»: шрифт цифр повторяет нарисованную «6400»", orig.Length > 0 && PixelDigits.Path(6400) == orig);
+            PixelDigits.RamMts = 3200;
+            string mine = StyleCatalog.DetailSvg("arcade", "ram") ?? "";
+            Check("«Аркада»: на планке частота этого ПК (3200), а не «6400»", mine.Contains("d=\"" + PixelDigits.Path(3200) + "\"") && !mine.Contains(orig));
+            PixelDigits.RamMts = was;
+        }
         Check("в программе четыре стиля: Аркада, Сакура, Вулкан, Орбита", all.Select(s => s.Id).SequenceEqual(new[] { "arcade", "sakura", "volcano", "orbit" }));
         foreach (var s in all)
         {

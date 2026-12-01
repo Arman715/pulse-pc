@@ -73,35 +73,81 @@ public static class GameDetector
                 !CustomGame.FolderUsable(@"D:\") && !CustomGame.FolderUsable(@"D:\SteamLibrary\steamapps\common") && !CustomGame.FolderUsable(@"C:\Games")
                 && !CustomGame.FolderUsable(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) && CustomGame.FolderUsable(@"D:\Games\MyGame"));
             Check("пустой путь", MatchCustom(null) == null && MatchCustom("") == null);
+            // Частота поиска: в покое реже, на батарее ещё реже, в игре и при открытом окне — как раньше.
+            Check("частота поиска: окно 4,5 с, у часов 6 с, на батарее 12 с, в игре 4,5 с",
+                PeriodMs(false, false, false) == 4500 && PeriodMs(true, false, false) == 6000 && PeriodMs(true, true, false) == 12000
+                && PeriodMs(true, true, true) == 4500 && PeriodMs(false, true, false) == 4500);
+            // Проверка «жива ли игра» — на своём процессе (жив) и на несуществующем номере (нет); процессы не меняются.
+            Check("игра жива: свой процесс — да, пустой и неверный номер — нет",
+                StillRunning(new DetectedGame { Name = "Проверка", Pid = Environment.ProcessId }) && !StillRunning(null)
+                && !StillRunning(new DetectedGame { Name = "Проверка", Pid = 0 }) && !StillRunning(new DetectedGame { Name = "Проверка", Pid = int.MaxValue - 1 }));
+            // Путь своего процесса читается через общий буфер так же, как раньше через StringBuilder.
+            Check("путь процесса: свой файл", string.Equals(PathOf(Environment.ProcessId), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase));
         }
         catch (Exception ex) { fails.Add("исключение: " + ex.Message); }
         finally { Volatile.Write(ref custom, saved); }
-        return fails.Count == 0 ? "OK (7 проверок)" : "FAIL: " + string.Join("; ", fails);
+        return fails.Count == 0 ? "OK (10 проверок)" : "FAIL: " + string.Join("; ", fails);
     }
 
     public static List<CustomGame> CustomList() => Volatile.Read(ref custom).Select(g => new CustomGame { Name = g.Name, Exe = g.Exe }).ToList();
+
+    // ── Частота поиска (чистые функции, проверяются в SelfTest) ──
+    /// <summary>Пауза между поисками игры, мс: окно открыто или идёт игра — 4,5 с; окно у часов — 6 с, на батарее — 12 с (оверлей не должен появляться заметно позже).</summary>
+    public static int PeriodMs(bool windowHidden, bool onBattery, bool inGame) => inGame || !windowHidden ? 4500 : onBattery ? 12000 : 6000;
+
+    /// <summary>Во время игры полный перебор процессов (не появилась ли другая игра) — не чаще, мс; между ними — проверка, жива ли игра.</summary>
+    public const int FullPassInGameMs = 30000;
+
+    /// <summary>
+    /// Процесс найденной игры ещё работает (дёшево: один OpenProcess с минимальными правами, без перебора процессов).
+    /// false — завершился или не открывается: тогда нужен полный поиск.
+    /// </summary>
+    public static bool StillRunning(DetectedGame game)
+    {
+        if (game == null || game.Pid <= 0) return false;
+        IntPtr h = OpenProcess(0x1000, false, game.Pid);
+        if (h == IntPtr.Zero) return false;
+        try
+        {
+            if (!GetExitCodeProcess(h, out uint code) || code != StillActive) return false;
+        }
+        finally { CloseHandle(h); }
+        return true;
+    }
+
+    private const uint StillActive = 259;
+
+    /// <summary>
+    /// Пути процессов с прошлого прохода: номер и имя процесса → путь к файлу. Путь у живого процесса не меняется, поэтому
+    /// каждый раз открывать сотни процессов браузера и среды разработки не нужно — открываются только новые. Записи
+    /// завершившихся процессов уходят на следующем проходе.
+    /// </summary>
+    private static Dictionary<(int Pid, string Name), string> pathCache = new();
 
     /// <summary>Запущенная игра или null. Если подходят несколько процессов, берётся самый «тяжёлый».</summary>
     public static DetectedGame Find()
     {
         string test = Environment.GetEnvironmentVariable("PULSEPC_TEST_GAME");   // для проверки записи без настоящей игры
         DetectedGame best = null; long bestMem = 0;
-        foreach (var p in Process.GetProcesses())
+        var known = Volatile.Read(ref pathCache);
+        var seen = new Dictionary<(int, string), string>(known.Count + 8);
+        foreach (var p in ProcessSnapshot.Get())
         {
             try
             {
-                using (p)
                 {
-                    string name = p.ProcessName;
+                    string name = p.Name;
                     if (!string.IsNullOrEmpty(test) && name.Equals(test, StringComparison.OrdinalIgnoreCase))
                         return new DetectedGame { Name = "Тестовая игра", Pid = p.Id };
-                    long mem = p.WorkingSet64;
+                    long mem = p.Memory;
                     // Игры занимают сотни мегабайт: дешёвый отсев до обращения к процессу. Для добавленных вручную порог ниже —
                     // небольшие и старые игры бывают легче.
                     // Найденные поиском и по поведению (GameFinder) тоже бывают лёгкими — для них порог такой же.
                     bool anyCustom = Volatile.Read(ref custom).Length > 0 || GameFinder.HasIndex;
                     if (mem < (anyCustom ? 60L : 300L) * 1024 * 1024) continue;
-                    string path = PathOf(p.Id);
+                    var key = (p.Id, name);
+                    if (!known.TryGetValue(key, out string path)) path = PathOf(p.Id);
+                    if (path != null) seen[key] = path;     // не открылся — попробуем в следующий раз
                     string game = MatchCustom(path)?.Name;
                     if (game == null && mem >= 300L * 1024 * 1024) game = GameName(path, name);
                     game ??= GameFinder.Match(path, mem);     // GOG, Ubisoft, Xbox, EA, Battle.net…, игры на дисках и найденные по поведению
@@ -110,6 +156,7 @@ public static class GameDetector
             }
             catch { }
         }
+        Volatile.Write(ref pathCache, seen);
         // Античит игры (осторожный режим): папка игры, службы, запустившиеся с ней, список — в фоне, процесс игры не открывается.
         AntiCheat.Observe(best?.Name, best?.Path);
         return best;
@@ -177,6 +224,8 @@ public static class GameDetector
 
     private static string Name(string folder) => Pretty.TryGetValue(folder, out var nice) ? nice : folder.Replace('_', ' ');
 
+    [ThreadStatic] private static char[] pathBuffer;
+
     // Путь к файлу процесса с минимальными правами доступа: работает и для процессов, защищённых античитом.
     private static string PathOf(int pid)
     {
@@ -184,15 +233,16 @@ public static class GameDetector
         if (h == IntPtr.Zero) return null;
         try
         {
-            var sb = new StringBuilder(1024);
-            int size = sb.Capacity;
-            return QueryFullProcessImageName(h, 0, sb, ref size) ? sb.ToString() : null;
+            var buf = pathBuffer ??= new char[1024];
+            int size = buf.Length;
+            return QueryFullProcessImageName(h, 0, buf, ref size) ? new string(buf, 0, size) : null;
         }
         finally { CloseHandle(h); }
     }
 
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr h, int flags, [Out] char[] name, ref int size);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr h, out uint code);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
 }
 
@@ -470,6 +520,7 @@ public sealed class SessionRecorder
             Pid = GamePid, Game = CurrentGame, Image = gameImage ?? "", Frames = fps,
             NoFps = fps != null ? "" : cautious?.Cautious == true ? "cautious" : !RecordFps ? "off" : "",
             ServerPingMs = () => watcher?.ServerPingNow() ?? double.NaN,
+            ServerPing = () => watcher?.ServerPingFull() ?? (double.NaN, false, false),
         };
     }
 
@@ -823,6 +874,7 @@ public sealed class SessionRecorder
             }
             catch { }
             session.SaveError = SessionStore.Add(session);
+            if (Capsule.Active) { try { GameCovers.Want(session.Game); } catch { } }   // обложка нужна только капсуле: модуль выключен — ничего не загружаем
             if (session.SaveError != null)
                 session.Notes.Insert(0, L.F("Отчёт не сохранён на диск ({0}) — после перезапуска программы его не будет.", session.SaveError));
             else if (baseJson != null)
@@ -1332,6 +1384,18 @@ public class AppSettings
 
     /// <summary>Выбранный язык интерфейса ("ru", "en" или пусто) — читается до запуска окна, прямо из файла настроек.</summary>
     public static string LanguageSetting() => StartupValue(L.SettingKey);
+
+    /// <summary>
+    /// Рисовать окна без видеокарты (WPF SoftwareOnly). Для ПК, где драйвер видеокарты рисует окно с ошибками: переключатели
+    /// пропадают после наведения, картинки на плитках подменяются (жалоба 28.11.2026). Медленнее, но без сбоев отрисовки.
+    /// </summary>
+    public const string SoftwareRenderKey = "ui.software";
+
+    /// <summary>Подсказка «Мало памяти для игры» при запуске игры (по умолчанию включена; идея из письма 29.11.2026 — выключать отдельно от остальных).</summary>
+    public const string LowRamAlertKey = "alert.lowram";
+
+    public static bool SoftwareRenderSetting() => StartupValue(SoftwareRenderKey) == "1"
+                                                 || Environment.GetEnvironmentVariable("PULSEPC_SOFTWARE_RENDER") == "1";
 
     /// <summary>Выбранная тема ("light", "dark" или пусто — как в Windows).</summary>
     public static string ThemeSetting() => StartupValue(Theme.SettingKey);

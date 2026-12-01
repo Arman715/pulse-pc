@@ -1,0 +1,14 @@
+{
+  "Пробел": "Space",
+  "{0} справа": "Right {0}",
+  "{0} слева": "Left {0}",
+  "{0} цифр.": "Num {0}",
+  "Ни одна клавиша не заблокирована.": "No keys are blocked.",
+  "У «{0}» свой набор, пока пустой: в этой игре не блокируется ничего.": "“{0}” has its own set, still empty: nothing is blocked in this game.",
+  "Заблокировано во всех играх: {0} ({1})": "Blocked in all games: {0} ({1})",
+  "Заблокировано в «{0}»: {1} ({2})": "Blocked in “{0}”: {1} ({2})",
+  "Свой набор для игры…": "Own set for a game…",
+  "Свой набор для игры": "Own set for a game",
+  "Щёлкните клавишу на схеме, чтобы она не срабатывала в игре, — например, соседние с теми, что нужны в игре. Блокировка действует, только пока впереди окно игры: на рабочем столе и в других программах клавиши работают как обычно.": "Click a key on the map so it does nothing in games — for example, the keys next to the ones you play with. Blocking works only while the game window is in front: on the desktop and in other apps the keys work as usual.",
+  "У «{0}» свой набор клавиш без Win: в этой игре клавиша Win работает.": "“{0}” has its own key set without Win: the Win key works in this game."
+}

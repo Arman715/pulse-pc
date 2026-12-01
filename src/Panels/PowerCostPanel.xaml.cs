@@ -56,6 +56,7 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
     private void LoadSaved()
     {
         loading = true;
+        FillCurrency();
         TariffBox.Text = PowerCost.Show(PowerCost.Tariff(host.Settings));
         ZoneList.Children.Clear();
         zones.Clear();
@@ -142,13 +143,13 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         {
             Mark = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(2), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center },
             Name = Box("TextField", double.NaN, 20, name, L.T("Название зоны")),
-            Price = Box("Field", 84, 8, price, L.T("Цена зоны, ₽ за кВт·ч")),
+            Price = Box("Field", 84, 8, price, L.T("Цена зоны за кВт·ч")),
             Hours = Box("TextField", double.NaN, 40, hours, L.T("Часы зоны")),
         };
         z.Hours.ToolTip = L.T("Например: 23–7 или 7:30–10, 17–21");
         var money = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 10, 0) };
         money.Children.Add(z.Price);
-        money.Children.Add(new TextBlock { Text = L.T("₽ за кВт·ч"), Style = (Style)FindResource("Unit") });
+        money.Children.Add(new TextBlock { Text = L.F("{0} за кВт·ч", cur), Style = (Style)FindResource("Unit") });
         var remove = new Button { Content = L.T("Убрать"), Style = (Style)FindResource("Link"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
         remove.Click += (_, _) => { zones.Remove(z); ZoneList.Children.Remove(row); ShowZones(); UpdateSave(); };
         foreach (var (el, col) in new (FrameworkElement, int)[] { (z.Mark, 0), (z.Name, 1), (money, 2), (z.Hours, 3), (remove, 4) })
@@ -192,7 +193,7 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         ZonesBar.Set(parts, rest);
     }
 
-    private static string Money2(double v) => L.En ? PowerCost.Show(v) : PowerCost.Show(v) + Nb + "₽";
+    private static string Money2(double v) => PowerCost.Show(v) + Nb + cur;
 
     private void Box_TextChanged(object sender, TextChangedEventArgs e) { if (!loading) { UpdateSave(); ShowZones(); } }
 
@@ -208,7 +209,7 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         double tariff = double.NaN;
         if (tariffText.Length > 0 && !PowerCost.TryParseTariff(tariffText, out tariff))
         {
-            ShowResult(L.T("Тариф не понят: впишите число от 0,1 до 100, например 6,43."), true);
+            ShowResult(L.T("Тариф не понят: впишите число, например 6,43."), true);
             TariffBox.Focus();
             return;
         }
@@ -221,7 +222,7 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
                 string zoneName = PowerCost.CleanName(z.Name.Text);
                 if (zoneName.Length == 0) { Stop(z.Name, L.T("Впишите название зоны, например «Ночь» или «Пик».")); return; }
                 if (parsed.Any(x => x.Name == zoneName)) { Stop(z.Name, L.F("Название «{0}» уже занято: у каждой зоны должно быть своё.", zoneName)); return; }
-                if (!PowerCost.TryParseTariff(z.Price.Text, out double price)) { Stop(z.Price, L.F("Цена зоны «{0}» не понята: впишите число от 0,1 до 100.", zoneName)); return; }
+                if (!PowerCost.TryParseTariff(z.Price.Text, out double price)) { Stop(z.Price, L.F("Цена зоны «{0}» не понята: впишите число, например 6,43.", zoneName)); return; }
                 if (!PowerCost.TryParseHours(z.Hours.Text, out var hours)) { Stop(z.Hours, L.F("Часы зоны «{0}» не поняты: впишите, например, 23–7 или 7:30–10, 17–21.", zoneName)); return; }
                 parsed.Add(new TariffZone { Name = zoneName, Price = price, Hours = hours });
             }
@@ -256,7 +257,7 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         Blueprint.BlueprintLabels.Apply();
         LoadSaved();
         ShowResult(double.IsNaN(tariff) ? L.T("Тариф убран: расход показывается только в киловатт-часах.")
-                   : (parsed.Count == 0 ? L.F("Сохранено: {0} ₽ за кВт·ч", PowerCost.Show(tariff))
+                   : (parsed.Count == 0 ? L.F("Сохранено: {0} за кВт·ч", Money2(tariff))
                       : L.F("Сохранено: {0}", string.Join(", ", parsed.Select(z => z.Name + " " + Money2(z.Price)).Append(PowerCost.TariffName + " " + Money2(tariff)))))
                      + (monitor > 0 ? L.F(", монитор {0:0} Вт.", monitor) : L.T(", без монитора.")), false);
         Recalc();
@@ -293,10 +294,10 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         // ---- вывод
         if (r.HasForecast && r.HasTariff)
             State.Text = gameMonth > 0
-                ? L.F("Около {0} ₽ в месяц, из них на игры — {1} ₽.", PowerCost.Money(r.RubDay * 30), PowerCost.Money(g.RubPerDay * 30))
-                : L.F("Около {0} ₽ в месяц. Игр за эти дни не было.", PowerCost.Money(r.RubDay * 30));
+                ? L.F("Около {0} в месяц, из них на игры — {1}.", Money(r.RubDay * 30), Money(g.RubPerDay * 30))
+                : L.F("Около {0} в месяц. Игр за эти дни не было.", Money(r.RubDay * 30));
         else if (r.HasForecast)
-            State.Text = L.F("Около {0} кВт·ч в месяц. Впишите тариф, чтобы перевести это в рубли.", PowerCost.Kwh(month));
+            State.Text = L.F("Около {0} кВт·ч в месяц. Впишите тариф, чтобы перевести это в деньги.", PowerCost.Kwh(month));
         else if (r.Games.Any(x => !double.IsNaN(x.TotalW)))
             State.Text = L.T("Расход по играм уже виден, а прогноз на месяц появится, когда наберётся статистика за день.");
         else
@@ -305,7 +306,7 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         // Пилюля: какой тариф взят для рублей.
         Pill.Visibility = Visibility.Visible;
         Pill.Kind = r.HasTariff ? PkKind.Good : PkKind.Warn;
-        Pill.Text = r.HasTariff && r.HasZones ? L.F("тариф по времени суток · {0}", Fmt.Plural(r.Zones.Count, "зона", "зоны", "зон")) : r.HasTariff ? L.F("тариф {0} ₽ за кВт·ч", PowerCost.Show(PowerCost.Tariff(host.Settings))) : L.T("тариф не вписан");
+        Pill.Text = r.HasTariff && r.HasZones ? L.F("тариф по времени суток · {0}", Fmt.Plural(r.Zones.Count, "зона", "зоны", "зон")) : r.HasTariff ? L.F("тариф {0} за кВт·ч", Money2(PowerCost.Tariff(host.Settings))) : L.T("тариф не вписан");
 
         // ---- сутки, неделя, месяц
         ForecastBody.Visibility = r.HasForecast ? Visibility.Visible : Visibility.Collapsed;
@@ -386,11 +387,39 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         RefreshNow();
     }
 
-    /// <summary>Знак валюты: рубль — только по-русски; по-английски тариф в валюте пользователя, сумма без знака.</summary>
-    private static string Currency => L.En ? "" : "₽";
+    /// <summary>Знак выбранной валюты (раздел «Тариф» → «Валюта»).</summary>
+    private static string cur = "₽";
 
-    /// <summary>«1 240 ₽» по-русски, «1,240» по-английски.</summary>
-    private static string Money(double v) => L.En ? PowerCost.Money(v) : PowerCost.Money(v) + Nb + "₽";
+    /// <summary>«1 240 ₽», «1 240 ֏», «1,240 $».</summary>
+    private static string Money(double v) => PowerCost.Money(v) + Nb + cur;
+
+    /// <summary>Список валют и подписи со знаком валюты.</summary>
+    private void FillCurrency()
+    {
+        cur = PowerCost.Symbol(host.Settings);
+        if (CurrencyBox.Items.Count == 0)
+        {
+            ComboLook.Ensure();
+            CurrencyBox.SetResourceReference(StyleProperty, "KeyList");
+            CurrencyBox.Width = 250;
+            foreach (var c in PowerCost.Currencies) CurrencyBox.Items.Add(new ComboBoxItem { Content = c.Symbol + " — " + L.T(c.Name), Tag = c.Iso });
+        }
+        string iso = PowerCost.CurrencyIso(host.Settings);
+        CurrencyBox.SelectedIndex = Array.FindIndex(PowerCost.Currencies, c => c.Iso == iso);
+        TariffUnit.Text = L.F("{0} за кВт·ч", cur);
+        ModeRubHead.Text = L.F("{0} в месяц", cur);
+        GameRubHead.Text = L.F("{0} за час игры", cur);
+    }
+
+    private void CurrencyBox_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (loading || host == null || CurrencyBox.SelectedItem is not ComboBoxItem it) return;
+        host.Settings.Set(PowerCost.KCurrency, (string)it.Tag);
+        host.Settings.Save();
+        FillCurrency();
+        LoadSaved();
+        Recalc();
+    }
 
     private static string KwhUnit => L.Pick(" кВт·ч", " kWh");
 

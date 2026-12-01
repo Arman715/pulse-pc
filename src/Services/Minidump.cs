@@ -191,6 +191,23 @@ public static class Minidump
     /// <summary>
     /// Малые дампы за последние days дней, новые первыми (не больше max). admin = false — папку прочитать нельзя.
     /// </summary>
+    /// <summary>
+    /// Разобранные дампы по пути, размеру и времени файла: дамп после записи не меняется, а «Диагностика» и проверка драйверов
+    /// спрашивают одни и те же файлы много раз — каждый раз читать до 20 файлов не нужно (разбор Михаила, P-15).
+    /// Ошибка доступа не запоминается: с правами администратора файл прочитается.
+    /// </summary>
+    private static readonly Dictionary<(string, long, DateTime), MinidumpInfo> parsed = new();
+
+    private static MinidumpInfo Cached(FileInfo f)
+    {
+        var key = (f.FullName.ToLowerInvariant(), f.Length, f.LastWriteTimeUtc);
+        lock (parsed) if (parsed.TryGetValue(key, out var hit)) return hit;
+        var info = Read(f.FullName);
+        if (info.Error != L.T("нужны права администратора"))
+            lock (parsed) { if (parsed.Count > 64) parsed.Clear(); parsed[key] = info; }
+        return info;
+    }
+
     public static List<MinidumpInfo> Recent(int days, int max, out bool denied)
     {
         denied = false;
@@ -203,7 +220,7 @@ public static class Minidump
                 .OrderByDescending(f => f.LastWriteTime).Take(max).ToList();
             foreach (var f in files)
             {
-                var info = Read(f.FullName);
+                var info = Cached(f);
                 if (info.Error == L.T("нужны права администратора")) denied = true;
                 list.Add(info);
             }

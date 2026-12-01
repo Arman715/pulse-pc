@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Win32;
 using PulsePC.Panels;
 
@@ -128,8 +129,10 @@ public static class GameFinder
         lock (Gate)
         {
             // Найденные по поведению раньше, чем программа узнала, что это не игра (Razer Cortex до 1.6), тоже не показываются.
+            // Найденные поиском (кэш прошлых версий: Overwolf, Wallpaper Engine, Malwarebytes) — по названию и папке.
             var list = scanned.Concat(behavior).Where(g => !IsRejected(g.Source == "behavior" ? g.Exe : g.Dir)
-                                                         && !(g.Source == "behavior" && NotGameReason(g.Exe) != null)).ToList();
+                                                         && !(g.Source == "behavior" && NotGameReason(g.Exe) != null)
+                                                         && NotGameFound(g) == null).ToList();
             return list.Select(Copy).ToList();
         }
     }
@@ -373,7 +376,7 @@ public static class GameFinder
         "Dedicated Server", "Unreal Engine", "Booster", "Overlay", "Anti-Cheat", "AntiCheat", "Vanguard", "EasyAntiCheat", "BattlEye",
         "Epic Games", "Epic Online", "GOG Galaxy", "Wallpaper Engine", "Lossless Scaling", "VTube Studio", "Soundpad", "Overwolf", "Parsec",
         "Moonlight", "GeForce", "NVIDIA", "Radeon", "Afterburner", "RivaTuner", "3DMark", "Benchmark", "Unity Hub", "Blender", "Godot",
-        "Пульс ПК", "Pulse PC",
+        "Пульс ПК", "Pulse PC", "Remote Mouse", "Mouse Remote", "Remote Play", "Remote Desktop",
     };
     private static readonly string[] NotGameTitlesExact = { "Steam", "Battle.net", "EA app", "EA", "Origin", "Medal", "Sunshine", "Rockstar Games Launcher" };
 
@@ -544,6 +547,7 @@ public static class GameFinder
 
         public void AddFound(FoundGame g)
         {
+            if (NotGameFound(g) != null) return;
             // Папка, внутри которой уже найдена игра (или наоборот), — одна игра.
             if (Found.Any(f => Inside(g.Dir, f.Dir) || Inside(f.Dir, g.Dir))) return;
             Found.Add(g);
@@ -804,6 +808,9 @@ public static class GameFinder
         // Программы производителей железа и «ускорители игр»: окно на весь экран и нагрузка на видеокарту, но это не игры (1.6: Razer Cortex).
         "razercortex", "razer cortex", "razer synapse", "razersynapse", "razer central", "msiafterburner", "msi center", "armourycrate",
         "lghub", "steelseriesgg", "icue", "nzxt cam", "ngenuity", "rtss", "gamebar", "xboxgamebar",
+        // 1.6: Overwolf рисует окна своими процессами, антивирусы и пульты для мыши с телефона.
+        "overwolfbrowser", "overwolfhelper", "overwolfhelper64", "overwolflauncher", "wallpaperservice32", "wallpaperservice64", "webwallpaper32",
+        "mbam", "mbamtray", "mbamservice", "malwarebytes", "avp", "avpui", "egui", "ekrn", "avastui", "avgui", "msmpeng", "remotemouse", "remote mouse",
     };
 
     /// <summary>Папки программ производителей мыши, клавиатуры, гарнитуры и платы: всё, что запущено оттуда, — не игра.</summary>
@@ -812,6 +819,46 @@ public static class GameFinder
         @"\Razer\", @"\Razer Chroma SDK\", @"\Logitech\", @"\LGHUB\", @"\SteelSeries\", @"\Corsair\", @"\NZXT CAM\", @"\HyperX\",
         @"\MSI\MSI Center\", @"\MSI Afterburner\", @"\ASUS\ARMOURY CRATE", @"\RivaTuner Statistics Server\",
     };
+
+    /// <summary>Папки программ, которые не игры, хотя внутри есть признаки игры (движок, Chromium, крупный .exe).</summary>
+    private static readonly string[] NotGameFolders =
+    {
+        @"\Overwolf\", @"\wallpaper_engine\", @"\Wallpaper Engine\", @"\Malwarebytes\", @"\Remote Mouse\", @"\RemoteMouse\",
+        @"\Kaspersky Lab\", @"\ESET\", @"\Avast Software\", @"\AVG\", @"\Avira\", @"\Bitdefender\", @"\Norton\", @"\McAfee\", @"\Dr.Web\",
+        @"\Windows Defender\", @"\Microsoft Defender\",
+    };
+
+    /// <summary>Программы, которые поиск по диску принимал за игры (у них движок, Chromium или крупный .exe).</summary>
+    private static readonly string[] NotGameApps =
+    {
+        "Wallpaper Engine", "wallpaper_engine", "Overwolf", "Lossless Scaling", "VTube Studio", "Soundpad", "Parsec", "Moonlight",
+        "Afterburner", "RivaTuner", "Remote Mouse", "Mouse Remote", "Remote Play", "Remote Desktop", "3DMark", "Пульс ПК", "Pulse PC",
+    };
+
+    private static readonly Regex SecurityTitle = new(
+        @"(?<![\p{L}\d])(" + string.Join("|", ProgramsList.SecurityParts.Select(s => Regex.Escape(s.Trim()))) + @")(?![\p{L}\d])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Найденное поиском (запись программы или папка на диске) — не игра: лаунчер, антивирус, Overwolf, обои, пульт для мыши.
+    /// Антивирусы — по целому слову, чтобы «Hard Reset» не принять за ESET.
+    /// </summary>
+    public static string NotGameFound(FoundGame g)
+    {
+        if (g == null || g.Source == "behavior") return null;
+        string title = g.Title ?? "";
+        // Запись магазина — по общему списку (лаунчеры, SDK, драйверы). Папка на диске — только по названиям известных программ:
+        // общий список отбросил бы и игры («Driver: San Francisco», игры на Godot).
+        if (g.Source == "store" ? NotGameTitle(title) : NotGameApps.Any(t => title.Contains(t, StringComparison.OrdinalIgnoreCase)))
+            return "лаунчер, служба или инструмент";
+        if (SecurityTitle.IsMatch(title)) return "антивирус";
+        string path = (g.Dir ?? "").TrimEnd('\\') + "\\";
+        string exe = g.Exe ?? "";
+        if (NotGameFolders.Any(f => path.Contains(f, StringComparison.OrdinalIgnoreCase) || exe.Contains(f, StringComparison.OrdinalIgnoreCase))) return "папка программы, а не игры";
+        if (VendorToolFolders.Any(f => path.Contains(f, StringComparison.OrdinalIgnoreCase) || exe.Contains(f, StringComparison.OrdinalIgnoreCase))) return "программа производителя устройств";
+        if (exe != "" && NotGameProcesses.Contains(Path.GetFileNameWithoutExtension(exe))) return "в списке «не игр»";
+        return null;
+    }
 
     /// <summary>Причина, по которой процесс не может быть игрой по поведению, или null.</summary>
     public static string NotGameReason(string path)
@@ -825,6 +872,7 @@ public static class GameFinder
         if (path.StartsWith(win, StringComparison.OrdinalIgnoreCase)) return "файл Windows";
         if (path.Contains(@"\WindowsApps\Microsoft.", StringComparison.OrdinalIgnoreCase)) return "приложение Windows";
         if (VendorToolFolders.Any(f => path.Contains(f, StringComparison.OrdinalIgnoreCase))) return "программа производителя устройств";
+        if (NotGameFolders.Any(f => path.Contains(f, StringComparison.OrdinalIgnoreCase))) return "папка программы, а не игры";
         lock (Gate) if (IsRejected(path)) return "отмечено «Это не игра»";
         return null;
     }
@@ -867,6 +915,12 @@ public static class GameFinder
         public double Seconds => seconds;
     }
 
+    /// <summary>
+    /// Впереди полноэкранная программа, которая может оказаться игрой (поиск по поведению её проверяет): пока это так,
+    /// показания видеокарты снимаются часто, как при открытом окне.
+    /// </summary>
+    public static volatile bool FullscreenCandidate;
+
     private static void BehaviorLoop()
     {
         var tracker = new BehaviorTracker();
@@ -875,6 +929,7 @@ public static class GameFinder
         while (true)
         {
             Thread.Sleep(step * 1000);
+            FullscreenCandidate = false;
             try
             {
                 if (!BehaviorOn || GameHooks.InGame || host?.Live().Recording == true) { tracker.Reset(); prev.Clear(); continue; }
@@ -882,6 +937,11 @@ public static class GameFinder
                 if (fg.Pid == 0) { tracker.Step(0, null, false, false, DateTime.Now, step); prev.Clear(); continue; }
                 string path = ProcessPath(fg.Pid);
                 if (NotGameReason(path) != null || GameDetector.LooksLikeGame(path)) { tracker.Reset(); prev.Clear(); continue; }
+                // Впереди полноэкранная незнакомая программа: загрузка видеокарты нужна свежая (окно ставит частый опрос — Metrics.Interest).
+                FullscreenCandidate = true;
+                // Видеокарта в целом загружена меньше порога — процесс тем более: «GPU Engine» всех процессов не читается (разбор Михаила, P-06).
+                double total = host?.Live().GpuLoad ?? double.NaN;
+                if (!double.IsNaN(total) && total < 15) { tracker.Step(fg.Pid, path, true, false, DateTime.Now, step); prev.Clear(); continue; }
                 // Игра с античитом уровня ядра (осторожный режим): «GPU Engine» по её процессу не опрашивается — только общая загрузка.
                 double load = AntiCheat.KernelByFolder(path) ? double.NaN : ProcessGpuLoad(fg.Pid, prev);
                 // Нет счётчиков по процессам — по общей загрузке видеокарты (строже: её могли дать и другие программы).
@@ -1021,6 +1081,20 @@ public static class GameFinder
         var fails = new List<string>();
         var lines = new List<string>();
         void Check(string what, bool ok) { if (!ok) fails.Add(what); }
+
+        // --- не игры среди найденного поиском (жалобы на 1.5.0)
+        FoundGame Fg(string title, string dir, string exe) => new() { Title = title, Dir = dir, Exe = Path.Combine(dir, exe), Source = "disk" };
+        Check("Malwarebytes — не игра", NotGameFound(Fg("Malwarebytes version 5.11.0.233", @"C:\Program Files\Malwarebytes\Anti-Malware", "mbam.exe")) != null);
+        Check("Overwolf — не игра", NotGameFound(Fg("Overwolf", @"C:\Program Files (x86)\Overwolf", "OverwolfBrowser.exe")) != null);
+        Check("Overwolf по папке — не игра", NotGameFound(Fg("0.270.0.12", @"C:\Program Files (x86)\Overwolf\0.270.0.12", "OverwolfBrowser.exe")) != null);
+        Check("Wallpaper Engine — не игра", NotGameFound(Fg("wallpaper_engine", @"D:\SteamLibrary\steamapps\common\wallpaper_engine", "wallpaper32.exe")) != null);
+        Check("Mouse Remote Play — не игра", NotGameFound(Fg("Mouse Remote Play", @"C:\Program Files\Mouse Remote Play", "MouseRemotePlay.exe")) != null);
+        Check("Kaspersky — не игра", NotGameFound(Fg("Kaspersky Free", @"C:\Program Files (x86)\Kaspersky Lab\Kaspersky 21.3", "avpui.exe")) != null);
+        Check("Driver San Francisco на диске — игра", NotGameFound(Fg("Driver San Francisco", @"D:\Games\Driver San Francisco", "Driver.exe")) == null);
+        Check("Hard Reset — игра (не ESET)", NotGameFound(Fg("Hard Reset Redux", @"D:\Games\Hard Reset Redux", "HardReset.exe")) == null);
+        Check("Avatar — игра (не Avast)", NotGameFound(Fg("Avatar Frontiers of Pandora", @"D:\Games\Avatar", "afop.exe")) == null);
+        Check("Norton в названии игры не мешает целому слову", NotGameFound(Fg("Nortonville", @"D:\Games\Nortonville", "nv.exe")) == null);
+        Check("Overwolf по процессу — не игра", NotGameReason(@"C:\Program Files (x86)\Overwolf\0.270.0.12\OverwolfBrowser.exe") != null);
 
         // --- подставное дерево
         string tmp = Path.Combine(Path.GetTempPath(), "PulsePC-gf-test-" + Guid.NewGuid().ToString("N"));
