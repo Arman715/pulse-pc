@@ -161,6 +161,10 @@ the page file, startup apps, a panel on your phone over the home network and a b
 
 Like the app? Give it a ⭐ on GitHub — it helps other players find it.
 
+## Support the project
+
+Pulse PC is free — no ads, no subscriptions, no paid features. If it helps you, you can support development on Boosty: https://boosty.to/pulsepc.official
+
 ## Installation
 
 1. Download `PulsePC-Setup-<version>.exe` from the [latest release](https://github.com/Arman715/pulse-pc/releases/latest).
@@ -176,6 +180,7 @@ What to do next is in the **[user guide](docs/guide.en.md)**: the first launch, 
 
 ## Scanned by antivirus engines
 
+<!-- TODO 1.6.0: заменить хеш VirusTotal после сборки выпуска -->
 The 1.5.0 installer was scanned on VirusTotal: **no antivirus engine found a threat** — [open the report](https://www.virustotal.com/gui/file/1933a3b8bbfa4cb3788fdfbc756eab515b4a77d8ea13cf932c262e659169b1bc).
 
 You can check that you have exactly the same file in a second. In PowerShell, in the folder with the downloaded installer:
