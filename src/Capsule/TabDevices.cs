@@ -30,6 +30,8 @@ internal sealed class TabDevices : ICapsuleTab
     internal static Func<bool?> NightSource = NightLight.IsOn;
     /// <summary>Яркость мониторов (медленно, только из фона) и запись значения (очередь «последнее побеждает»).</summary>
     internal static Func<IReadOnlyList<MonitorBrightness.Item>> BrightnessSource = MonitorBrightness.Read;
+    /// <summary>Последняя известная яркость без обращения к мониторам (подменяется в проверках и снимках).</summary>
+    internal static Func<IReadOnlyList<MonitorBrightness.Item>> CachedBrightness = MonitorBrightness.Cached;
     internal static Action<string, int> BrightnessWrite = MonitorBrightness.Request;
     /// <summary>Включить или выключить HDR на экране (в фоне): (получилось, текст ошибки).</summary>
     internal static Func<string, bool, (bool Ok, string Message)> HdrSetFn = DisplayCheck.SetHdr;
@@ -140,7 +142,7 @@ internal sealed class TabDevices : ICapsuleTab
         host = h; w = win; K = win.Look;
         built = false; chargeSig = screensSig = ""; ticks = 0; rateBusy = 0; hdrBusy = 0; soundBusy = 0; screensBusy = false;
         lastScreens = null;
-        lock (bright) bright.Clear();
+        lock (bright) { bright.Clear(); foreach (var i in CachedBrightness()) bright[i.Key] = i; }   // ползунок сразу, свежее значение — следом
         hdrNote.Clear(); hdrHold.Clear();
 
         // Две колонки в один ряд, вровень по верху: слева «Заряд» и под ним «Если пропал звук», справа (шире) «Мониторы».
@@ -169,13 +171,19 @@ internal sealed class TabDevices : ICapsuleTab
     }
 
     /// <summary>Яркость читается в фоне (DDC/CI медленный); когда готова — строки мониторов перерисовываются с ползунками.</summary>
-    private void LoadBrightness()
+    private void LoadBrightness(int again = 1)
     {
         var d = monList.Dispatcher;
         Task.Run(() => { try { return BrightnessSource(); } catch (Exception ex) { Log.Info("капсула: яркость — " + ex.Message); return null; } })
             .ContinueWith(t => d.BeginInvoke(() =>
             {
-                if (!built || !t.IsCompletedSuccessfully || t.Result == null || t.Result.Count == 0) return;
+                if (!built) return;
+                if (!t.IsCompletedSuccessfully || t.Result == null || t.Result.Count == 0)
+                {
+                    // Монитор не ответил сразу (DDC/CI бывает занят) — ещё раз через 3 с, пока вкладка открыта.
+                    if (again > 0) Task.Delay(3000).ContinueWith(_ => d.BeginInvoke(() => { if (built) LoadBrightness(again - 1); }));
+                    return;
+                }
                 lock (bright) { bright.Clear(); foreach (var i in t.Result) bright[i.Key] = i; }
                 if (lastScreens != null && rateBusy == 0 && hdrBusy == 0) ShowScreens(lastScreens);
             }));

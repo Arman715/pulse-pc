@@ -69,7 +69,7 @@ public static class Capsule
         Host = h;
         h.Ui(() =>
         {
-            try { window = new CapsuleWindow(h); window.Start(); }
+            try { window = new CapsuleWindow(h); window.Start(); MonitorBrightness.Warm(); }
             catch (Exception ex) { window = null; Log.Error("капсула: окно не создалось", ex); }
         });
     }

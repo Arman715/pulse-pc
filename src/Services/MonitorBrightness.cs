@@ -66,6 +66,15 @@ public static class MonitorBrightness
     private static readonly object CacheGate = new();
     private static Dictionary<string, Item> cache = new();
 
+    /// <summary>Последняя прочитанная яркость (без обращения к мониторам) — чтобы ползунок был виден сразу, пока идёт новое чтение.</summary>
+    public static IReadOnlyList<Item> Cached() { lock (CacheGate) return cache.Values.ToList(); }
+
+    /// <summary>
+    /// Одно чтение в фоне через 20 с после запуска (капсула включена): DDC/CI отвечает секунду-две, и без этого ползунок яркости
+    /// появлялся во вкладке «Устройства» с задержкой (замечание владельца 01.12.2026). Дальше значение обновляется при открытии вкладки.
+    /// </summary>
+    public static void Warm() => Task.Delay(20000).ContinueWith(_ => { try { Read(); } catch { } });
+
     private delegate bool MonitorEnumProc(IntPtr monitor, IntPtr dc, IntPtr rect, IntPtr data);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -135,7 +144,14 @@ public static class MonitorBrightness
                 {
                     foreach (var p in phys)
                     {
-                        if (!GetMonitorBrightness(p.Handle, out uint min, out uint cur, out uint max) || max <= min) continue;
+                        // DDC/CI капризен: монитор отвечает не с первого раза (занят, только что проснулся или сменил частоту) — до трёх попыток.
+                        uint min = 0, cur = 0, max = 0; bool ok = false;
+                        for (int attempt = 0; attempt < 3 && !ok; attempt++)
+                        {
+                            if (attempt > 0) System.Threading.Thread.Sleep(120);
+                            ok = GetMonitorBrightness(p.Handle, out min, out cur, out max) && max > min;
+                        }
+                        if (!ok) { Log.Info("яркость: " + device + " не ответил по DDC/CI (3 попытки)"); continue; }
                         result.Add(new Item(keys.TryGetValue(device, out var k) ? k : device, device, (int)min, (int)max, (int)Math.Clamp(cur, min, max)));
                         break;   // у «зеркальных» экранов физических мониторов несколько — берём первый, отвечающий по DDC/CI
                     }
