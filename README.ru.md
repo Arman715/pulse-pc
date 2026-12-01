@@ -4,14 +4,13 @@
   <img src="docs/v16/ru/hero.jpg" alt="Пульс ПК 1.6 — ваш игровой ПК: измерить, понять, исправить" width="100%">
 </p>
 
-<!-- TODO 1.6.0: заменить хеш и версию в бейдже VirusTotal после сборки выпуска -->
 <p align="center">
   <a href="https://github.com/Arman715/pulse-pc/releases/latest"><img src="https://img.shields.io/github/v/release/Arman715/pulse-pc?label=версия&color=C23B22&style=flat-square" alt="версия"></a>
   <a href="https://github.com/Arman715/pulse-pc/releases"><img src="https://img.shields.io/github/downloads/Arman715/pulse-pc/total?label=скачиваний&color=1A1917&style=flat-square" alt="скачиваний"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%C2%B7%2011-45423C?style=flat-square" alt="Windows 10 · 11">
   <img src="https://img.shields.io/badge/цена-бесплатно-6F6A60?style=flat-square" alt="бесплатно">
   <a href="LICENSE"><img src="https://img.shields.io/badge/код-открыт%20%C2%B7%20GPL--3.0-1A1917?style=flat-square" alt="GPL-3.0"></a>
-  <a href="https://www.virustotal.com/gui/file/1933a3b8bbfa4cb3788fdfbc756eab515b4a77d8ea13cf932c262e659169b1bc"><img src="https://img.shields.io/badge/VirusTotal-0%20%D1%81%D1%80%D0%B0%D0%B1%D0%B0%D1%82%D1%8B%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9%20%C2%B7%201.5.0-3D6B3A?style=flat-square&logo=virustotal&logoColor=white" alt="VirusTotal: 0 срабатываний"></a>
+  <a href="https://www.virustotal.com/gui/file/b89176faf4d4727bbf6cad1e89663f2d91be46f74114259c73e81757d4aa9cfc"><img src="https://img.shields.io/badge/VirusTotal-0%20%D1%81%D1%80%D0%B0%D0%B1%D0%B0%D1%82%D1%8B%D0%B2%D0%B0%D0%BD%D0%B8%D0%B9%20%C2%B7%201.6.0-3D6B3A?style=flat-square&logo=virustotal&logoColor=white" alt="VirusTotal: 0 срабатываний"></a>
 </p>
 
 <h3 align="center">
@@ -193,16 +192,15 @@
 
 ## Проверено антивирусами
 
-<!-- TODO 1.6.0: заменить хеш VirusTotal после сборки выпуска -->
-Установщик версии 1.5.0 проверен на VirusTotal: **ни один антивирус не нашёл угроз** — [открыть отчёт](https://www.virustotal.com/gui/file/1933a3b8bbfa4cb3788fdfbc756eab515b4a77d8ea13cf932c262e659169b1bc).
+Установщик версии 1.6.0 проверен на VirusTotal: **ни один антивирус не нашёл угроз** — [открыть отчёт](https://www.virustotal.com/gui/file/b89176faf4d4727bbf6cad1e89663f2d91be46f74114259c73e81757d4aa9cfc).
 
 Убедиться, что у вас тот же самый файл, можно за секунду. В PowerShell, в папке со скачанным установщиком:
 
 ```powershell
-Get-FileHash .\PulsePC-Setup-1.5.0.exe
+Get-FileHash .\PulsePC-Setup-1.6.0.exe
 ```
 
-Сумма должна совпасть с отчётом VirusTotal и с файлом `.sha256` в выпуске: `1933a3b8bbfa4cb3788fdfbc756eab515b4a77d8ea13cf932c262e659169b1bc`.
+Сумма должна совпасть с отчётом VirusTotal и с файлом `.sha256` в выпуске: `b89176faf4d4727bbf6cad1e89663f2d91be46f74114259c73e81757d4aa9cfc`.
 
 Что ещё говорит в пользу программы:
 

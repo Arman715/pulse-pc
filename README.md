@@ -4,14 +4,13 @@
   <img src="docs/v16/en/hero.jpg" alt="Pulse PC 1.6 — your gaming PC: measure, understand, fix" width="100%">
 </p>
 
-<!-- TODO 1.6.0: заменить хеш и версию в бейдже VirusTotal после сборки выпуска -->
 <p align="center">
   <a href="https://github.com/Arman715/pulse-pc/releases/latest"><img src="https://img.shields.io/github/v/release/Arman715/pulse-pc?label=version&color=C23B22&style=flat-square" alt="version"></a>
   <a href="https://github.com/Arman715/pulse-pc/releases"><img src="https://img.shields.io/github/downloads/Arman715/pulse-pc/total?label=downloads&color=1A1917&style=flat-square" alt="downloads"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%C2%B7%2011-45423C?style=flat-square" alt="Windows 10 · 11">
   <img src="https://img.shields.io/badge/price-free-6F6A60?style=flat-square" alt="free">
   <a href="LICENSE"><img src="https://img.shields.io/badge/code-open%20%C2%B7%20GPL--3.0-1A1917?style=flat-square" alt="GPL-3.0"></a>
-  <a href="https://www.virustotal.com/gui/file/1933a3b8bbfa4cb3788fdfbc756eab515b4a77d8ea13cf932c262e659169b1bc"><img src="https://img.shields.io/badge/VirusTotal-0%20detections%20%C2%B7%201.5.0-3D6B3A?style=flat-square&logo=virustotal&logoColor=white" alt="VirusTotal: 0 detections"></a>
+  <a href="https://www.virustotal.com/gui/file/b89176faf4d4727bbf6cad1e89663f2d91be46f74114259c73e81757d4aa9cfc"><img src="https://img.shields.io/badge/VirusTotal-0%20detections%20%C2%B7%201.6.0-3D6B3A?style=flat-square&logo=virustotal&logoColor=white" alt="VirusTotal: 0 detections"></a>
 </p>
 
 <h3 align="center">
@@ -193,16 +192,15 @@ What to do next is in the **[user guide](docs/guide.en.md)**: the first launch, 
 
 ## Scanned by antivirus engines
 
-<!-- TODO 1.6.0: заменить хеш VirusTotal после сборки выпуска -->
-The 1.5.0 installer was scanned on VirusTotal: **no antivirus engine found a threat** — [open the report](https://www.virustotal.com/gui/file/1933a3b8bbfa4cb3788fdfbc756eab515b4a77d8ea13cf932c262e659169b1bc).
+The 1.6.0 installer was scanned on VirusTotal: **no antivirus engine found a threat** — [open the report](https://www.virustotal.com/gui/file/b89176faf4d4727bbf6cad1e89663f2d91be46f74114259c73e81757d4aa9cfc).
 
 You can check that you have exactly the same file in a second. In PowerShell, in the folder with the downloaded installer:
 
 ```powershell
-Get-FileHash .\PulsePC-Setup-1.5.0.exe
+Get-FileHash .\PulsePC-Setup-1.6.0.exe
 ```
 
-The hash must match the VirusTotal report and the `.sha256` file in the release: `1933a3b8bbfa4cb3788fdfbc756eab515b4a77d8ea13cf932c262e659169b1bc`.
+The hash must match the VirusTotal report and the `.sha256` file in the release: `b89176faf4d4727bbf6cad1e89663f2d91be46f74114259c73e81757d4aa9cfc`.
 
 What else speaks for the app:
 
