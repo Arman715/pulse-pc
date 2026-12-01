@@ -1,12 +1,10 @@
 <p align="right"><b>English</b>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="README.ru.md">Русский</a></p>
 
 <p align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/v15/en/dark/hero.png">
-  <img src="docs/v15/en/light/hero.png" alt="Pulse PC — your gaming PC: measure, understand, fix" width="100%">
-</picture>
+  <img src="docs/v16/en/hero.jpg" alt="Pulse PC 1.6 — your gaming PC: measure, understand, fix" width="100%">
 </p>
 
+<!-- TODO 1.6.0: заменить хеш и версию в бейдже VirusTotal после сборки выпуска -->
 <p align="center">
   <a href="https://github.com/Arman715/pulse-pc/releases/latest"><img src="https://img.shields.io/github/v/release/Arman715/pulse-pc?label=version&color=C23B22&style=flat-square" alt="version"></a>
   <a href="https://github.com/Arman715/pulse-pc/releases"><img src="https://img.shields.io/github/downloads/Arman715/pulse-pc/total?label=downloads&color=1A1917&style=flat-square" alt="downloads"></a>
@@ -30,6 +28,8 @@
   <a href="https://www.youtube.com/@pulsepc-w7d">YouTube</a>
   &nbsp;&nbsp;·&nbsp;&nbsp;
   <a href="https://www.tiktok.com/@pulse.pc6">TikTok</a>
+  &nbsp;&nbsp;·&nbsp;&nbsp;
+  <a href="https://boosty.to/pulsepc.official">❤&nbsp;Support on Boosty</a>
 </h3>
 
 <p align="center">
@@ -40,19 +40,31 @@
 
 <br>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/v15/en/dark/new.png">
-  <img src="docs/v15/en/light/new.png" alt="New in 1.5: in-game overlay, device battery, a report after every game" width="100%">
-</picture>
+## What's new in 1.6
 
-**New in 1.6:** four looks — Arcade, Sakura, Volcano and Orbit; **Lighting** with a 3D preview and scenarios (at startup, by temperature, at night, in games);
-**Drivers** — what is newer in the official Microsoft, NVIDIA, Intel and AMD catalogs, links only, nothing is installed; a customizable overlay; CPU temperature from MSI Afterburner;
-an honest 1% low with frame generation; a "more FPS or better picture" choice for each game; about a third less memory used.
+The biggest update so far. Real screenshots, dark theme.
 
-**Added in 1.5:** cautious mode for games with a strict anti-cheat (VALORANT, Call of Duty, Genshin Impact and others) — frame and game-server recording is off there;
+<img src="docs/v16/en/overview.jpg" alt="Overview tab" width="100%">
+
+<table>
+<tr><td width="50%" valign="top"><img src="docs/v16/en/capsule.jpg" alt="Capsule" width="100%"><br><b>Capsule</b><br>A strip at the top edge of the screen: notifications, music, Steam downloads and long tasks. It hides in games and in full-screen windows. Six tabs: real Wi‑Fi and Bluetooth switches, per-app volume, recent games, monitor brightness and HDR, system charts and "Silence".</td><td width="50%" valign="top"><img src="docs/v16/en/phone.jpg" alt="Phone, rebuilt" width="100%"><br><b>Phone panel</b><br>A tile panel in portrait and landscape, over encrypted Wi‑Fi or a USB cable: touchpad and keyboard, task manager, files, shared clipboard, OBS. Layout and permissions are separate for each phone. <b>Android app 1.3.2</b> connects by itself and has a "Turn on the computer" button.</td></tr>
+<tr><td colspan="2" valign="top"><img src="docs/v16/en/styles.jpg" alt="Four looks: Arcade, Sakura, Volcano, Orbit" width="100%"><br><b>Four looks</b><br>Each has its own window and its own picture of your computer on <b>Overview</b>.</td></tr>
+<tr><td width="50%" valign="top"><img src="docs/v16/en/lighting.jpg" alt="Lighting" width="100%"><br><b>Lighting</b><br>Effects and color for MSI boards, HyperX mice, Corsair VOID headsets, Logitech and other brands — with scenarios and a way back to the previous lighting.</td><td width="50%" valign="top"><img src="docs/v16/en/overlay.jpg" alt="Customizable overlay" width="100%"><br><b>Overlay settings</b><br>Order and set of readings, position, size, your own colors. In games with an anti-cheat it explains why there is no FPS.</td></tr>
+<tr><td width="50%" valign="top"><b>Keys that do nothing in a game</b><br>Mark keys next to the game ones on a keyboard diagram. One shared set and your own for each game; <i>Restore previous</i> with one button.</td><td width="50%" valign="top"><b>Drivers</b><br>What is newer in the official Microsoft, NVIDIA, Intel and AMD catalogs. Links only — the app downloads and installs nothing.</td></tr>
+<tr><td width="50%" valign="top"><b>Scenarios, disk check, cleaning</b><br>At game start: turn off extra screens, raise the monitor refresh rate, keep the screen on. <b>Disk check</b> and cleaning of other drives: Steam shader cache, temporary files, the drive's recycle bin, <i>What takes up space</i>.</td><td width="50%" valign="top"><b>Lighter in idle, kinder to a laptop battery</b><br>In idle the app uses half the processor and memory, and the window opens a third faster. On battery it doesn't raise the power plan, keep the screen on or wake a discrete graphics card.</td></tr>
+</table>
+
+Also in 1.6: the CPU temperature from MSI Afterburner or HWiNFO; an honest 1% low with frame generation; a choice of what the advice aims at — more FPS, balance or picture quality — for each game; <i>Skip the start</i> in the report; app modules you can switch off; time spent in programs; a dead-pixel check. The full list is in the <a href="https://github.com/Arman715/pulse-pc/releases/latest">release notes</a>.
+
+<details>
+<summary><b>Added in 1.5</b></summary>
+<br>
+
+Cautious mode for games with a strict anti-cheat (VALORANT, Call of Duty, Genshin Impact and others) — frame and game-server recording is off there;
 all your games found by themselves — from stores, from folders and by behavior; memory and XMP/EXPO checks with a risk warning, blue screens in plain words,
 WHEA errors and game crashes; Wi‑Fi and ping under load; a **Laptop** section; **Why is it slow right now**; **PC health**; **Installed programs**;
-optional automatic updates and a portable version; every problem from the Windows logs comes with **Details and what to do** — the entries in plain words, a step-by-step plan and a button that opens exactly these entries in Event Viewer.
+optional automatic updates and a portable version; every problem from the Windows logs comes with **Details and what to do**.
+</details>
 
 ## A report after every game
 
@@ -75,27 +87,21 @@ Recording starts by itself when a game starts and stops when it closes. You can 
 <summary><b>See a full report</b></summary>
 <br>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/v15/en/dark/report.png">
-  <img src="docs/v15/en/light/report.png" alt="A full session report" width="760">
-</picture>
+<img src="docs/v16/en/report.jpg" alt="A full session report with the frame time chart" width="100%">
 </details>
 
 ## Overlay and device battery
 
 <table>
 <tr>
-<td width="50%"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/v15/en/dark/overlay.png">
-  <img src="docs/v15/en/light/overlay.png" alt="Overlay settings">
-</picture></td>
+<td width="50%"><img src="docs/v16/en/overlay.jpg" alt="Overlay"></td>
 <td width="50%"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/v15/en/dark/battery.png">
   <img src="docs/v15/en/light/battery.png" alt="Device battery">
 </picture></td>
 </tr>
 <tr>
-<td valign="top"><b>Overlay.</b> A small panel on top of the game: FPS, 1% low, graphics card, CPU, VRAM, ping, time and device battery. It's a separate window, so nothing is injected into the game. Visible in "Borderless" and "Fullscreen windowed" modes; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> hides it.</td>
+<td valign="top"><b>Overlay.</b> A small panel on top of the game: FPS, 1% low, graphics card, CPU, VRAM, ping, time and device battery. In 1.6 you choose the readings, their order, position, size and colors. It's a separate window, so nothing is injected into the game. Visible in "Borderless" and "Fullscreen windowed" modes; <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd> hides it.</td>
 <td valign="top"><b>Device battery.</b> Mice, headsets, keyboards and controllers — Logitech, HyperX, SteelSeries, Corsair, Razer, Xbox, PlayStation, Bluetooth devices and more. The app reads the charge by itself with read-only requests and reminds you before a game if something is about to run out.</td>
 </tr>
 </table>
@@ -150,7 +156,7 @@ The full walkthrough, with pictures and a glossary, is in the **[user guide](doc
 </table>
 
 Also: Windows updates that don't get in the way of games, memory before a game, mouse polling rate, sound, per-game NVIDIA settings,
-the page file, startup apps, a panel on your phone over the home network and a before/after benchmark.
+the page file, startup apps, a tile panel on your phone (Android and iPhone) and a before/after benchmark.
 
 ## Made to fit you
 
