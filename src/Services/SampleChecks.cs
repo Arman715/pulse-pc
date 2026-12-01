@@ -65,7 +65,9 @@ public static class SampleChecks
                         && now.Dips?.Any(d => d.Cause == "gpu-temp-limit") != true);
                 }
                 // PUBG 25.11 23:14: «это было лобби» — 62 FPS в лобби не просадки, а лобби.
-                var pubg = again.FirstOrDefault(x => x.Game.StartsWith("PUBG") && x.Start.ToString("yyyy-MM-dd HH:mm") == "2026-11-25 23:14");
+                // Время записи — по часам владельца (UTC+4): на машине в другом поясе (сборка GitHub — UTC) иначе «образца нет».
+                static string OwnerTime(DateTime t) => t.ToUniversalTime().AddHours(4).ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+                var pubg = again.FirstOrDefault(x => x.Game.StartsWith("PUBG") && OwnerTime(x.Start) == "2026-11-25 23:14");
                 if (pubg != null)
                 {
                     Check("PUBG 25.11: лобби узнано (худший 1 % помечен как набранный в лобби)", pubg.LowInMenus == true);
@@ -74,7 +76,7 @@ public static class SampleChecks
                 else Check("PUBG 25.11 есть среди образцов", false);
 
                 // Ответы владельца 29.11.
-                GameSession At(string game, string start) => again.FirstOrDefault(x => x.Game.StartsWith(game) && x.Start.ToString("yyyy-MM-dd HH:mm") == start);
+                GameSession At(string game, string start) => again.FirstOrDefault(x => x.Game.StartsWith(game) && OwnerTime(x.Start) == start);
                 // «VALORANT 28.11: лагов не было» — 11 пауз за 48 минут и одна на 174,6 с (смена сервера) не перебои связи.
                 if (At("VALORANT", "2026-11-28 21:28") is { } val)
                     Check("VALORANT 28.11: нет «данные от сервера прерывались» (владелец: лагов не было)", !SessionAnalysis.NetTrouble(val), $"{val.NetGaps} пауз, до {val.NetMaxGapSec} с");
