@@ -40,6 +40,10 @@
 
 <br>
 
+> [!IMPORTANT]
+> **Pulse PC needs your support.** The app is free — no ads, no subscriptions, no paid features. Without support, **1.6 may be the last version**.
+> If Pulse PC helps you, please support it on Boosty — any amount helps: **[❤ boosty.to/pulsepc.official](https://boosty.to/pulsepc.official)**
+
 ## What's new in 1.6
 
 The biggest update so far. Real screenshots, dark theme.
@@ -169,7 +173,10 @@ Like the app? Give it a ⭐ on GitHub — it helps other players find it.
 
 ## Support the project
 
-Pulse PC is free — no ads, no subscriptions, no paid features. If it helps you, you can support development on Boosty: https://boosty.to/pulsepc.official
+Pulse PC is free — no ads, no subscriptions, no paid features — and it stays that way: support unlocks nothing, everyone gets the same app.
+But development depends on your support: **without it, version 1.6 may be the last one.** Current goals on Boosty: the **1.7 release** and a **code-signing certificate** (so Windows and antiviruses stop warning during installation).
+
+**[❤ Support Pulse PC on Boosty](https://boosty.to/pulsepc.official)** — any amount helps. Thank you!
 
 ## Installation
 
