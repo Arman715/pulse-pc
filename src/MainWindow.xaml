@@ -910,6 +910,10 @@
                                                 <TextBlock Text="Поделиться отчётом"/>
                                             </StackPanel>
                                         </Button>
+                                        <Button x:Name="BtnOpenGameDir" VerticalAlignment="Center" Margin="8,0,0,0" Padding="10,7"
+                                                Click="BtnOpenGameDir_Click" Visibility="Collapsed" ToolTip="Открыть папку установки игры">
+                                            <Path Style="{StaticResource Icon}" Data="{StaticResource IcoFolder}" Width="14" Height="14"/>
+                                        </Button>
                                     </StackPanel>
                                 </Grid>
                                 <!-- Итог «Поделиться отчётом»: где лежит картинка и «Открыть папку» -->
@@ -1486,6 +1490,29 @@
                                         </Border>
                                     </StackPanel>
                                 </Grid>
+
+                                <!-- Сборка Minecraft (если определена через Prism Launcher) -->
+                                <StackPanel x:Name="SessPackBlock" Visibility="Collapsed">
+                                    <local:SectionHead Title="СБОРКА MINECRAFT"/>
+                                    <Border Style="{StaticResource PkCard}">
+                                        <StackPanel>
+                                            <UniformGrid Columns="3">
+                                                <StackPanel Margin="0,0,12,0">
+                                                    <TextBlock x:Name="SessPackName" Style="{StaticResource RowTitle}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="сборка" Style="{StaticResource Caption}" FontSize="12.5"/>
+                                                </StackPanel>
+                                                <StackPanel Margin="0,0,12,0">
+                                                    <TextBlock x:Name="SessPackVer" Style="{StaticResource RowTitle}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="версия" Style="{StaticResource Caption}" FontSize="12.5"/>
+                                                </StackPanel>
+                                                <StackPanel>
+                                                    <TextBlock x:Name="SessPackLoader" Style="{StaticResource RowTitle}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="загрузчик" Style="{StaticResource Caption}" FontSize="12.5"/>
+                                                </StackPanel>
+                                            </UniformGrid>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
 
                                 <!-- Нагрузка самой программы во время записи -->
                                 <TextBlock x:Name="SessAppLoad" Style="{StaticResource Caption}" FontSize="12.5" Margin="0,24,0,0" MaxWidth="760" HorizontalAlignment="Left" TextWrapping="Wrap" Visibility="Collapsed"/>

@@ -49,9 +49,9 @@ public static class Weekly
         w.Hot = hot.Count > 0;
         double hotMax = w.Hot ? hot.Max(s => s.MaxTemp) : 0;
 
-        foreach (var g in week.GroupBy(s => s.Game).OrderByDescending(g => g.Sum(s => s.Duration.TotalHours)))
+        foreach (var g in week.GroupBy(s => GroupName(s.Game)).OrderByDescending(g => g.Sum(s => s.Duration.TotalHours)))
         {
-            double? fps = WeightedFps(g), before = WeightedFps(prev.Where(s => s.Game == g.Key && g.All(x => (x.Rules >= SessionAnalysis.RecordedRules) == (s.Rules >= SessionAnalysis.RecordedRules))));
+            double? fps = WeightedFps(g), before = WeightedFps(prev.Where(s => GroupName(s.Game) == g.Key && g.All(x => (x.Rules >= SessionAnalysis.RecordedRules) == (s.Rules >= SessionAnalysis.RecordedRules))));
             string change = "";
             System.Windows.Media.Brush ink = Palette.Ink3;
             if (fps > 0 && before > 0)
@@ -84,9 +84,9 @@ public static class Weekly
                     ? L.F("Играли на {0} больше, чем неделей раньше (тогда — {1}).", Hours(Math.Abs(d)), Hours(w.PrevHours))
                     : L.F("Играли на {0} меньше, чем неделей раньше (тогда — {1}).", Hours(Math.Abs(d)), Hours(w.PrevHours)));
         }
-        foreach (var g in week.GroupBy(s => s.Game))
+        foreach (var g in week.GroupBy(s => GroupName(s.Game)))
         {
-            double? fps = WeightedFps(g), before = WeightedFps(prev.Where(s => s.Game == g.Key && g.All(x => (x.Rules >= SessionAnalysis.RecordedRules) == (s.Rules >= SessionAnalysis.RecordedRules))));
+            double? fps = WeightedFps(g), before = WeightedFps(prev.Where(s => GroupName(s.Game) == g.Key && g.All(x => (x.Rules >= SessionAnalysis.RecordedRules) == (s.Rules >= SessionAnalysis.RecordedRules))));
             if (fps > 0 && before > 0 && fps < before * 0.9 && g.Sum(s => s.Duration.TotalHours) >= 0.5 && prev.Where(s => s.Game == g.Key).Sum(s => s.Duration.TotalHours) >= 0.5)
                 w.Notes.Add(L.F("{0}: средний FPS был {1:0}, стал {2:0}. Так бывает от другой карты, обновления или настроек; если ничего не менялось — посмотрите разбор просадок в её сессиях.", g.Key, before, fps));
         }
@@ -108,6 +108,17 @@ public static class Weekly
         double secs = list.Sum(s => s.Duration.TotalSeconds);
         // С генерацией кадров — FPS самой игры: сгенерированные кадры с обычными не сравниваются.
         return secs > 0 ? list.Sum(s => (s.GenFactor >= 1.6 && s.AppFps > 0 ? s.AppFps.Value : s.AvgFps.Value) * s.Duration.TotalSeconds) / secs : null;
+    }
+
+    /// <summary>Разные сборки и версии Minecraft в сводке за неделю считаются одной игрой.</summary>
+    internal static string GroupName(string game)
+    {
+        if (string.IsNullOrEmpty(game)) return "";
+        if (game.Equals("Minecraft", StringComparison.OrdinalIgnoreCase)
+            || game.StartsWith("Minecraft — ", StringComparison.OrdinalIgnoreCase)
+            || game.StartsWith("Minecraft ", StringComparison.OrdinalIgnoreCase))
+            return "Minecraft";
+        return game;
     }
 
     public static string Hours(double h) => h >= 1 ? L.F("{0:0.#} ч", h) : L.F("{0:0} мин", h * 60);

@@ -223,6 +223,7 @@ public static class GameFinder
             }
             // Длинные пути — первыми: игра во вложенной папке другой игры узнаётся своим названием.
             Volatile.Write(ref index, list.OrderByDescending(e => (e.Prefix ?? e.Exact).Length).ToArray());
+            GameDetector.RefreshManifests();
         }
         catch (Exception ex) { Log.Error("поиск игр: список для узнавания", ex); }
     }
@@ -469,9 +470,10 @@ public static class GameFinder
             "helper", "cefprocess", "webhelper", "dotnet", "vulkan", "dxdiag", "notification", "overlay", "server", "editor", "modkit", "sdk",
             "benchmark", "config", "settings", "launcher", "repair", "elevat", "createdump", "uninstall", "dxwnd", "7z", "winrar", "unitycrash",
             "start_protected", "service", "diagnostic", "feedback", "remover", "zfgamebrowser", "quicksfv", "oalinst", "physx_", "directx",
+            "execpubg",
         };
         if (parts.Any(n.Contains)) return true;
-        if (n.EndsWith("_be") || n.EndsWith("_eac") || n.StartsWith("eac") || n.StartsWith("crs-") || n == "unity" || n.StartsWith("ue4prereq")) return true;
+        if (n.EndsWith("_be") || n.EndsWith("_eac") || n.EndsWith("_zk") || n.StartsWith("eac") || n.StartsWith("crs-") || n == "unity" || n.StartsWith("ue4prereq")) return true;
         return false;
     }
 
@@ -739,6 +741,10 @@ public static class GameFinder
             if (l.HasFile("love.dll")) { strong += 2; engine = "LÖVE"; }
             if (l.HasFile("MonoGame.Framework.dll") || l.HasFile("FNA.dll") || l.Any(f => f.StartsWith("Microsoft.Xna.Framework", StringComparison.OrdinalIgnoreCase))) { strong += 2; engine = "XNA / MonoGame"; }
             if (l.HasFile("CrySystem.dll")) { strong += 2; engine = "CryEngine"; }
+            if (l.HasFile("engine2.dll")) { strong += 2; if (engine == "") engine = "Source 2"; }
+            if (l.HasFile("tier0.dll") && l.HasFile("vstdlib.dll")) { strong += 2; if (engine == "") engine = "Source"; }
+            if (l.Any(f => f.StartsWith("lwjgl", StringComparison.OrdinalIgnoreCase) && f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))) { strong += 2; if (engine == "") engine = "Java / LWJGL"; }
+            if (l.HasFile("libcocos2d.dll")) { strong += 2; if (engine == "") engine = "Cocos2d"; }
             if (l.DirSet.Contains("EasyAntiCheat") || l.DirSet.Contains("BattlEye")) strong += 2;
 
             if (l.Any(f => f.StartsWith("bink", StringComparison.OrdinalIgnoreCase) && f.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))) weak++;
@@ -748,7 +754,8 @@ public static class GameFinder
             if (l.Any(f => f.StartsWith("d3dx9_", StringComparison.OrdinalIgnoreCase) || f.StartsWith("d3dx11_", StringComparison.OrdinalIgnoreCase)
                            || f.Equals("xinput1_3.dll", StringComparison.OrdinalIgnoreCase) || f.Equals("XAudio2_7.dll", StringComparison.OrdinalIgnoreCase))) weak++;
             if (l.HasFile("OpenAL32.dll") || l.HasFile("SDL2.dll") || l.HasFile("SDL3.dll")) weak++;
-            if (l.Any(f => f.EndsWith(".pak", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".bsa", StringComparison.OrdinalIgnoreCase)
+            if (l.Any(f => f.EndsWith(".pak", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".ucas", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".utoc", StringComparison.OrdinalIgnoreCase)
+                           || f.EndsWith(".vpk", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".bsa", StringComparison.OrdinalIgnoreCase)
                            || f.EndsWith(".ba2", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".forge", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".rpf", StringComparison.OrdinalIgnoreCase)
                            || f.EndsWith(".pk3", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".wad", StringComparison.OrdinalIgnoreCase))) weak++;
 
@@ -1144,6 +1151,13 @@ public static class GameFinder
             // Папка из записи программы: корень — сама эта папка (так задана InstallLocation).
             var t = new Scanner(() => false).ScanTree(Path.Combine(tmp, @"Games\Repack"), 4, 100);
             Check("папка установки — корень игры", t != null && t.Root == Path.Combine(tmp, @"Games\Repack") && t.Exe.EndsWith("game.exe"));
+
+            // Новые движки: Source 2 и Java/LWJGL.
+            F(@"Extra\S2Game\s2.exe", 500); F(@"Extra\S2Game\engine2.dll");
+            F(@"Extra\LwjglGame\mc.exe", 500); F(@"Extra\LwjglGame\lwjgl64.dll");
+            var s2 = new Scanner(() => false).ScanTree(Path.Combine(tmp, @"Extra\S2Game"), 2, 20);
+            var lw = new Scanner(() => false).ScanTree(Path.Combine(tmp, @"Extra\LwjglGame"), 2, 20);
+            Check("Source 2 и LWJGL", s2?.Engine == "Source 2" && lw?.Engine == "Java / LWJGL");
         }
         catch (Exception ex) { fails.Add("подставное дерево: " + ex.Message); }
         finally { try { Directory.Delete(tmp, true); } catch { } }
