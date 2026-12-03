@@ -18,10 +18,17 @@
 #   .\build-release.ps1 -Out <папка>                                  - сборка без ключа подписи (так собирает GitHub Actions, .github\workflows\build.yml)
 #   .\build-release.ps1 -SignDir <папка>                              - подписать готовую сборку из GitHub Actions (без пересборки): .sig и подпись в update.json
 #
-# Подпись. Закрытый ключ ECDSA P-256 лежит вне репозитория: %USERPROFILE%\.pulsepc\release-signing.key (другое место — -SigningKey).
+# Подпись кода (Authenticode, SignPath Foundation) — в GitHub Actions, в два захода: установщик несёт программу внутри себя,
+# поэтому сначала подписывается программа, из неё собираются установщик и переносная версия, потом подписывается установщик.
+#   .\build-release.ps1 -Out <папка> -AppOnly                         - только программа (шаг 1): её файлы в <папка>, на подпись
+#   .\build-release.ps1 -Out <папка> -AppDir <папка с программой>     - установщик и переносная версия из уже собранной (подписанной) программы
+#   .\build-release.ps1 -Rehash <папка сборки>                        - после подписи установщика: заново .sha256 и sha256 в update.json
+#
+# Подпись обновлений.Закрытый ключ ECDSA P-256 лежит вне репозитория: %USERPROFILE%\.pulsepc\release-signing.key (другое место — -SigningKey).
 # Подписывается текст «PulsePC-Setup\n<версия из 4 частей>\n<sha256 установщика>»; подпись (64 байта r||s, Base64) — в <файл>.sig.
 # Программа новее 1.4.2 без верной подписи не обновляется. Выкладывать в выпуск GitHub все четыре файла: .exe, .exe.sha256, .exe.sig, update.json.
 param([switch]$NoElevate, [string]$Out, [string[]]$Notes, [switch]$NewSigningKey, [string]$SignDir,
+      [switch]$AppOnly, [string]$AppDir, [string]$Rehash,
       [string]$SigningKey = (Join-Path $env:USERPROFILE '.pulsepc\release-signing.key'))
 
 $ErrorActionPreference = 'Stop'
@@ -145,9 +152,31 @@ if ($SignDir) {
     return
 }
 
+# ------------------------------------------------------------------ контрольные суммы после подписи кода
+# Подпись Authenticode меняет файл установщика: его .sha256 и sha256 в update.json считаются заново. Подпись обновления (.sig)
+# делается по сумме — старая к новому файлу не подходит и удаляется (владелец подписывает потом: -SignDir).
+if ($Rehash) {
+    $dir = [IO.Path]::GetFullPath($Rehash)
+    $manifestPath = Join-Path $dir 'update.json'
+    if (-not (Test-Path $manifestPath)) { throw "Нет $manifestPath — это не папка сборки." }
+    $m = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ("$($m.url)" -notmatch '^PulsePC-Setup-[0-9][0-9.]*\.exe$') { throw "Неожиданное имя установщика в update.json: $($m.url)" }
+    $target = Join-Path $dir $m.url
+    $hash = (Get-FileHash $target -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$target.sha256", "$hash  $($m.url)`n", $utf8)
+    Remove-Item "$target.sig" -ErrorAction SilentlyContinue
+    $manifest = [ordered]@{ version = "$($m.version)"; url = "$($m.url)"; sha256 = $hash; date = "$($m.date)"; notes = @($m.notes) }
+    [IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 3), $utf8)
+    Write-Host "Контрольная сумма $($m.url) после подписи: $hash"
+    return
+}
+
 # ------------------------------------------------------------------ сборка
 
-$version = ([xml](Get-Content $proj -Raw -Encoding UTF8)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+if (($AppOnly -or $AppDir) -and -not $Out) { throw '-AppOnly и -AppDir — только вместе с -Out (сборка для GitHub Actions).' }
+if ($AppOnly -and $AppDir) { throw '-AppOnly и -AppDir вместе не используются.' }
+
+$version =([xml](Get-Content $proj -Raw -Encoding UTF8)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
 if (-not $version) { throw 'В PulsePC.csproj не указана версия (<Version>).' }
 $version4 = Version4 $version
 
@@ -199,12 +228,27 @@ function Publish([string]$name, [bool]$extractNatives, [bool]$compress, [string[
 Write-Host "Пульс ПК $version — программа для установки ($mode)…"
 # Без сжатия внутри exe и с готовым кодом: на диске больше (187 вместо 74 МБ), зато в памяти на ~90 МБ меньше и окно открывается
 # на треть быстрее (замер 24.11.2026). Установщик и архив сжаты сами.
-$appOut = Publish 'app' $false $false @()
+if ($AppDir) {
+    # Программа уже собрана (шаг -AppOnly) и подписана — берём её файлы как есть.
+    $appOut = [IO.Path]::GetFullPath($AppDir)
+    if (-not (Test-Path (Join-Path $appOut 'PulsePC.exe'))) { throw "Нет $appOut\PulsePC.exe" }
+    New-Item -ItemType Directory $artifacts -Force | Out-Null      # обычно её создаёт сборка программы, здесь её нет
+    Write-Host "  программа из $appOut"
+} else {
+    $appOut = Publish 'app' $false $false @()
+}
 $appFiles = @(Get-ChildItem $appOut -File | Where-Object { $_.Extension -in '.exe', '.dll' })
 $other = @(Get-ChildItem $appOut -File | Where-Object { $_.Extension -notin '.exe', '.dll' })
 if ($other) { Write-Warning ("В установленную программу не входят файлы: " + ($other.Name -join ', ')) }
 foreach ($f in $appFiles) { if ($f.Name -notmatch '^[A-Za-z0-9._-]+\.(exe|dll)$') { throw "Имя файла $($f.Name) установщик не примет." } }
 Write-Host ("  файлы: " + (($appFiles | ForEach-Object { $_.Name }) -join ', '))
+
+if ($AppOnly) {
+    New-Item -ItemType Directory $Out -Force | Out-Null
+    foreach ($f in $appFiles) { Copy-Item $f.FullName (Join-Path $Out $f.Name) -Force }
+    Write-Host "Программа для подписи: $Out"
+    return
+}
 
 try { Add-Type -AssemblyName System.IO.Compression -ErrorAction Stop } catch { }
 try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop } catch { }

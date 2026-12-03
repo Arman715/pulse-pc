@@ -3,6 +3,12 @@
 #
 # Ключ подписи обновлений сюда не попадает: готовую сборку подписывает владелец у себя (src\publish-release.ps1).
 # The update-signing key never reaches CI: the owner signs the finished build locally (src\publish-release.ps1).
+#
+# Подпись кода (Authenticode): бесплатно от SignPath.io, сертификат SignPath Foundation. Подписывается только сборка выпуска
+# (метка v*) или ручной запуск, и только если в репозитории есть секрет SIGNPATH_API_TOKEN. Два захода: сначала программа
+# (PulsePC.exe), из неё собираются установщик и переносная версия, потом подписывается установщик.
+# Code signing: free code signing provided by SignPath.io, certificate by SignPath Foundation. Only release tags (v*) and
+# manual runs are signed, and only when the SIGNPATH_API_TOKEN secret is set. Pull requests are never signed.
 
 name: Сборка
 
@@ -22,15 +28,24 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Не секрет: номер организации и проекта в SignPath. Политику подписи (test-signing / release-signing) можно
+  # переключить переменной репозитория SIGNPATH_SIGNING_POLICY, не меняя файл.
+  SIGNPATH_ORGANIZATION_ID: aac9d886-4716-49aa-9da0-f6d7b1c1df51
+  SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG || 'pulse-pc' }}
+  SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY || 'test-signing' }}
+
 jobs:
   build:
     runs-on: windows-2025
-    timeout-minutes: 40
+    # Подпись выпуска ждёт одобрения в SignPath — с запасом.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,10 +63,100 @@ jobs:
           if ('${{ github.ref_type }}' -eq 'tag' -and '${{ github.ref_name }}' -ne "v$v") { throw "Метка ${{ github.ref_name }} не совпадает с версией v$v в PulsePC.csproj" }
           "version=$v" >> $env:GITHUB_OUTPUT
 
+      - name: Подписывать ли / sign or not
+        id: sign
+        shell: pwsh
+        env:
+          HAS_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        run: |
+          $on = $env:HAS_TOKEN -eq 'true' -and ('${{ github.ref_type }}' -eq 'tag' -or '${{ github.event_name }}' -eq 'workflow_dispatch')
+          "on=$($on.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if ($on) { "Подпись кода: да ($env:SIGNPATH_SIGNING_POLICY)" } else { 'Подпись кода: нет' }
+
+      # ---------------------------------------------------------------- без подписи кода (PR, main, нет ключа SignPath)
       - name: Сборка / build
+        if: steps.sign.outputs.on != 'true'
         shell: powershell
         run: .\src\build-release.ps1 -Out "$env:RUNNER_TEMP\out"
 
+      # ---------------------------------------------------------------- с подписью кода
+      - name: Программа / app
+        if: steps.sign.outputs.on == 'true'
+        shell: powershell
+        run: .\src\build-release.ps1 -Out "$env:RUNNER_TEMP\app" -AppOnly
+
+      - name: Программа на подпись / app to sign
+        if: steps.sign.outputs.on == 'true'
+        id: app-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-unsigned-${{ steps.ver.outputs.version }}
+          path: ${{ runner.temp }}/app/PulsePC.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Подпись программы / sign app
+        if: steps.sign.outputs.on == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY }}
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.app-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/app-signed
+
+      - name: Установщик и переносная версия / installer and portable
+        if: steps.sign.outputs.on == 'true'
+        shell: powershell
+        run: |
+          $t = $env:RUNNER_TEMP
+          $s = Get-AuthenticodeSignature "$t\app-signed\PulsePC.exe"
+          if (-not $s.SignerCertificate) { throw "PulsePC.exe вернулся без подписи ($($s.Status))" }
+          "PulsePC.exe подписан: $($s.SignerCertificate.Subject)"
+          Copy-Item "$t\app-signed\PulsePC.exe" "$t\app\PulsePC.exe" -Force
+          .\src\build-release.ps1 -Out "$t\out" -AppDir "$t\app"
+
+      - name: Установщик на подпись / installer to sign
+        if: steps.sign.outputs.on == 'true'
+        id: setup-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: setup-unsigned-${{ steps.ver.outputs.version }}
+          path: ${{ runner.temp }}/out/PulsePC-Setup-${{ steps.ver.outputs.version }}.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Подпись установщика / sign installer
+        if: steps.sign.outputs.on == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ env.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ env.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ env.SIGNPATH_SIGNING_POLICY }}
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.setup-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/setup-signed
+
+      - name: Контрольные суммы / checksums
+        if: steps.sign.outputs.on == 'true'
+        shell: powershell
+        run: |
+          $t = $env:RUNNER_TEMP
+          $name = 'PulsePC-Setup-${{ steps.ver.outputs.version }}.exe'
+          $s = Get-AuthenticodeSignature "$t\setup-signed\$name"
+          if (-not $s.SignerCertificate) { throw "Установщик вернулся без подписи ($($s.Status))" }
+          "Установщик подписан: $($s.SignerCertificate.Subject)"
+          Copy-Item "$t\setup-signed\$name" "$t\out\$name" -Force
+          .\src\build-release.ps1 -Rehash "$t\out"
+
+      # ---------------------------------------------------------------- проверка и выдача
       - name: Самопроверка / self-test
         shell: pwsh
         timeout-minutes: 15
