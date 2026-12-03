@@ -65,4 +65,10 @@ public partial class MainWindow
 
     private void UpdateCleanSessions() =>
         BtnCleanSessions.Visibility = sessions.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    private void InitMinSession()
+    {
+        int sec = int.TryParse(settings.Get("sessions.minSec"), out int v) ? Math.Clamp(v, 0, 3600) : 120;
+        SessionRecorder.ConfiguredMinSeconds = sec;
+    }
 }

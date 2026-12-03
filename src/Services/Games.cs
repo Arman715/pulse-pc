@@ -58,6 +58,17 @@ public static class GameLibrary
         return games.OrderByDescending(g => g.LastPlayed).ThenBy(g => g.Title).ToList();
     }
 
+    /// <summary>Быстрые источники с манифестами/реестром (Steam, Riot, Astrum, Epic) для точных названий в <see cref="GameDetector"/>.</summary>
+    internal static List<GameEntry> FastStoreGames()
+    {
+        var games = new List<GameEntry>();
+        try { games.AddRange(Steam()); } catch { }
+        try { AddRiot(games); } catch { }
+        try { AddAstrum(games); } catch { }
+        try { AddEpic(games); } catch { }
+        return games;
+    }
+
     /// <summary>Папки, которые уже знают магазины: поиск на дисках их не обходит (игры там уже в списке).</summary>
     public static List<string> StoreFolders()
     {
@@ -390,27 +401,98 @@ public static class GameLibrary
     }
 
     // ------------------------------------------------------------------ Minecraft
-    // Сама игра — Java в папке .minecraft (её запись узнаёт GameDetector); в список для запуска — лаунчер: TLauncher,
-    // классический Minecraft Launcher или приложение из Microsoft Store.
+    // Сама игра — Java в папке .minecraft или инстансе Prism Launcher (её узнаёт GameDetector); в список для запуска — лаунчер:
+    // Prism Launcher, TLauncher, классический Minecraft Launcher или приложение из Microsoft Store.
     private static void AddMinecraft(List<GameEntry> games)
     {
-        string mc = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), ".minecraft");
-        if (!Directory.Exists(mc) || Known(games, "Minecraft")) return;
+        if (Known(games, "Minecraft")) return;
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string x86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), x64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+
+        string prismExe = FindPrismLauncherExe(localApp, x64, x86);
+        string prismData = Path.Combine(appData, "PrismLauncher");
+        string prismInstances = Path.Combine(prismData, "instances");
+        if (prismExe != null && !Directory.Exists(prismInstances))
+        {
+            string portableInstances = Path.Combine(Path.GetDirectoryName(prismExe) ?? "", "instances");
+            if (Directory.Exists(portableInstances)) prismInstances = portableInstances;
+        }
+        bool hasPrism = prismExe != null || HasPrismInstances(prismInstances);
+        if (hasPrism)
+        {
+            string target = prismExe ?? (Directory.Exists(prismInstances) ? prismInstances : prismData);
+            string dir = Directory.Exists(prismInstances) ? prismInstances : Path.GetDirectoryName(target);
+            games.Add(new GameEntry { Title = "Minecraft", Caption = "Prism Launcher", Target = target, InstallDir = dir, Source = "minecraft" });
+            return;
+        }
+
+        string mc = Path.Combine(appData, ".minecraft");
+        if (!Directory.Exists(mc)) return;
         string exe = new[] { Path.Combine(mc, "TLauncher.exe"), Path.Combine(x86, "Minecraft Launcher", "MinecraftLauncher.exe"), Path.Combine(x64, "Minecraft Launcher", "MinecraftLauncher.exe") }
             .FirstOrDefault(File.Exists);
-        string target = exe, caption = exe == null ? null : exe.EndsWith("TLauncher.exe", StringComparison.OrdinalIgnoreCase) ? "TLauncher" : "Minecraft Launcher";
-        if (target == null)
+        string mcTarget = exe, caption = exe == null ? null : exe.EndsWith("TLauncher.exe", StringComparison.OrdinalIgnoreCase) ? "TLauncher" : "Minecraft Launcher";
+        if (mcTarget == null)
         {
             using var store = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages");
             if (store?.GetSubKeyNames().Any(n => n.StartsWith("Microsoft.4297127D64EC6_", StringComparison.OrdinalIgnoreCase)) == true)
             {
-                target = @"shell:AppsFolder\Microsoft.4297127D64EC6_8wekyb3d8bbwe!Minecraft";
+                mcTarget = @"shell:AppsFolder\Microsoft.4297127D64EC6_8wekyb3d8bbwe!Minecraft";
                 caption = "Minecraft Launcher";
             }
         }
-        if (target == null) return;
-        games.Add(new GameEntry { Title = "Minecraft", Caption = caption, Target = target, InstallDir = mc, Source = "minecraft" });
+        if (mcTarget == null) return;
+        games.Add(new GameEntry { Title = "Minecraft", Caption = caption, Target = mcTarget, InstallDir = mc, Source = "minecraft" });
+    }
+
+    private static bool HasPrismInstances(string instancesDir)
+    {
+        if (string.IsNullOrEmpty(instancesDir) || !Directory.Exists(instancesDir)) return false;
+        try
+        {
+            return Directory.EnumerateDirectories(instancesDir)
+                .Any(d => !Path.GetFileName(d).StartsWith("_", StringComparison.Ordinal)
+                          && (File.Exists(Path.Combine(d, "instance.cfg")) || Directory.Exists(Path.Combine(d, ".minecraft")) || Directory.Exists(Path.Combine(d, "minecraft"))));
+        }
+        catch { return false; }
+    }
+
+    private static string FindPrismLauncherExe(string localApp, string x64, string x86)
+    {
+        string[] candidates =
+        {
+            Path.Combine(localApp, "Programs", "PrismLauncher", "prismlauncher.exe"),
+            Path.Combine(x64, "PrismLauncher", "prismlauncher.exe"),
+            Path.Combine(x86, "PrismLauncher", "prismlauncher.exe"),
+        };
+        string found = candidates.FirstOrDefault(File.Exists);
+        if (found != null) return found;
+
+        foreach (var (hive, view) in new[] { (RegistryHive.CurrentUser, RegistryView.Registry64), (RegistryHive.LocalMachine, RegistryView.Registry64), (RegistryHive.LocalMachine, RegistryView.Registry32) })
+        {
+            try
+            {
+                using var baseKey = RegistryKey.OpenBaseKey(hive, view);
+                using var uninstall = baseKey.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall");
+                if (uninstall == null) continue;
+                foreach (string name in uninstall.GetSubKeyNames())
+                {
+                    using var k = uninstall.OpenSubKey(name);
+                    string disp = k?.GetValue("DisplayName") as string ?? "";
+                    if (!disp.Contains("Prism Launcher", StringComparison.OrdinalIgnoreCase) && !name.Contains("PrismLauncher", StringComparison.OrdinalIgnoreCase)) continue;
+                    string loc = k?.GetValue("InstallLocation") as string;
+                    if (!string.IsNullOrEmpty(loc))
+                    {
+                        string p = Path.Combine(loc.Trim('"'), "prismlauncher.exe");
+                        if (File.Exists(p)) return p;
+                    }
+                    string icon = (k?.GetValue("DisplayIcon") as string)?.Split(',')[0].Trim().Trim('"');
+                    if (!string.IsNullOrEmpty(icon) && icon.EndsWith("prismlauncher.exe", StringComparison.OrdinalIgnoreCase) && File.Exists(icon)) return icon;
+                }
+            }
+            catch { }
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------ вручную, найденные в фоне

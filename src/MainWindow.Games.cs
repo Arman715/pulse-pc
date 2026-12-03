@@ -16,6 +16,7 @@ public partial class MainWindow
         settings.CustomGames ??= new();
         GameDetector.SetCustom(settings.CustomGames);
         CautiousMode.UseSettings(settings);      // осторожный режим: ручной выбор и найденные античиты (MainWindow.Cautious.cs)
+        InitMinSession();
         HookGameFinder();
         RenderCustomGames();
     }
@@ -37,6 +38,7 @@ public partial class MainWindow
         string name = CustomGame.GuessName(exe);
         settings.CustomGames.RemoveAll(g => string.Equals(g.Exe, exe, StringComparison.OrdinalIgnoreCase));
         settings.CustomGames.Add(new CustomGame { Name = name, Exe = exe });
+        settings.SetBool(KeyCustomGamesCollapsed, false);
         settings.Save();
         GameDetector.SetCustom(settings.CustomGames);
         RenderCustomGames();
@@ -83,6 +85,7 @@ public partial class MainWindow
     /// <summary>В невысоком окне добавленные игры показаны не все (верх колонки без прокрутки) — «показать все» раскрывает список.</summary>
     private bool customGamesAll;
     private const int CustomGamesCompact = 2;
+    private const string KeyCustomGamesCollapsed = "ui.customGamesCollapsed";
 
     private void RenderCustomGames()
     {
@@ -102,17 +105,43 @@ public partial class MainWindow
             reject.Click += (_, _) => RejectGame(f.Title, f.Exe, reject);
             rows.Add(GameRow(f.Title, L.F("найдена по поведению · {0}", Path.GetFileName(f.Exe)), f.Exe, reject));
         }
-        bool cut = sessionsCompact && !customGamesAll && rows.Count > CustomGamesCompact + 1;
-        foreach (var row in cut ? rows.Take(CustomGamesCompact) : rows) CustomGamesPanel.Children.Add(row);
-        if (cut || customGamesAll && sessionsCompact && rows.Count > CustomGamesCompact + 1)
+        if (rows.Count > 0)
         {
-            var more = new Button
+            bool collapsed = settings.GetBool(KeyCustomGamesCollapsed, false);
+            var header = new StackPanel { Orientation = Orientation.Horizontal };
+            header.Children.Add(new TextBlock { Text = collapsed ? "▸" : "▾", Style = CustomGamesPanel.TryFindResource("RailGlyph") as Style });
+            header.Children.Add(new TextBlock { Text = L.F("Мои игры ({0})", rows.Count) });
+            var toggle = new Button
             {
-                Style = (Style)FindResource("Link"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 0),
-                Content = cut ? L.F("показать все ({0})", rows.Count) : L.T("свернуть"),
+                Style = CustomGamesPanel.TryFindResource("RailAct") as Style,
+                Content = header,
+                ToolTip = L.T("Скрыть или показать добавленные и найденные игры"),
             };
-            more.Click += (_, _) => { customGamesAll = !customGamesAll; RenderCustomGames(); };
-            CustomGamesPanel.Children.Add(more);
+            toggle.Click += (_, _) =>
+            {
+                settings.SetBool(KeyCustomGamesCollapsed, !collapsed);
+                settings.Save();
+                RenderCustomGames();
+            };
+            CustomGamesPanel.Children.Add(toggle);
+
+            if (!collapsed)
+            {
+                var listPanel = new StackPanel { Margin = new Thickness(18, 0, 0, 4) };
+                bool cut = sessionsCompact && !customGamesAll && rows.Count > CustomGamesCompact + 1;
+                foreach (var row in cut ? rows.Take(CustomGamesCompact) : rows) listPanel.Children.Add(row);
+                if (cut || customGamesAll && sessionsCompact && rows.Count > CustomGamesCompact + 1)
+                {
+                    var more = new Button
+                    {
+                        Style = (Style)FindResource("Link"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 0),
+                        Content = cut ? L.F("показать все ({0})", rows.Count) : L.T("свернуть"),
+                    };
+                    more.Click += (_, _) => { customGamesAll = !customGamesAll; RenderCustomGames(); };
+                    listPanel.Children.Add(more);
+                }
+                CustomGamesPanel.Children.Add(listPanel);
+            }
         }
         if (customNote != null) CustomGamesPanel.Children.Add(customNote);
     }

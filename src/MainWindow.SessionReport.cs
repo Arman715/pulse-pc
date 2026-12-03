@@ -67,6 +67,7 @@ public partial class MainWindow
     private void ShowReport15(GameSession s)
     {
         var same = sessions.Where(x => x.Game == s.Game).OrderByDescending(x => x.Start).ToList();
+        ShowGameDir(s);
         ShowNote(s);
         ShowIgpu(s);
         var v = Trimmed(s);
@@ -76,6 +77,7 @@ public partial class MainWindow
         ShowBackground(s);
         ShowPair(s);
         ShowBest(s, same);
+        ShowPack(s);
         ShowAppLoad(s);
     }
 
@@ -475,6 +477,32 @@ public partial class MainWindow
         BtnBestCompare.Tag = bestReal;
         SessBestRing.Set(r.Best?.Smoothness ?? v.Smoothness, ReferenceEquals(bestReal, s) ? null : v.Smoothness);
         BtnBestCompare.Visibility = bestReal != null && !ReferenceEquals(bestReal, s) && !ReferenceEquals(bestReal, comparePartner) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ================================================================== папка установки и сборка Minecraft
+    private void ShowGameDir(GameSession s)
+    {
+        string dir = !string.IsNullOrWhiteSpace(s.PackDir) && Directory.Exists(s.PackDir) ? s.PackDir
+            : !string.IsNullOrWhiteSpace(s.InstallDir) && Directory.Exists(s.InstallDir) ? s.InstallDir
+            : GameDetector.FindInstallDir(s.Game);
+        bool ok = !string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir);
+        BtnOpenGameDir.Tag = ok ? dir : null;
+        BtnOpenGameDir.Visibility = ok ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BtnOpenGameDir_Click(object sender, RoutedEventArgs e)
+    {
+        if (BtnOpenGameDir.Tag is string dir && Directory.Exists(dir)) GameLibrary.OpenAsUser(dir);
+    }
+
+    private void ShowPack(GameSession s)
+    {
+        bool show = !string.IsNullOrWhiteSpace(s.PackName) || !string.IsNullOrWhiteSpace(s.PackVersion) || !string.IsNullOrWhiteSpace(s.PackLoader);
+        SessPackBlock.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show) return;
+        SessPackName.Text = string.IsNullOrWhiteSpace(s.PackName) ? "—" : s.PackName;
+        SessPackVer.Text = string.IsNullOrWhiteSpace(s.PackVersion) ? "—" : s.PackVersion;
+        SessPackLoader.Text = string.IsNullOrWhiteSpace(s.PackLoader) ? "—" : s.PackLoader;
     }
 
     // ================================================================== нагрузка самой программы

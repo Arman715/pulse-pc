@@ -10,11 +10,6 @@ namespace PulsePC.Services;
 public static class GameDetector
 {
     private static readonly string[] SkipFolders = { "Blender", "Godot Engine", "Steamworks Shared", "SteamVR", "wallpaper_engine" };
-    private static readonly string[] SkipExeParts =
-    {
-        "crash", "launcher", "execpubg", "_be", "_zk", "easyanticheat", "beservice", "start_protected",
-        "webhelper", "cefprocess", "overlay", "updater", "installer", "redist",
-    };
     private static readonly Dictionary<string, string> Pretty = new(StringComparer.OrdinalIgnoreCase)
     {
         ["PUBG"] = "PUBG: BATTLEGROUNDS",
@@ -23,7 +18,127 @@ public static class GameDetector
         ["Car Mechanic Simulator 2027 Demo"] = "Car Mechanic Simulator 2027",
     };
 
+    private sealed record ManifestEntry(string Prefix, string Title);
+    private static ManifestEntry[] manifests = Array.Empty<ManifestEntry>();
+    private static Dictionary<string, string> manifestAliases = new(StringComparer.OrdinalIgnoreCase);
+    private static long manifestsAtMs = -1;
+    private static readonly object manifestGate = new();
+
     private static CustomGame[] custom = Array.Empty<CustomGame>();
+
+    /// <summary>Сбросить кэш названий из манифестов магазинов (обновится при следующем поиске игры).</summary>
+    public static void RefreshManifests() { lock (manifestGate) manifestsAtMs = -1; }
+
+    private static ManifestEntry[] GetManifests()
+    {
+        long now = Environment.TickCount64;
+        long at = Volatile.Read(ref manifestsAtMs);
+        if (at >= 0 && now - at < 300_000) return Volatile.Read(ref manifests);
+        lock (manifestGate)
+        {
+            now = Environment.TickCount64;
+            if (manifestsAtMs >= 0 && now - manifestsAtMs < 300_000) return manifests;
+            var list = new List<ManifestEntry>();
+            var raw = new List<(string Dir, string Title)>();
+            try
+            {
+                foreach (var g in GameLibrary.FastStoreGames())
+                {
+                    string dir = GameLibrary.Norm(g.InstallDir);
+                    if (dir == null || string.IsNullOrWhiteSpace(g.Title) || !CustomGame.FolderUsable(dir)) continue;
+                    list.Add(new ManifestEntry(dir + "\\", g.Title));
+                    raw.Add((dir, g.Title));
+                }
+            }
+            catch { }
+            var arr = list.OrderByDescending(e => e.Prefix.Length).ToArray();
+            Volatile.Write(ref manifests, arr);
+            Volatile.Write(ref manifestAliases, BuildAliases(raw));
+            Volatile.Write(ref manifestsAtMs, now);
+            return arr;
+        }
+    }
+
+    internal static Dictionary<string, string> BuildAliases(IEnumerable<(string Dir, string Title)> entries)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        void Put(string oldName, string title)
+        {
+            if (string.IsNullOrWhiteSpace(oldName) || string.Equals(oldName, title, StringComparison.OrdinalIgnoreCase)) return;
+            if (!map.TryGetValue(oldName, out var existing)) map[oldName] = title;
+            else if (existing != null && !string.Equals(existing, title, StringComparison.OrdinalIgnoreCase)) map[oldName] = null;
+        }
+        foreach (var (dir, title) in entries)
+        {
+            string folder = Path.GetFileName(dir.TrimEnd('\\'));
+            if (string.IsNullOrEmpty(folder)) continue;
+            Put(Name(folder), title);
+            Put(folder, title);
+        }
+        return map;
+    }
+
+    /// <summary>Заменить старое название сессии (из имени папки) на точное название из манифеста магазина, если игра установлена.</summary>
+    internal static string CanonicalTitle(string title)
+    {
+        if (string.IsNullOrEmpty(title)) return title;
+        GetManifests();
+        return Volatile.Read(ref manifestAliases).TryGetValue(title, out var mapped) && mapped != null ? mapped : title;
+    }
+
+    private static Dictionary<string, string> installDirs = new(StringComparer.OrdinalIgnoreCase);
+    private static long installDirsAtMs = -1;
+
+    /// <summary>Папка установки игры по её названию (из быстрых магазинов или найденных игр).</summary>
+    internal static string FindInstallDir(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return null;
+        foreach (var m in GetManifests())
+            if (string.Equals(m.Title, title, StringComparison.OrdinalIgnoreCase))
+            {
+                string d = m.Prefix.TrimEnd('\\');
+                if (Directory.Exists(d)) return d;
+            }
+        long now = Environment.TickCount64;
+        if (installDirsAtMs < 0 || now - installDirsAtMs >= 300_000)
+        {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (var g in GameLibrary.FastStoreGames())
+                    if (!string.IsNullOrWhiteSpace(g.Title) && !string.IsNullOrWhiteSpace(g.InstallDir) && Directory.Exists(g.InstallDir))
+                        map.TryAdd(g.Title, g.InstallDir);
+                foreach (var f in GameFinder.Found())
+                {
+                    string d = f.Source == "behavior" ? Path.GetDirectoryName(f.Exe) : f.Dir;
+                    if (!string.IsNullOrWhiteSpace(f.Title) && !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+                        map.TryAdd(f.Title, d);
+                }
+                foreach (var c in CustomList())
+                {
+                    string d = Path.GetDirectoryName(c.Exe);
+                    if (!string.IsNullOrWhiteSpace(c.Name) && !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
+                        map.TryAdd(c.Name, d);
+                }
+            }
+            catch { }
+            Volatile.Write(ref installDirs, map);
+            Volatile.Write(ref installDirsAtMs, now);
+        }
+        var dirs = Volatile.Read(ref installDirs);
+        if (dirs.TryGetValue(title, out var found) && Directory.Exists(found)) return found;
+        if (title.StartsWith("Minecraft", StringComparison.OrdinalIgnoreCase) && !title.Equals("MinecraftDungeons", StringComparison.OrdinalIgnoreCase)
+            && dirs.TryGetValue("Minecraft", out var mc) && Directory.Exists(mc)) return mc;
+        return null;
+    }
+
+    private static string MatchManifest(string path)
+    {
+        if (string.IsNullOrEmpty(path) || GameFinder.JunkExe(Path.GetFileName(path))) return null;
+        foreach (var m in GetManifests())
+            if (path.StartsWith(m.Prefix, StringComparison.OrdinalIgnoreCase)) return m.Title;
+        return null;
+    }
 
     /// <summary>Игры, добавленные вручную (из настроек). Вызывается при загрузке настроек и после каждого изменения списка.</summary>
     public static void SetCustom(IEnumerable<CustomGame> games) =>
@@ -38,13 +153,13 @@ public static class GameDetector
     public static CustomGame MatchCustom(string path)
     {
         if (string.IsNullOrEmpty(path)) return null;
-        string exe = Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+        string file = Path.GetFileName(path);
         foreach (var g in Volatile.Read(ref custom))
         {
             if (string.Equals(path, g.Exe, StringComparison.OrdinalIgnoreCase)) return g;
             string dir = Path.GetDirectoryName(g.Exe);
             if (string.IsNullOrEmpty(dir) || !CustomGame.FolderUsable(dir)) continue;
-            if (path.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) && !SkipExeParts.Any(exe.Contains)) return g;
+            if (path.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase) && !GameFinder.JunkExe(file)) return g;
         }
         return null;
     }
@@ -83,10 +198,38 @@ public static class GameDetector
                 && !StillRunning(new DetectedGame { Name = "Проверка", Pid = 0 }) && !StillRunning(new DetectedGame { Name = "Проверка", Pid = int.MaxValue - 1 }));
             // Путь своего процесса читается через общий буфер так же, как раньше через StringBuilder.
             Check("путь процесса: свой файл", string.Equals(PathOf(Environment.ProcessId), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase));
+            Check("единый фильтр служебных .exe", MatchCustom(@"D:\Games\MyGame\BugTrap.exe") == null
+                && MatchCustom(@"D:\Games\MyGame\ExecPubg.exe") == null && MatchCustom(@"D:\Games\MyGame\createdump.exe") == null);
+            Check("Minecraft через Prism Launcher и сторонние лаунчеры",
+                GameName(@"Z:\Apps\PrismLauncher\java\bin\javaw.exe", "javaw") == "Minecraft"
+                && GameName(@"Z:\Apps\ModrinthApp\meta\java\bin\java.exe", "java") == "Minecraft");
+            var aliases = BuildAliases(new[]
+            {
+                (@"Z:\Games\steamapps\common\Sample_Game", "Sample: Game"),
+                (@"Z:\Games\steamapps\common\test_title_beta", "Test Title"),
+            });
+            Check("миграция старых названий из папок в названия манифестов",
+                aliases.GetValueOrDefault("Sample Game") == "Sample: Game"
+                && aliases.GetValueOrDefault("test title beta") == "Test Title");
+
+            string prismTmp = Path.Combine(Path.GetTempPath(), "PulsePC-prism-" + Guid.NewGuid().ToString("N")[..8]);
+            try
+            {
+                Directory.CreateDirectory(prismTmp);
+                File.WriteAllText(Path.Combine(prismTmp, "instance.cfg"), "[General]\nname=Ascent\nlastLaunchTime=1791131601694\n");
+                File.WriteAllText(Path.Combine(prismTmp, "mmc-pack.json"),
+                    "{\"components\":[{\"uid\":\"net.minecraft\",\"version\":\"26.2\"},{\"uid\":\"net.fabricmc.fabric-loader\",\"version\":\"0.19.5\"}]}");
+                var info = PrismInstanceDetails(prismTmp, "Minecraft* 26.2");
+                Check("Prism Launcher: сборка, версия и загрузчик из instance.cfg и mmc-pack.json",
+                    info.Title == "Minecraft — Ascent (26.2)" && info.Name == "Ascent" && info.Version == "26.2" && info.Loader == "Fabric 0.19.5" && info.Dir == prismTmp);
+            }
+            finally { try { Directory.Delete(prismTmp, true); } catch { } }
+            Check("Сводка за неделю: сборки Minecraft объединяются, но не MinecraftDungeons",
+                Weekly.GroupName("Minecraft — Ascent (26.2)") == "Minecraft" && Weekly.GroupName("MinecraftDungeons") == "MinecraftDungeons");
         }
         catch (Exception ex) { fails.Add("исключение: " + ex.Message); }
         finally { Volatile.Write(ref custom, saved); }
-        return fails.Count == 0 ? "OK (10 проверок)" : "FAIL: " + string.Join("; ", fails);
+        return fails.Count == 0 ? "OK (15 проверок)" : "FAIL: " + string.Join("; ", fails);
     }
 
     public static List<CustomGame> CustomList() => Volatile.Read(ref custom).Select(g => new CustomGame { Name = g.Name, Exe = g.Exe }).ToList();
@@ -140,18 +283,18 @@ public static class GameDetector
                     if (!string.IsNullOrEmpty(test) && name.Equals(test, StringComparison.OrdinalIgnoreCase))
                         return new DetectedGame { Name = "Тестовая игра", Pid = p.Id };
                     long mem = p.Memory;
-                    // Игры занимают сотни мегабайт: дешёвый отсев до обращения к процессу. Для добавленных вручную порог ниже —
-                    // небольшие и старые игры бывают легче.
-                    // Найденные поиском и по поведению (GameFinder) тоже бывают лёгкими — для них порог такой же.
-                    bool anyCustom = Volatile.Read(ref custom).Length > 0 || GameFinder.HasIndex;
-                    if (mem < (anyCustom ? 60L : 300L) * 1024 * 1024) continue;
+                    // Игры занимают сотни мегабайт: дешёвый отсев до обращения к процессу. Для добавленных вручную и найденных
+                    // игр (включая лёгкие инди/2D-игры из магазинов) порог ниже.
+                    bool lowThreshold = Volatile.Read(ref custom).Length > 0 || GameFinder.HasIndex || Volatile.Read(ref manifests).Length > 0;
+                    if (mem < (lowThreshold ? 60L : 300L) * 1024 * 1024) continue;
                     var key = (p.Id, name);
                     if (!known.TryGetValue(key, out string path)) path = PathOf(p.Id);
                     if (path != null) seen[key] = path;     // не открылся — попробуем в следующий раз
                     string game = MatchCustom(path)?.Name;
-                    if (game == null && mem >= 300L * 1024 * 1024) game = GameName(path, name);
+                    PrismInfo prism = null;
+                    if (game == null && mem >= 60L * 1024 * 1024) game = MatchManifest(path) ?? GameName(path, name, p.Id, out prism);
                     game ??= GameFinder.Match(path, mem);     // GOG, Ubisoft, Xbox, EA, Battle.net…, игры на дисках и найденные по поведению
-                    if (game != null && mem > bestMem) { best = new DetectedGame { Name = game, Pid = p.Id, Path = path }; bestMem = mem; }
+                    if (game != null && mem > bestMem) { best = new DetectedGame { Name = game, Pid = p.Id, Path = path, Prism = prism }; bestMem = mem; }
                 }
             }
             catch { }
@@ -163,7 +306,8 @@ public static class GameDetector
     }
 
     /// <summary>Файл похож на игру (лежит в библиотеке Steam, Epic, Riot и т.д.) — такие не предлагается закрывать.</summary>
-    public static bool LooksLikeGame(string path) => MatchCustom(path) != null || GameName(path, Path.GetFileNameWithoutExtension(path ?? "")) != null
+    public static bool LooksLikeGame(string path) => MatchCustom(path) != null || MatchManifest(path) != null
+                                                     || GameName(path, Path.GetFileNameWithoutExtension(path ?? "")) != null
                                                      || GameFinder.Match(path, long.MaxValue) != null;
 
     /// <summary>Запущена ли сейчас программа из этой папки (игра перезаписывает свои настройки при выходе).</summary>
@@ -186,11 +330,16 @@ public static class GameDetector
         return false;
     }
 
-    private static string GameName(string path, string exe)
+    public sealed record PrismInfo(string Name, string Version, string Loader, string Dir, string Title);
+
+    private static string GameName(string path, string exe, int pid = 0) => GameName(path, exe, pid, out _);
+
+    private static string GameName(string path, string exe, int pid, out PrismInfo prism)
     {
+        prism = null;
         if (string.IsNullOrEmpty(path)) return null;
         string lowerExe = exe.ToLowerInvariant();
-        if (SkipExeParts.Any(lowerExe.Contains)) return null;
+        if (GameFinder.JunkExe(exe)) return null;
 
         string folder = FolderAfter(path, @"\steamapps\common\");
         if (folder != null) return SkipFolders.Contains(folder, StringComparer.OrdinalIgnoreCase) ? null : Name(folder);
@@ -207,8 +356,238 @@ public static class GameDetector
             if (folder != null) return Name(folder);
         }
 
-        if (lowerExe == "javaw" && Has(path, ".minecraft")) return "Minecraft";
+        if (lowerExe is "javaw" or "java")
+        {
+            string winTitle = pid > 0 ? MinecraftWindowTitle(pid) : null;
+            bool isMcPath = Has(path, ".minecraft") || Has(path, @"\PrismLauncher\") || Has(path, @"\ModrinthApp\") || Has(path, @"\ATLauncher\")
+                            || Has(path, @"\MultiMC\") || Has(path, @"\TLauncher\") || Has(path, @"\CurseForge\");
+            if (isMcPath || winTitle != null)
+            {
+                if (pid > 0 && Has(path, @"\PrismLauncher\"))
+                {
+                    prism = PrismInfoForPid(pid, winTitle, path);
+                    return prism?.Title ?? "Minecraft";
+                }
+                return "Minecraft";
+            }
+        }
         return null;
+    }
+
+    private static readonly Dictionary<int, (long StartTicks, PrismInfo Info)> prismPidCache = new();
+    private static readonly object prismCacheGate = new();
+
+    private static PrismInfo PrismInfoForPid(int pid, string winTitle, string exePath)
+    {
+        long startTicks = ProcessStartTicks(pid);
+        lock (prismCacheGate)
+        {
+            if (prismPidCache.TryGetValue(pid, out var cached) && cached.StartTicks == startTicks)
+                return cached.Info;
+        }
+        PrismInfo info = null;
+        try
+        {
+            if (startTicks > 0)
+            {
+                var start = DateTimeOffset.FromFileTime(startTicks);
+                string instDir = FindActivePrismInstance(start, exePath);
+                if (instDir != null) info = PrismInstanceDetails(instDir, winTitle);
+            }
+        }
+        catch { }
+        lock (prismCacheGate)
+        {
+            if (prismPidCache.Count > 64) prismPidCache.Clear();
+            prismPidCache[pid] = (startTicks, info);
+        }
+        return info;
+    }
+
+    private static string PrismInstancesDir(string exePath = null)
+    {
+        if (!string.IsNullOrEmpty(exePath))
+        {
+            int idx = exePath.IndexOf(@"\PrismLauncher\", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                string portable = Path.Combine(exePath[..(idx + @"\PrismLauncher".Length)], "instances");
+                if (Directory.Exists(portable)) return portable;
+            }
+        }
+        string appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PrismLauncher");
+        string cfg = Path.Combine(appData, "prismlauncher.cfg");
+        try
+        {
+            if (File.Exists(cfg))
+            {
+                foreach (string line in File.ReadLines(cfg))
+                {
+                    if (line.StartsWith("InstancesDir=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string dir = line["InstancesDir=".Length..].Trim().Trim('"').Replace('/', '\\');
+                        if (Directory.Exists(dir)) return dir;
+                    }
+                }
+            }
+        }
+        catch { }
+        string def = Path.Combine(appData, "instances");
+        return Directory.Exists(def) ? def : null;
+    }
+
+    private static string FindActivePrismInstance(DateTimeOffset procStart, string exePath = null)
+    {
+        string root = PrismInstancesDir(exePath);
+        if (root == null) return null;
+        long procMs = procStart.ToUnixTimeMilliseconds();
+        string bestByLaunch = null; long bestDiff = 60_000;
+        string bestByLog = null; DateTime bestLogTime = DateTime.MinValue;
+
+        foreach (string dir in Directory.EnumerateDirectories(root))
+        {
+            string folder = Path.GetFileName(dir);
+            if (folder.StartsWith("_", StringComparison.Ordinal) || folder.StartsWith(".", StringComparison.Ordinal)) continue;
+            string cfg = Path.Combine(dir, "instance.cfg");
+            if (File.Exists(cfg))
+            {
+                try
+                {
+                    foreach (string line in File.ReadLines(cfg))
+                    {
+                        if (line.StartsWith("lastLaunchTime=", StringComparison.OrdinalIgnoreCase)
+                            && long.TryParse(line["lastLaunchTime=".Length..].Trim(), out long ms))
+                        {
+                            long diff = Math.Abs(procMs - ms);
+                            if (diff <= bestDiff) { bestDiff = diff; bestByLaunch = dir; }
+                            break;
+                        }
+                    }
+                }
+                catch { }
+            }
+            foreach (string sub in new[] { ".minecraft", "minecraft" })
+            {
+                string log = Path.Combine(dir, sub, "logs", "latest.log");
+                if (!File.Exists(log)) continue;
+                try
+                {
+                    DateTime wt = File.GetLastWriteTimeUtc(log);
+                    if (wt >= procStart.UtcDateTime.AddSeconds(-10) && wt > bestLogTime) { bestLogTime = wt; bestByLog = dir; }
+                }
+                catch { }
+            }
+        }
+        return bestByLaunch ?? bestByLog;
+    }
+
+    internal static PrismInfo PrismInstanceDetails(string instanceDir, string winTitle)
+    {
+        string name = null;
+        string cfg = Path.Combine(instanceDir, "instance.cfg");
+        if (File.Exists(cfg))
+        {
+            try
+            {
+                foreach (string line in File.ReadLines(cfg))
+                {
+                    if (line.StartsWith("name=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        name = line["name=".Length..].Trim();
+                        break;
+                    }
+                }
+            }
+            catch { }
+        }
+        if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileName(instanceDir.TrimEnd('\\'));
+
+        string version = null, loader = null;
+        string pack = Path.Combine(instanceDir, "mmc-pack.json");
+        if (File.Exists(pack))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(pack));
+                if (doc.RootElement.TryGetProperty("components", out var comps) && comps.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var c in comps.EnumerateArray())
+                    {
+                        string uid = c.TryGetProperty("uid", out var u) ? u.GetString() : null;
+                        string ver = c.TryGetProperty("version", out var v) && v.GetString() is { Length: > 0 } vs ? vs
+                            : c.TryGetProperty("cachedVersion", out var cv) && cv.GetString() is { Length: > 0 } cvs ? cvs : null;
+                        if (uid == "net.minecraft") version ??= ver;
+                        else
+                        {
+                            string lName = uid switch
+                            {
+                                "net.neoforged" => "NeoForge",
+                                "net.minecraftforge" => "Forge",
+                                "net.fabricmc.fabric-loader" => "Fabric",
+                                "org.quiltmc.quilt-loader" => "Quilt",
+                                "com.mumfrey.liteloader" => "LiteLoader",
+                                _ => null,
+                            };
+                            if (lName != null && loader == null) loader = ver != null ? $"{lName} {ver}" : lName;
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+        if (string.IsNullOrWhiteSpace(version) && !string.IsNullOrWhiteSpace(winTitle))
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(winTitle, @"Minecraft\*?\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[\w.]+)?)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (m.Success) version = m.Groups[1].Value;
+        }
+        loader ??= "Vanilla";
+
+        string title = "Minecraft";
+        if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(version))
+        {
+            if (string.Equals(name, version, StringComparison.OrdinalIgnoreCase)) title = $"Minecraft {version}";
+            else if (name.Contains(version, StringComparison.OrdinalIgnoreCase)) title = $"Minecraft — {name}";
+            else title = $"Minecraft — {name} ({version})";
+        }
+        else if (!string.IsNullOrWhiteSpace(name)) title = $"Minecraft — {name}";
+        else if (!string.IsNullOrWhiteSpace(version)) title = $"Minecraft {version}";
+
+        return new PrismInfo(name ?? "", version ?? "", loader, instanceDir, title);
+    }
+
+    internal static string PrismInstanceTitle(string instanceDir, string winTitle) =>
+        PrismInstanceDetails(instanceDir, winTitle).Title;
+
+    private static string MinecraftWindowTitle(int pid)
+    {
+        string found = null;
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd)) return true;
+            GetWindowThreadProcessId(hwnd, out int winPid);
+            if (winPid != pid) return true;
+            var sb = new StringBuilder(256);
+            if (GetWindowText(hwnd, sb, sb.Capacity) <= 0) return true;
+            string title = sb.ToString();
+            if (title.StartsWith("Minecraft", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("Lunar Client", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("Badlion Client", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("Feather Client", StringComparison.OrdinalIgnoreCase))
+            {
+                found = title;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    private static long ProcessStartTicks(int pid)
+    {
+        IntPtr h = OpenProcess(0x1000, false, pid);
+        if (h == IntPtr.Zero) return 0;
+        try { return GetProcessTimes(h, out long create, out _, out _, out _) ? create : 0; }
+        finally { CloseHandle(h); }
     }
 
     private static bool Has(string path, string part) => path.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0;
@@ -240,7 +619,13 @@ public static class GameDetector
         finally { CloseHandle(h); }
     }
 
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder text, int maxCount);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetProcessTimes(IntPtr h, out long creation, out long exit, out long kernel, out long user);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr h, int flags, [Out] char[] name, ref int size);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetExitCodeProcess(IntPtr h, out uint code);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
@@ -307,6 +692,8 @@ public class DetectedGame
     public int Pid;
     /// <summary>Файл процесса игры (прочитан с минимальными правами; null — не прочитался).</summary>
     public string Path;
+    /// <summary>Сведения о сборке Minecraft из Prism Launcher (если определена).</summary>
+    public GameDetector.PrismInfo Prism;
 }
 
 /// <summary>Итог одной игровой сессии.</summary>
@@ -444,6 +831,14 @@ public class GameSession
     /// <summary>Итог без первых минут (с версии 1.6): для «Не учитывать начало» в отчёте.</summary>
     public List<SessionHead> Heads { get; set; }
 
+    /// <summary>Сборка Minecraft (Prism Launcher): название, версия игры, загрузчик, папка инстанса.</summary>
+    public string PackName { get; set; }
+    public string PackVersion { get; set; }
+    public string PackLoader { get; set; }
+    public string PackDir { get; set; }
+    /// <summary>Папка установки игры (записывается при старте или находится по названию).</summary>
+    public string InstallDir { get; set; }
+
     /// <summary>Этот объект — вид сессии без начала (SessionTrim): сколько минут не учтено, оценка ли это и какая сессия на самом деле.</summary>
     [JsonIgnore] public int TrimMinutes { get; set; }
     [JsonIgnore] public bool TrimEstimate { get; set; }
@@ -527,8 +922,10 @@ public sealed class SessionRecorder
     /// <summary>Сессия закончилась и сохранена. Вызывается из фонового потока.</summary>
     public event Action<GameSession> Finished;
 
+    internal static int ConfiguredMinSeconds = 120;
+
     private static int MinSeconds =>
-        int.TryParse(Environment.GetEnvironmentVariable("PULSEPC_TEST_MINSEC"), out int s) ? s : 120;
+        int.TryParse(Environment.GetEnvironmentVariable("PULSEPC_TEST_MINSEC"), out int s) ? s : Math.Clamp(ConfiguredMinSeconds, 0, 3600);
 
     /// <summary>
     /// В этой игре кадры не записываются: осторожный режим (античит уровня ядра или выбор человека) — см. <see cref="CautiousMode"/>.
@@ -539,6 +936,7 @@ public sealed class SessionRecorder
     /// <summary>Решение для идущей записи: осторожный режим или полная запись.</summary>
     private CautiousDecision cautious;
     private string gamePath;
+    private GameDetector.PrismInfo packInfo;
 
     /// <summary>Такт записи. sample — показания процессора, памяти и диска; FPS и видеокарту рекордер дописывает сам.</summary>
     public void Update(DetectedGame detected, SessionSample sample, GpuSample gpuSample, NetMonitor net)
@@ -584,6 +982,11 @@ public sealed class SessionRecorder
         finally { CloseHandle(h); }
     }
 
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder text, int maxCount);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
     [DllImport("kernel32.dll")] private static extern bool GetExitCodeProcess(IntPtr h, out uint code);
     [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
@@ -659,6 +1062,7 @@ public sealed class SessionRecorder
         extraCost.Reset();
         // Осторожный режим (античит уровня ядра или выбор человека): решение — до запуска любой трассировки.
         gamePath = game.Path;
+        packInfo = game.Prism;
         Metrics.GameDrive = gamePath is { Length: > 2 } && gamePath[1] == ':' ? char.ToUpperInvariant(gamePath[0]) : '\0';
         cautious = CautiousMode.For(game.Name, game.Path);
         CautiousMode.SetCurrent(cautious, game.Pid);
@@ -817,9 +1221,11 @@ public sealed class SessionRecorder
             Cautious = cautious?.Cautious, CautiousBy = cautious?.By, FramesFrom = framesFrom,
             Pagefile = SessionAnalysis.HasPagefile(),
             AntiCheat = cautious?.AntiCheat?.Name, AntiCheatKernel = cautious?.AntiCheat?.Kernel,
+            PackName = packInfo?.Name, PackVersion = packInfo?.Version, PackLoader = packInfo?.Loader, PackDir = packInfo?.Dir,
+            InstallDir = packInfo?.Dir ?? GameDetector.FindInstallDir(CurrentGame) ?? (string.IsNullOrEmpty(gamePath) ? null : Path.GetDirectoryName(gamePath)),
         };
         bool wasCautious = cautious?.Cautious == true;
-        cautious = null; gamePath = null;
+        cautious = null; gamePath = null; packInfo = null;
         CautiousMode.SetCurrent(null, 0);
         var activity = procs; var probe = gpuProbe;
         procs = null; gpuProbe = null;
@@ -1189,6 +1595,7 @@ public static class SessionStore
         {
             try
             {
+                if (!string.IsNullOrEmpty(s.Game)) s.Game = GameDetector.CanonicalTitle(s.Game);
                 s.Dips?.RemoveAll(d => d == null);
                 s.StutterKinds?.RemoveAll(k => k == null);
                 s.Events?.RemoveAll(e => e == null);
