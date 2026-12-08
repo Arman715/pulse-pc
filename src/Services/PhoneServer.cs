@@ -57,6 +57,17 @@ public static class PhoneServer
         public DateTime RejectedAt;
         /// <summary>Что мешает телефону открыть страницу на стороне Windows (брандмауэр); пусто — помех не видно.</summary>
         public string Firewall = "";
+        /// <summary>
+        /// Совет про брандмауэр — снять «Блокировать все входящие подключения» для всей частной сети. Это не разрешение только для
+        /// Пульс ПК, и строка «Это безопасно: … только для Пульс ПК» под ним была бы неправдой.
+        /// </summary>
+        public bool FirewallShield;
+        /// <summary>Когда другое устройство, которого не было на связи, последний раз достучалось до сервера (соединение не с этого компьютера).</summary>
+        public DateTime LastContact;
+        /// <summary>Когда другое устройство, которого не было на связи, открыло страницу (телефоны, уже открывшие её, и этот компьютер не в счёт).</summary>
+        public DateTime NewDevice;
+        /// <summary>Когда другое устройство последний раз открывало адрес со старым или неверным ключом.</summary>
+        public DateTime WrongKeyAt;
     }
 
     private static readonly object Gate = new();
@@ -71,6 +82,8 @@ public static class PhoneServer
     private static bool keyRenewed;
     private static (IPAddress Address, DateTime At) rejected;
     private static DateTime rejectNotified;
+    /// <summary>Проверка «телефон не достучался»: последнее соединение с другого устройства и последний адрес со старым ключом (Ticks).</summary>
+    private static long contactTicks, wrongKeyTicks;
 
     /// <summary>Состояние изменилось (вызывается из фонового потока).</summary>
     public static event Action Changed;
@@ -170,7 +183,8 @@ public static class PhoneServer
         lock (Gate)
         {
             var s = new State { Enabled = Enabled, Test = test.Address != null, Adapter = adapterText, Problem = problem, KeyRenewed = keyRenewed, WiredOnly = wiredOnly,
-                                Rejected = rejected.Address?.ToString() ?? "", RejectedAt = rejected.At, Firewall = firewallText ?? "" };
+                                Rejected = rejected.Address?.ToString() ?? "", RejectedAt = rejected.At, Firewall = firewallText ?? "", FirewallShield = firewallShield,
+                                LastContact = new DateTime(Interlocked.Read(ref contactTicks)), WrongKeyAt = new DateTime(Interlocked.Read(ref wrongKeyTicks)) };
             if (current != null)
             {
                 s.Running = true;
@@ -178,6 +192,7 @@ public static class PhoneServer
                 s.TlsPort = current.TlsPort;
                 s.Fingerprint = current.TlsPort > 0 ? PanelTls.Fingerprint : "";
                 (s.Devices, s.LastRequest) = current.Clients();
+                s.NewDevice = current.NewDeviceAt;
             }
             return s;
         }
@@ -359,6 +374,7 @@ public static class PhoneServer
     // ───────────── Брандмауэр (только чтение) ─────────────
 
     private static string firewallText;
+    private static volatile bool firewallShield;
     private static DateTime firewallAt;
     private static int firewallBusy;
 
@@ -383,22 +399,98 @@ public static class PhoneServer
                     "Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' }; " +
                     "'BLOCK=' + @($r | Where-Object { $_.Action -eq 'Block' -and $_.Profile.ToString() -match 'Any|Private' }).Count; " +
                     "'ALLOW=' + @($r | Where-Object { $_.Action -eq 'Allow' -and $_.Profile.ToString() -match 'Any|Private' }).Count; " +
-                    "'ON=' + (Get-NetFirewallProfile -Profile Private).Enabled";
+                    "'PUB=' + @($r | Where-Object { $_.Action -eq 'Allow' -and $_.Profile.ToString() -match 'Public' -and $_.Profile.ToString() -notmatch 'Any|Private' }).Count; " +
+                    "$f = Get-NetFirewallProfile -Profile Private; 'ON=' + $f.Enabled; 'SHIELD=' + $f.AllowInboundRules";
                 string b64 = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
                 var (code, output) = Shell.Run(ps, "-NoProfile -NonInteractive -EncodedCommand " + b64, 30000);
-                int Num(string key) => System.Text.RegularExpressions.Regex.Match(output ?? "", key + @"=(\d+)") is { Success: true } m ? int.Parse(m.Groups[1].Value) : -1;
-                bool on = (output ?? "").Contains("ON=True", StringComparison.OrdinalIgnoreCase);
-                int block = Num("BLOCK"), allow = Num("ALLOW");
-                string where = L.T("«Безопасность Windows» → «Брандмауэр и защита сети» → «Разрешить работу с приложением через брандмауэр» → «Изменить параметры»: в строке «PulsePC» отметьте «Частная».");
-                firewallText = block > 0
-                    ? L.F("Брандмауэр Windows запрещает телефону подключаться к Пульс ПК (правило «Блокировать»; так бывает, если когда-то нажали «Отмена» в окне брандмауэра). Разрешите сами: {0}", where)
-                    : on && allow == 0 && block == 0
-                        ? L.F("В брандмауэре Windows нет разрешения для Пульс ПК в частной сети: телефон может не достучаться. Разрешите сами: {0}", where)
-                        : "";
+                firewallShield = FirewallIsShield(output);
+                firewallText = FirewallText(output);
             }
             catch { }
             finally { Volatile.Write(ref firewallBusy, 0); Changed?.Invoke(); }
         });
+    }
+
+    /// <summary>
+    /// Что сказать о брандмауэре по ответу проверки (строки BLOCK=, ALLOW=, PUB=, ON=, SHIELD=); пусто — помех не видно.
+    /// SHIELD=False — в частной сети включено «Блокировать все входящие подключения»: разрешения программ тогда не действуют.
+    /// PUB — разрешение есть, но только для общедоступных сетей, а панель работает только в частной.
+    /// </summary>
+    internal static string FirewallText(string output)
+    {
+        output ??= "";
+        int Num(string key) => System.Text.RegularExpressions.Regex.Match(output, key + @"=(\d+)") is { Success: true } m ? int.Parse(m.Groups[1].Value) : -1;
+        bool on = output.Contains("ON=True", StringComparison.OrdinalIgnoreCase);
+        bool shield = output.Contains("SHIELD=False", StringComparison.OrdinalIgnoreCase);
+        int block = Num("BLOCK"), allow = Num("ALLOW"), pub = Num("PUB");
+        string where = L.T("«Безопасность Windows» → «Брандмауэр и защита сети» → «Разрешить работу с приложением через брандмауэр» → «Изменить параметры»: в строке «PulsePC» отметьте «Частная».");
+        if (on && shield)
+            return L.T("В брандмауэре Windows для частной сети включено «Блокировать все входящие подключения» — телефон не достучится ни до одной программы. Выключите сами: «Безопасность Windows» → «Брандмауэр и защита сети» → «Частная сеть» → снимите отметку «Блокирует все входящие подключения».");
+        if (block > 0)
+            return L.F("Брандмауэр Windows запрещает телефону подключаться к Пульс ПК (правило «Блокировать»; так бывает, если когда-то нажали «Отмена» в окне брандмауэра). Разрешите сами: {0}", where);
+        if (on && allow == 0 && pub > 0)
+            return L.F("Брандмауэр Windows разрешает Пульс ПК только в общедоступных сетях, а ваша сеть — частная: телефон не достучится. Разрешите сами: {0}", where);
+        if (on && allow == 0 && block == 0)
+            return L.F("В брандмауэре Windows нет разрешения для Пульс ПК в частной сети: телефон может не достучаться. Разрешите сами: {0}", where);
+        return "";
+    }
+
+    /// <summary>Мешает «Блокировать все входящие подключения» в частной сети (совет — снять его, а не разрешить программу). Чистая функция.</summary>
+    internal static bool FirewallIsShield(string output) =>
+        output != null && output.Contains("ON=True", StringComparison.OrdinalIgnoreCase) && output.Contains("SHIELD=False", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Совет про брандмауэр со строкой «почему это безопасно» — только когда совет разрешить Пульс ПК (правило «Блокировать»,
+    /// только общедоступные сети, нет разрешения). Для «Блокировать все входящие подключения» её нет: это настройка всей сети.
+    /// </summary>
+    public static string FirewallAdvice(State s) =>
+        s == null || s.Firewall.Length == 0 ? "" : s.FirewallShield ? s.Firewall : s.Firewall + "\n" + FirewallSafe;
+
+    /// <summary>Почему разрешение в брандмауэре безопасно (одна строка под советом про брандмауэр).</summary>
+    public static string FirewallSafe => L.T("Это безопасно: разрешение только для домашней (частной) сети и только для Пульс ПК. Управлять компьютером телефон сможет, только когда вы нажмёте «Разрешить» на ПК, а приложение Android соединяется с шифрованием.");
+
+    /// <summary>Сколько секунд проверка «Проверить связь» ждёт телефон.</summary>
+    public const int ReachSeconds = 60;
+
+    /// <summary>
+    /// Проверка «телефон не достучался» (кнопка «Проверить связь»): с момента since человек открывает адрес на телефоне,
+    /// а программа смотрит, что дошло до сервера. Done — ответ готов, Ok — страница открылась. Совет никогда не предлагает
+    /// переводить компьютер на Wi-Fi: кабель и Wi-Fi одного роутера — одна сеть, мешают гостевая сеть, изоляция клиентов,
+    /// VPN, брандмауэр. Чистая функция.
+    /// </summary>
+    public static (bool Done, bool Ok, string Text) Reach(DateTime since, DateTime now, State s, int waitSeconds = ReachSeconds)
+    {
+        if (s == null || !s.Running) return (true, false, L.T("Страница для телефона не работает — сначала включите «Телефон в домашней сети»."));
+        if (s.NewDevice >= since && s.NewDevice != default)
+            return (true, true, L.T("Телефон достучался: страница открылась. Сеть и брандмауэр в порядке."));
+        if (s.Rejected.Length > 0 && s.RejectedAt >= since)
+            return (true, false, L.F("Телефон достучался, но с адреса {0} — он не из домашней сети. На телефоне включён VPN или телефон подключён к гостевой сети Wi-Fi. Выключите VPN и подключите телефон к основной сети Wi-Fi.", s.Rejected));
+        if (s.WrongKeyAt >= since && s.WrongKeyAt != default)
+            return (true, false, L.T("Телефон достучался, но адрес старый: ключ в нём сменился. Наведите камеру на код здесь заново или наберите адрес целиком."));
+        if (s.LastContact >= since && s.LastContact != default && (now - s.LastContact).TotalSeconds >= 5)
+            return (true, false, L.T("Телефон достучался до компьютера, но страницу не открыл. Наведите камеру на код заново или наберите адрес целиком, вместе с ключом после косой черты."));
+        int left = waitSeconds - (int)(now - since).TotalSeconds;
+        if (left > 0)
+            return (false, false, L.F("Откройте адрес на телефоне сейчас: камерой на код или в браузере. Жду телефон ещё {0} с.", left));
+        if (s.Firewall.Length > 0)
+            return (true, false, L.T("Телефон не достучался до компьютера. Причина — брандмауэр Windows:") + " " + FirewallAdvice(s));
+        string head = L.T("Телефон не достучался до компьютера. Брандмауэр Windows и тип сети («Частная») в порядке — значит, роутер не пропускает телефон к компьютеру.");
+        if (s.WiredOnly)
+            head += " " + L.T("Компьютер на кабеле, а телефон по Wi-Fi того же роутера — обычно это одна сеть, и так всё работает. Не работает, если роутер отделяет Wi-Fi от остальной сети.");
+        return (true, false, head + "\n" + L.T("Проверьте по порядку:") + "\n"
+            + "• " + L.T("телефон подключён к основной сети Wi-Fi того же роутера, а не к гостевой и не к мобильному интернету;") + "\n"
+            + "• " + L.T("на телефоне выключен VPN;") + "\n"
+            + "• " + L.T("в настройках роутера выключена «изоляция клиентов» (AP isolation, «изоляция точки доступа»): она не пускает устройства из Wi-Fi к другим устройствам;") + "\n"
+            + "• " + L.T("если стоит антивирус со своим брандмауэром (Касперский, ESET, Dr.Web и другие) — разрешите в нём Пульс ПК в домашней сети."));
+    }
+
+    /// <summary>Соединение пришло с другого устройства, а не с этого компьютера (не 127.0.0.1 и не на свой же адрес).</summary>
+    private static bool FromOtherDevice(IPAddress remote, IPAddress local)
+    {
+        if (remote == null) return false;
+        if (remote.IsIPv4MappedToIPv6) remote = remote.MapToIPv4();
+        if (local != null && local.IsIPv4MappedToIPv6) local = local.MapToIPv4();
+        return !IPAddress.IsLoopback(remote) && !remote.Equals(local) && !Volatile.Read(ref trustedLocal).Any(a => a.Equals(remote));
     }
 
     private static readonly object CategoryGate = new();
@@ -562,7 +654,7 @@ public static class PhoneServer
         private readonly Timer sampler;
         private int historyCount, active, busyReplies;
         private string historyGame = "";
-        private DateTime lastRequest;
+        private DateTime lastRequest, newDevice;
 
         public IPAddress Address { get; }
         public int Port { get; }
@@ -624,8 +716,39 @@ public static class PhoneServer
         /// <summary>Телефон с этого адреса на связи: счётчик устройств в разделе считает адреса, отмеченные за последние 6 с.</summary>
         internal void Seen(string ip)
         {
-            lock (clients) { clients[ip ?? "?"] = DateTime.UtcNow; lastRequest = DateTime.Now; }
+            lock (clients)
+            {
+                ip ??= "?";
+                bool fresh = MarkSeen(clients, ip, DateTime.UtcNow);
+                lastRequest = DateTime.Now;
+                // Для «Проверить связь»: новый телефон, а не тот, что уже на связи (и не этот компьютер).
+                if (fresh && IPAddress.TryParse(ip, out var a) && FromOtherDevice(a, null)) newDevice = DateTime.Now;
+            }
         }
+
+        /// <summary>Устройство с этого адреса сейчас на связи (запрос за последние 6 с).</summary>
+        private bool OnLine(IPAddress a)
+        {
+            if (a == null) return false;
+            lock (clients) return OnLineAt(clients, a.ToString(), DateTime.UtcNow);
+        }
+
+        /// <summary>Адрес на связи в момент nowUtc: последний запрос с него — меньше 6 с назад. Чистая функция (самопроверка).</summary>
+        internal static bool OnLineAt(Dictionary<string, DateTime> seen, string ip, DateTime nowUtc) =>
+            ip != null && seen.TryGetValue(ip, out var last) && (nowUtc - last).TotalSeconds < 6;
+
+        /// <summary>
+        /// Отметить запрос с адреса. true — адрес не был на связи (новый телефон или вернулся после паузы больше 6 с): только тогда
+        /// «Проверить связь» считает его ответом нового телефона. Чистая функция над переданным списком (самопроверка).
+        /// </summary>
+        internal static bool MarkSeen(Dictionary<string, DateTime> seen, string ip, DateTime nowUtc)
+        {
+            bool fresh = !OnLineAt(seen, ip, nowUtc);
+            seen[ip] = nowUtc;
+            return fresh;
+        }
+
+        public DateTime NewDeviceAt { get { lock (clients) return newDevice; } }
 
         public DateTime LastRequest { get { lock (clients) return lastRequest; } }
 
@@ -678,6 +801,8 @@ public static class PhoneServer
                     local = (client.Client.LocalEndPoint as IPEndPoint)?.Address;
                 }
                 catch { remote = null; }
+                // Соединения телефона, который уже на связи, проверке «Проверить связь» ничего не говорят.
+                if (FromOtherDevice(remote, local) && !OnLine(remote)) Interlocked.Exchange(ref contactTicks, DateTime.Now.Ticks);
                 bool admit = false, busy = false;
                 bool allowed = ClientAllowed(remote, local);
                 if (!allowed && remote != null)
@@ -850,7 +975,7 @@ public static class PhoneServer
                     var (upCode, upJson) = await PanelFiles.Receive(stream, buffer.AsMemory(end + 4, length - (end + 4)), upLen, Header("X-Pulse-Token"), Header("X-Pulse-Name"),
                         Header("X-Pulse-Sha256"), secureFiles, stop.Token);
                     string upIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?";
-                    lock (clients) { clients[upIp] = DateTime.UtcNow; lastRequest = DateTime.Now; }
+                    Seen(upIp);
                     string upReason = upCode switch { 200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 408 => "Request Timeout", 411 => "Length Required",
                         413 => "Payload Too Large", 422 => "Unprocessable Content", 429 => "Too Many Requests", 507 => "Insufficient Storage", _ => "Error" };
                     using var upT = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
@@ -893,7 +1018,7 @@ public static class PhoneServer
                     string ip = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?";
                     bool secureHere = tls || (remote != null && IPAddress.IsLoopback(remote));
                     var reply = await Task.Run(() => Remote.Handle(parts[0], sub, Header("X-Pulse-Token"), body, ip, secureHere), timeout.Token);
-                    if (!editorIcon) lock (clients) { clients[ip] = DateTime.UtcNow; lastRequest = DateTime.Now; }
+                    if (!editorIcon) Seen(ip);
                     string reason = reply.Code switch { 200 => "OK", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 429 => "Too Many Requests", _ => "Error" };
                     string extraHeaders = sub.StartsWith("ic/") && reply.Code == 200 ? "Cache-Control: private, max-age=86400\r\n" : "Cache-Control: no-store\r\n";
                     await Send(stream, reply.Code, reason, reply.Type, reply.Body, false, timeout.Token, extraHeaders);
@@ -917,6 +1042,11 @@ public static class PhoneServer
                 // Чужой адрес (и прежние b, a, apps, mix) — 404 при любом способе запроса; свой, но не GET/HEAD — 405.
                 if (web == null && !bare && !data && !games && !icon && !manifest && !profile)
                 {
+                    // Телефон с прежним QR-кодом или значком (ключ сменили): для проверки «Проверить связь».
+                    // Голый адрес без ключа («/») — не старый ключ: о нём скажет «достучался, но страницу не открыл».
+                    if (path != "/" && path != "/favicon.ico" && !path.StartsWith("/apple-touch-icon", StringComparison.Ordinal) && !path.StartsWith(prefix, StringComparison.Ordinal)
+                        && FromOtherDevice(remote, (client.Client.LocalEndPoint as IPEndPoint)?.Address))
+                        Interlocked.Exchange(ref wrongKeyTicks, DateTime.Now.Ticks);
                     await Task.Delay(300, timeout.Token);        // подбор ключа перебором становится бессмысленно долгим
                     await Send(stream, 404, "Not Found", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Такой страницы нет.")), head, timeout.Token);
                     return;
@@ -925,7 +1055,7 @@ public static class PhoneServer
                 { await Send(stream, 405, "Method Not Allowed", "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(L.T("Страница только для чтения.")), false, timeout.Token, "Allow: GET, HEAD\r\n"); return; }
 
                 string who = (client.Client.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? "?";
-                if (!editorPage) lock (clients) { clients[who] = DateTime.UtcNow; lastRequest = DateTime.Now; }     // редактор — не телефон
+                if (!editorPage) Seen(who);     // редактор — не телефон
 
                 // Один экран на телефоне: старые адреса панели и пульта открывают новую страницу — показатели на ней видны без
                 // подтверждения (гостем), кнопки — после «Разрешить». QR-коды и значки на главном экране продолжают работать.
@@ -1204,6 +1334,64 @@ public static class PhoneServer
         finally { Volatile.Write(ref trusted, saved); }
         Check("домашние адреса", IsHomeAddress(IPAddress.Parse("192.168.1.5")) && IsHomeAddress(IPAddress.Parse("10.1.2.3")) && IsHomeAddress(IPAddress.Parse("172.20.0.1"))
                                  && !IsHomeAddress(IPAddress.Parse("26.10.20.30")) && !IsHomeAddress(IPAddress.Parse("8.8.8.8")) && !IsHomeAddress(IPAddress.Parse("172.32.0.1")) && !IsHomeAddress(IPAddress.Loopback));
+
+        // Брандмауэр: разбор ответа проверки (ничего не запускается).
+        Check("брандмауэр: разрешение для частной сети есть — молчим", FirewallText("BLOCK=0 ALLOW=1 PUB=0 ON=True SHIELD=NotConfigured") == "");
+        Check("брандмауэр: правило «Блокировать» — совет", FirewallText("BLOCK=1 ALLOW=1 PUB=0 ON=True SHIELD=NotConfigured").Contains("«Блокировать»"));
+        Check("брандмауэр: разрешение только для общедоступных сетей — так и сказано",
+            FirewallText("BLOCK=0 ALLOW=0 PUB=1 ON=True SHIELD=NotConfigured") is { Length: > 0 } pubText && pubText != FirewallText("BLOCK=0 ALLOW=0 PUB=0 ON=True SHIELD=NotConfigured"));
+        Check("брандмауэр: «Блокировать все входящие» в частной сети — совет снять отметку",
+            FirewallText("BLOCK=0 ALLOW=1 PUB=0 ON=True SHIELD=False") is { Length: > 0 } shieldText && shieldText != FirewallText("BLOCK=1 ALLOW=1 PUB=0 ON=True SHIELD=NotConfigured"));
+        Check("брандмауэр: «это безопасно, только для Пульс ПК» — под разрешением программы, не под «Блокировать все входящие»",
+            FirewallIsShield("BLOCK=0 ALLOW=1 PUB=0 ON=True SHIELD=False") && !FirewallIsShield("BLOCK=1 ALLOW=0 PUB=0 ON=True SHIELD=NotConfigured")
+            && !FirewallIsShield("BLOCK=0 ALLOW=1 PUB=0 ON=False SHIELD=False")
+            && !FirewallAdvice(new State { Firewall = "x", FirewallShield = true }).Contains(FirewallSafe)
+            && FirewallAdvice(new State { Firewall = "x" }).Contains(FirewallSafe) && FirewallAdvice(new State()) == "");
+        Check("брандмауэр выключен — молчим", FirewallText("BLOCK=0 ALLOW=0 PUB=0 ON=False SHIELD=NotConfigured") == "");
+        Check("брандмауэр: PowerShell не ответил — молчим", FirewallText("") == "" && FirewallText(null) == "");
+
+        // «Проверить связь»: что дошло до сервера с начала проверки (чистая функция).
+        var t0 = new DateTime(2026, 12, 7, 20, 0, 0);
+        State Run(Action<State> set) { var st = new State { Enabled = true, Running = true }; set?.Invoke(st); return st; }
+        var waitR = Reach(t0, t0.AddSeconds(10), Run(null));
+        Check("связь: ждём телефон — ответа ещё нет", !waitR.Done && waitR.Text.Contains("50"), waitR.Text);
+        var okR = Reach(t0, t0.AddSeconds(12), Run(st => st.NewDevice = t0.AddSeconds(8)));
+        Check("связь: страница открылась — всё в порядке", okR.Done && okR.Ok);
+        Check("связь: прежний запрос до проверки не считается", !Reach(t0, t0.AddSeconds(12), Run(st => st.NewDevice = t0.AddSeconds(-30))).Done);
+        Check("связь: «Проверить связь» не смотрит на счётчик устройств и последний запрос — только на отметку нового телефона",
+            !Reach(t0, t0.AddSeconds(12), Run(st => { st.Devices = 1; st.LastRequest = t0.AddSeconds(11); })).Done);
+        {
+            // То, что ставит отметку нового телефона (Seen) и отметку соединения (OnLine перед contactTicks): повторный запрос того же
+            // адреса в пределах 6 с — телефон уже на связи, не новый; после паузы больше 6 с — снова новый.
+            var seen = new Dictionary<string, DateTime>();
+            var u0 = new DateTime(2026, 12, 7, 17, 0, 0, DateTimeKind.Utc);
+            bool first = Instance.MarkSeen(seen, "192.168.1.50", u0);
+            bool onlineSoon = Instance.OnLineAt(seen, "192.168.1.50", u0.AddSeconds(3));
+            bool repeat = Instance.MarkSeen(seen, "192.168.1.50", u0.AddSeconds(3));
+            bool other = Instance.MarkSeen(seen, "192.168.1.51", u0.AddSeconds(4));
+            bool offlineLater = !Instance.OnLineAt(seen, "192.168.1.50", u0.AddSeconds(10));
+            bool back = Instance.MarkSeen(seen, "192.168.1.50", u0.AddSeconds(10));
+            Check("связь: запросы телефона, который уже на связи, — не ответ про новый телефон",
+                first && onlineSoon && !repeat && other && offlineLater && back && !Instance.OnLineAt(seen, null, u0) && !Instance.OnLineAt(seen, "10.0.0.9", u0));
+        }
+        var vpnR = Reach(t0, t0.AddSeconds(12), Run(st => { st.Rejected = "10.8.0.4"; st.RejectedAt = t0.AddSeconds(3); }));
+        Check("связь: чужой адрес — VPN или гостевая сеть", vpnR.Done && !vpnR.Ok && vpnR.Text.Contains("10.8.0.4") && vpnR.Text.Contains("VPN"));
+        var keyR = Reach(t0, t0.AddSeconds(12), Run(st => st.WrongKeyAt = t0.AddSeconds(4)));
+        Check("связь: старый адрес — навести камеру заново", keyR.Done && !keyR.Ok && keyR.Text.Length > 0 && keyR.Text != vpnR.Text);
+        Check("связь: соединение есть, страницы нет — через 5 с говорим", Reach(t0, t0.AddSeconds(12), Run(st => st.LastContact = t0.AddSeconds(5))).Done
+            && !Reach(t0, t0.AddSeconds(7), Run(st => st.LastContact = t0.AddSeconds(5))).Done);
+        var fwR = Reach(t0, t0.AddSeconds(61), Run(st => st.Firewall = "брандмауэр X"));
+        Check("связь: не достучался, брандмауэр мешает — причина брандмауэр и почему это безопасно", fwR.Done && fwR.Text.Contains("брандмауэр X") && fwR.Text.Contains(FirewallSafe));
+        var isoR = Reach(t0, t0.AddSeconds(61), Run(st => st.WiredOnly = true));
+        Check("связь: не достучался — гостевая сеть, изоляция клиентов, VPN; кабель — обычно одна сеть",
+            isoR.Done && !isoR.Ok && isoR.Text.Contains("AP isolation") && isoR.Text.Contains("VPN")
+            && isoR.Text.Length > Reach(t0, t0.AddSeconds(61), Run(null)).Text.Length);
+        Check("связь: совет не предлагает переводить компьютер на Wi-Fi",
+            !isoR.Text.Contains("Подключите компьютер") && !isoR.Text.Contains("компьютер ещё и к Wi-Fi"));
+        Check("связь: страница выключена — сначала включить", Reach(t0, t0, new State { Enabled = false }).Done);
+        Check("соединение с этого компьютера — не телефон", !FromOtherDevice(IPAddress.Loopback, IPAddress.Loopback)
+            && !FromOtherDevice(IPAddress.Parse("10.254.77.5"), IPAddress.Parse("10.254.77.5")) && FromOtherDevice(IPAddress.Parse("10.254.77.20"), IPAddress.Parse("10.254.77.5"))
+            && !FromOtherDevice(null, null));
 
         lines.Insert(0, fails.Count == 0 ? "OK" : "FAIL: " + string.Join("; ", fails));
         return string.Join(Environment.NewLine, lines);

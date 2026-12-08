@@ -39,6 +39,22 @@ public static class PanelMedia
     internal static Action<int> MediaKey = RemoteActions.MediaKey;
     internal static Func<long> Clock = () => Environment.TickCount64;
 
+    /// <summary>
+    /// Плеер сообщил о перемене: пауза или игра, другой трек, другой плеер (события GSMTC PlaybackInfoChanged, MediaPropertiesChanged,
+    /// CurrentSessionChanged). Приходит из чужого потока, часто пачкой — подписчик сам решает, когда перечитать.
+    /// Подписка на события появляется после первого чтения <see cref="Gsmtc.Read"/>.
+    /// </summary>
+    internal static event Action Changed;
+
+    /// <summary>Сколько раз плеер сообщал о перемене (для проверок и журнала).</summary>
+    internal static int Signals;
+
+    internal static void Signal()
+    {
+        Interlocked.Increment(ref Signals);
+        try { Changed?.Invoke(); } catch (Exception ex) { Log.Info("сейчас играет: событие плеера — " + ex.Message); }
+    }
+
     private static readonly object Gate = new();
     private static Timer timer;
     private static bool running;
@@ -175,6 +191,16 @@ public static class PanelMedia
         return a.Length > 40 ? a[..40] : a;
     }
 
+    /// <summary>Источник — браузер (YouTube, Shorts, видео на сайтах): капсула на каждое новое видео не выдвигается.</summary>
+    internal static bool IsBrowser(string aumid)
+    {
+        string l = (aumid ?? "").ToLowerInvariant();
+        if (l.Length == 0) return false;
+        if (l.Contains("yandex") && l.Contains("music")) return false;       // приложение «Яндекс Музыка», не браузер
+        return l.Contains("chrome") || l.Contains("msedge") || l.Contains("firefox") || l == "308046b0af4a39cb" || l.Contains("opera")
+            || l.Contains("yandex") || l.Contains("brave") || l.Contains("vivaldi") || l.Contains("thebrowsercompany") || l.Contains("browser");
+    }
+
     // ───────────── Команды ─────────────
 
     private static object Act(string act)
@@ -242,6 +268,22 @@ public static class PanelMedia
             PanelHub.TestRaiseWatched();
             Thread.Sleep(150);
             Check("не подписаны — источник не читается", Reads == r0);
+            Check("браузер: Chrome, Edge, Firefox, Яндекс Браузер — да; Spotify, Яндекс Музыка, пусто — нет",
+                IsBrowser("Chrome") && IsBrowser("MSEdge") && IsBrowser("308046B0AF4A39CB") && IsBrowser("Yandex.ABCDEF") && IsBrowser("Opera.123")
+                && !IsBrowser("Spotify.exe") && !IsBrowser("Yandex.Music_abc!App") && !IsBrowser("") && !IsBrowser(null));
+            {
+                int signals0 = Signals, heard = 0;
+                Action on = () => Interlocked.Increment(ref heard);
+                Changed += on;
+                try
+                {
+                    Gsmtc.TestInvoke();
+                    for (int i = 0; i < 100 && Volatile.Read(ref heard) == 0; i++) Thread.Sleep(10);
+                }
+                finally { Changed -= on; }
+                Check("событие плеера (пауза в браузере) — подписчики узнают сразу", Signals == signals0 + 1 && heard == 1);
+            }
+            Check("код событий GSMTC совпадает с тем, что считает Windows (pinterface)", Gsmtc.IidsOk());
             Check("имя плеера: Spotify, Firefox, Яндекс Музыка, прочее без .exe",
                 AppName("Spotify.exe") == "Spotify" && AppName("308046B0AF4A39CB") == "Firefox" && AppName("Yandex.Music_abc!App") == L.T("Яндекс Музыка") && AppName("C:\\x\\foobar.exe") == "C:\\x\\foobar");
             watch.Add(Topic); watch.Add(CoverTopic);
@@ -358,6 +400,12 @@ public static class PanelMedia
 
         private static int pending;
 
+        // ── события (п. 7 обновления 1.6.1): без них состояние браузера («пауза») доходило только с опросом
+        private static readonly Events handler = new();
+        private static ISession watched;
+        private static long tokInfo, tokProps, tokCurrent;
+        private static bool managerHooked, watchFailed;
+
         /// <summary>
         /// Вызов на потоке GSMTC. Прежний ещё не вернулся (плеер завис) — BusyException сразу, без очереди; поток освобождается сам,
         /// когда зависший вызов вернётся. Любой сбой (HRESULT) сбрасывает менеджер сеансов: следующий вызов создаст его заново.
@@ -394,14 +442,91 @@ public static class PanelMedia
         /// <summary>Сбросить менеджер сеансов (после сбоя: он мог стать недействительным, например после перезапуска службы).</summary>
         private static void Reset()
         {
+            Unwatch();
             var m = manager;
+            if (m != null && managerHooked) { try { m.remove_CurrentSessionChanged(tokCurrent); } catch { } }
+            managerHooked = false;
             manager = null;
             try { if (m != null) Marshal.ReleaseComObject(m); } catch { }
+        }
+
+        /// <summary>Подписаться на смену текущего плеера (один раз на менеджер). Не вышло — остаётся опрос, как раньше.</summary>
+        private static void HookManager(IManager m)
+        {
+            if (managerHooked) return;
+            managerHooked = true;
+            try { Hr(m.add_CurrentSessionChanged(handler, out tokCurrent)); }
+            catch (Exception ex) { Log.Info("сейчас играет: смена плеера без события — " + ex.Message); }
+        }
+
+        /// <summary>
+        /// Следить за событиями текущего сеанса: пауза/игра (PlaybackInfoChanged) и трек (MediaPropertiesChanged). Сеанс сменился —
+        /// прежняя подписка снимается. Объект сеанса держим, пока следим (s — уже наш, вызывающий его отпустит сам).
+        /// </summary>
+        private static void Watch(ISession s)
+        {
+            if (watchFailed || ReferenceEquals(s, watched)) return;
+            Unwatch();
+            try
+            {
+                // Своя ссылка на тот же объект (тот же RCW, счётчик +1): вызывающий отпускает свою (ReleaseComObject) после чтения.
+                watched = Take<ISession>(Marshal.GetIUnknownForObject(s));
+                Hr(watched.add_PlaybackInfoChanged(handler, out tokInfo));
+                try { Hr(watched.add_MediaPropertiesChanged(handler, out tokProps)); } catch { tokProps = 0; }
+            }
+            catch (Exception ex)
+            {
+                // Не вышло — больше не пробуем (без повторов в журнале на каждом опросе): остаётся опрос, как раньше.
+                watchFailed = true;
+                Log.Info("сейчас играет: события плеера недоступны — " + ex.Message);
+                Unwatch();
+            }
+        }
+
+        private static void Unwatch()
+        {
+            var w = watched;
+            watched = null;
+            if (w == null) return;
+            try { if (tokInfo != 0) w.remove_PlaybackInfoChanged(tokInfo); } catch { }
+            try { if (tokProps != 0) w.remove_MediaPropertiesChanged(tokProps); } catch { }
+            tokInfo = tokProps = 0;
+            try { Marshal.ReleaseComObject(w); } catch { }
+        }
+
+        /// <summary>Для проверки: обработчик событий, как его вызвала бы Windows.</summary>
+        internal static void TestInvoke() => ((IInfoHandler)handler).Invoke(IntPtr.Zero, IntPtr.Zero);
+
+        /// <summary>
+        /// GUID обработчиков событий — это GUID параметризованных интерфейсов WinRT (TypedEventHandler с нужными типами); их нет
+        /// в заголовках, Windows считает их из подписи. Проверка: те же значения из подписи (SHA-1, как у Windows).
+        /// </summary>
+        internal static bool IidsOk()
+        {
+            const string Teh = "pinterface({9de1c534-6ae1-11e0-84e1-18a905bcc53f};";
+            const string Ses = "rc(Windows.Media.Control.GlobalSystemMediaTransportControlsSession;{7148c835-9b14-5ae2-ab85-dc9b1c14e1a8});";
+            const string Mgr = "rc(Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager;{cace8eac-e86e-504a-ab31-5ff8ff1bce49});";
+            return Piid(Teh + Ses + "rc(Windows.Media.Control.PlaybackInfoChangedEventArgs;{786756c2-bc0d-50a5-8807-054291fef139}))") == typeof(IInfoHandler).GUID
+                && Piid(Teh + Ses + "rc(Windows.Media.Control.MediaPropertiesChangedEventArgs;{7d3741cb-adf0-5cef-91ba-cfabcdd77678}))") == typeof(IPropsHandler).GUID
+                && Piid(Teh + Mgr + "rc(Windows.Media.Control.CurrentSessionChangedEventArgs;{6969cb39-0bfa-5fe0-8d73-09cc5e5408e1}))") == typeof(ICurrentHandler).GUID
+                && Piid("pinterface({faa585ea-6214-4217-afda-7f46de5869b3};string)") == new Guid("e2fcc7c1-3bfc-5a0b-b2b0-72e769d1cb7e");    // IIterable<String> — известный
+        }
+
+        /// <summary>GUID параметризованного интерфейса WinRT по подписи: SHA-1 от пространства 11f47ad5-… и подписи, версия 5.</summary>
+        internal static Guid Piid(string signature)
+        {
+            byte[] ns = { 0x11, 0xf4, 0x7a, 0xd5, 0x7b, 0x73, 0x42, 0xc0, 0xab, 0xae, 0x87, 0x8b, 0x1e, 0x16, 0xad, 0xee };
+            var data = ns.Concat(System.Text.Encoding.UTF8.GetBytes(signature)).ToArray();
+            var h = System.Security.Cryptography.SHA1.HashData(data);
+            h[6] = (byte)((h[6] & 0x0f) | 0x50);
+            h[8] = (byte)((h[8] & 0x3f) | 0x80);
+            return new Guid(Convert.ToHexString(h, 0, 16));
         }
 
         private static IManager Manager()
         {
             if (manager != null) return manager;
+            managerHooked = false;
             IntPtr cls = HString(ManagerClass);
             try
             {
@@ -411,7 +536,9 @@ public static class PanelMedia
                 try
                 {
                     Hr(statics.RequestAsync(out IntPtr op));
-                    return manager = Take<IManager>(Await(op));
+                    manager = Take<IManager>(Await(op));
+                    HookManager(manager);
+                    return manager;
                 }
                 finally { Marshal.ReleaseComObject(statics); }
             }
@@ -428,7 +555,8 @@ public static class PanelMedia
         private static Snap ReadNow()
         {
             var s = Current();
-            if (s == null) return null;
+            if (s == null) { Unwatch(); return null; }
+            Watch(s);
             object props = null, tl = null, pi = null, ctl = null;
             try
             {
@@ -643,6 +771,9 @@ public static class PanelMedia
         {
             void I0(); void I1(); void I2();
             [PreserveSig] int GetCurrentSession(out IntPtr session);
+            [PreserveSig] int GetSessions(out IntPtr sessions);
+            [PreserveSig] int add_CurrentSessionChanged(ICurrentHandler handler, out long token);
+            [PreserveSig] int remove_CurrentSessionChanged(long token);
         }
 
         [ComImport, Guid("7148c835-9b14-5ae2-ab85-dc9b1c14e1a8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -668,6 +799,33 @@ public static class PanelMedia
             [PreserveSig] int TryChangePlaybackRateAsync(double rate, out IntPtr op);
             [PreserveSig] int TryChangeShuffleActiveAsync(byte on, out IntPtr op);
             [PreserveSig] int TryChangePlaybackPositionAsync(long position, out IntPtr op);
+            [PreserveSig] int add_TimelinePropertiesChanged(IntPtr handler, out long token);
+            [PreserveSig] int remove_TimelinePropertiesChanged(long token);
+            [PreserveSig] int add_PlaybackInfoChanged(IInfoHandler handler, out long token);
+            [PreserveSig] int remove_PlaybackInfoChanged(long token);
+            [PreserveSig] int add_MediaPropertiesChanged(IPropsHandler handler, out long token);
+            [PreserveSig] int remove_MediaPropertiesChanged(long token);
+        }
+
+        // Обработчики событий WinRT — делегаты (IUnknown + Invoke). GUID — параметризованные TypedEventHandler (см. IidsOk).
+        [ComImport, Guid("2bdf1426-d41f-5896-897f-efc0b0fa7392"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        internal interface IInfoHandler { [PreserveSig] int Invoke(IntPtr sender, IntPtr args); }
+
+        [ComImport, Guid("0f2ce2b7-afa7-5ed0-8cb6-8c40cf9b3a5f"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        internal interface IPropsHandler { [PreserveSig] int Invoke(IntPtr sender, IntPtr args); }
+
+        [ComImport, Guid("228bd0ed-1fa2-5e9b-a6ec-42566173103b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        internal interface ICurrentHandler { [PreserveSig] int Invoke(IntPtr sender, IntPtr args); }
+
+        /// <summary>Один обработчик на все события: только отметить перемену (из потока Windows ничего не читаем — нельзя ждать GSMTC внутри его же события).</summary>
+        [ComVisible(true)]
+        private sealed class Events : IInfoHandler, IPropsHandler, ICurrentHandler
+        {
+            public int Invoke(IntPtr sender, IntPtr args)
+            {
+                try { ThreadPool.QueueUserWorkItem(_ => Signal()); } catch { }
+                return 0;
+            }
         }
 
         [ComImport, Guid("68856cf6-adb4-54b2-ac16-05837907acb6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

@@ -241,7 +241,9 @@ public sealed class StyledSceneView : Grid
                 layer.Children.Add(text);
                 // Линия: от подписи до края детали, конец — точкой.
                 double ly = y + 9;
-                var end = new Point(left ? target.X + Math.Min(18, target.Width / 3) : target.Right - Math.Min(18, target.Width / 3), Math.Clamp(ly, target.Y + 4, target.Bottom - 4));
+                // Деталь ниже 8 px: «верх + 4» больше «низа − 4», Math.Clamp бросал исключение при смене стиля (п. 3) — тогда середина детали.
+                double endY = target.Height >= 8 ? Math.Clamp(ly, target.Y + 4, target.Bottom - 4) : target.Y + target.Height / 2;
+                var end = new Point(left ? target.X + Math.Min(18, target.Width / 3) : target.Right - Math.Min(18, target.Width / 3), endY);
                 var start = new Point(left ? x + size.Width + 8 : x - 8, ly);
                 var line = new Polyline { Stroke = hot ? accent : lineB, StrokeThickness = hot ? 1.6 : 1, Points = { start, new Point(left ? Math.Min(end.X - 14, Math.Max(start.X + 20, end.X - 40)) : Math.Max(end.X + 14, Math.Min(start.X - 20, end.X + 40)), ly), end } };
                 layer.Children.Add(line);

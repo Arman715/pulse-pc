@@ -88,12 +88,18 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
         host = h;
         Remind.IsChecked = h.Settings.GetBool(DeviceBattery.KRemind, true);
         InGame.IsChecked = h.Settings.GetBool(DeviceBattery.KInGame, true);
+        Summary.IsChecked = h.Settings.GetBool(DeviceBattery.KSummary, false);
         Remind.IsEnabled = InGame.IsEnabled = h.Admin;
+        Summary.IsEnabled = h.Admin && Remind.IsChecked == true;
         AdminNote.Visibility = h.Admin ? Visibility.Collapsed : Visibility.Visible;
-        WarnKey.Text = L.F("{0}\u00A0% и меньше — напомнит перед игрой", DeviceBattery.WarnPct);
-        CritKey.Text = L.F("{0}\u00A0% — предупредит во время игры", DeviceBattery.CriticalPct);
-        RemindCard.Text = L.F("При запуске игры — уведомление у часов с зарядом устройств, один раз за игру. Если у какого-то {0} % и меньше — как предупреждение: «подзарядите мышь».", DeviceBattery.WarnPct);
-        InGameCard.Text = L.F("Если во время игры заряд упал до {0} % — одно уведомление «скоро выключится», не чаще раза на устройство за игру.", DeviceBattery.CriticalPct);
+        // «20, 15, 10 и 5»
+        var gs = DeviceBattery.GameSteps;
+        string steps = string.Join(", ", gs[..^1]) + L.Pick(" и ", " and ") + gs[^1];
+        WarnKey.Text = L.F("{0} % и меньше — напомнит перед игрой", DeviceBattery.WarnPct);
+        CritKey.Text = L.F("{0} % — предупредит во время игры", steps);
+        RemindCard.Text = L.F("При запуске игры — уведомление у часов, только если у какого-то устройства {0} % и меньше: «подзарядите мышь». Один раз за игру.", DeviceBattery.WarnPct);
+        InGameCard.Text = L.F("Во время игры — уведомление, когда заряд опустится до {0} %: на каждой отметке один раз за игру.", steps);
+        SummaryCard.Text = L.T("При каждом запуске игры — заряд всех устройств, даже если его хватает. Работает, только когда включено напоминание перед игрой.");
         Sources.ItemsSource = new List<SourceVm>
         {
             new() { Name = L.T("Windows"), Text = L.T("заряд Bluetooth-устройств, который показывают «Параметры» Windows (наушники, мыши, клавиатуры, геймпады)") },
@@ -200,6 +206,14 @@ public partial class DeviceBatteryPanel : UserControl, ISystemPanel
     {
         if (loading || host?.Admin != true) return;
         host.Settings.SetBool(DeviceBattery.KRemind, Remind.IsChecked == true);
+        host.Settings.Save();
+        Summary.IsEnabled = Remind.IsChecked == true;
+    }
+
+    private void Summary_Click(object sender, RoutedEventArgs e)
+    {
+        if (loading || host?.Admin != true) return;
+        host.Settings.SetBool(DeviceBattery.KSummary, Summary.IsChecked == true);
         host.Settings.Save();
     }
 

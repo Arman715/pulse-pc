@@ -87,8 +87,9 @@ public class MainActivity extends Activity {
     private String screen = "wait";
 
     /**
-     * Экран приложения в рамке с отступами от строки состояния и панели навигации. С Android 15 окно идёт под системные
-     * панели (edge-to-edge), и без отступов нижние кнопки пульта («Сохранить», подсказки) уходили под кнопки навигации.
+     * Экран приложения в рамке на весь экран: строка состояния и панель навигации спрятаны (появляются поверх, если провести
+     * от края, и прячутся сами). Отступы рамки — только от того, что реально видно: выреза камеры, клавиатуры и панелей, если
+     * система их всё же показала. Так нижние кнопки пульта не уходят под клавиатуру и кнопки навигации.
      */
     private void show(View content) {
         remoteShown = false;
@@ -97,14 +98,61 @@ public class MainActivity extends Activity {
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(BG);
         frame.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        if (Build.VERSION.SDK_INT >= 35) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            // getInsets — только видимые панели: спрятанные дают 0, клавиатура (ime) — свою высоту.
             frame.setOnApplyWindowInsetsListener((v, insets) -> {
                 android.graphics.Insets b = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                 v.setPadding(b.left, b.top, b.right, b.bottom);
                 return WindowInsets.CONSUMED;
             });
         }
+        frameNow = frame;
         setContentView(frame);
+        immersive();
+    }
+
+    /** Текущая рамка экрана (до Android 11 ей задаётся отступ под клавиатуру). */
+    private FrameLayout frameNow;
+
+    /**
+     * Весь экран: спрятать строку состояния и панель навигации («липкий» режим — свайп от края показывает их поверх на пару
+     * секунд). Android 11+: окно само раздаёт отступы (клавиатура — через ime). До Android 11 в полноэкранном режиме
+     * adjustResize окно не сжимает, поэтому высота клавиатуры берётся из видимой части окна (keyboardPad).
+     */
+    @SuppressWarnings("deprecation")
+    private void immersive() {
+        try {
+            android.view.Window w = getWindow();
+            if (Build.VERSION.SDK_INT >= 30) {
+                w.setDecorFitsSystemWindows(false);
+                android.view.WindowInsetsController c = w.getInsetsController();
+                if (c != null) {
+                    c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    c.hide(WindowInsets.Type.systemBars());
+                }
+            } else {
+                w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    /** До Android 11: отступ снизу на высоту клавиатуры (видимая часть окна меньше окна больше чем на 120 dp — это клавиатура). */
+    private final android.view.ViewTreeObserver.OnGlobalLayoutListener keyboardPad = () -> {
+        FrameLayout f = frameNow;
+        if (f == null) return;
+        View root = getWindow().getDecorView();
+        android.graphics.Rect r = new android.graphics.Rect();
+        root.getWindowVisibleDisplayFrame(r);
+        int hidden = root.getHeight() - r.bottom;
+        int pad = hidden > dp(120) ? hidden : 0;
+        if (f.getPaddingBottom() != pad) f.setPadding(0, 0, 0, pad);
+    };
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus) immersive();      // после окна вопроса, шторки уведомлений, другой программы — снова на весь экран
     }
 
     /** «Назад»: в пульте сначала закрывается окно, настройка или папка на странице; выход из приложения — только с главной. */
@@ -123,6 +171,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
+        if (Build.VERSION.SDK_INT < 30) getWindow().getDecorView().getViewTreeObserver().addOnGlobalLayoutListener(keyboardPad);
         prefs = getSharedPreferences("pulse", Context.MODE_PRIVATE);
         boolean linked = acceptLink(getIntent());
         if (getIntent() != null) getIntent().setData(null);     // после пересоздания активности ссылка не разбирается второй раз
@@ -203,17 +252,38 @@ public class MainActivity extends Activity {
     private boolean acceptLink(Intent intent) {
         Uri u = intent == null ? null : intent.getData();
         if (u == null || !"pulsepc".equals(u.getScheme())) return false;
+        return acceptLink(u, false);
+    }
+
+    /**
+     * Разбор ссылки pulsepc://…: открытой камерой или нажатой в чате (typed = false) или вставленной в поле «Адрес» (typed = true).
+     * Ссылка могла прийти откуда угодно (мессенджер, чужой снимок, страница), и приложение не отличит снимок кода от нажатия
+     * на ссылку в чате: своего сканера у него нет. Поэтому новый для телефона отпечаток принимается только после вопроса со
+     * сверкой глазами — даже для первого компьютера. Ссылка с #fp или #tls, которые не читаются (обрезана в мессенджере), не
+     * принимается: молча открыть её без шифрования значило бы потерять отпечаток. «Нет» на вставленную ссылку возвращает к полю адреса.
+     */
+    private boolean acceptLink(Uri u, boolean typed) {
         String http = normalize("http://" + u.getEncodedAuthority() + u.getEncodedPath());
-        if (http == null) { Toast.makeText(this, R.string.bad_link, Toast.LENGTH_LONG).show(); return false; }
+        if (http == null) { if (!typed) Toast.makeText(this, R.string.bad_link, Toast.LENGTH_LONG).show(); return false; }
         String frag = u.getEncodedFragment();
-        String fp = fingerprint(param(frag, "fp"));
-        int tls = port(param(frag, "tls"));
+        String rawFp = param(frag, "fp"), rawTls = param(frag, "tls");
+        String fp = fingerprint(rawFp);
+        int tls = port(rawTls);
+        if ((rawFp != null || rawTls != null) && (fp == null || tls <= 0)) {
+            // Отпечаток или порт шифрования в ссылке есть, но не читается: не открываем её как простую http-ссылку.
+            if (typed) { showSetup(getString(R.string.link_damaged)); return true; }
+            Toast.makeText(this, R.string.link_damaged, Toast.LENGTH_LONG).show();
+            return false;
+        }
         if (fp == null || tls <= 0) { fp = null; tls = 0; }
         String oldUrl = prefs.getString("url", ""), oldFp = prefs.getString("fp", "");
         // Тот же компьютер — тот же ключ в пути (адрес мог поменяться: DHCP). Новый адрес тогда запоминается молча.
         boolean otherPc = !oldUrl.isEmpty() && !samePath(http, oldUrl);
         boolean otherFp = fp != null && !oldFp.isEmpty() && !fp.equals(oldFp);
         boolean newFp = fp != null && oldFp.isEmpty() && !oldUrl.isEmpty();
+        // Ссылка с новым для телефона отпечатком (первый компьютер или другой компьютер) — всегда с вопросом: вставлена она
+        // или открыта из камеры либо чата, не важно.
+        boolean checkFp = fp != null && (otherPc || !fp.equals(oldFp));
         final String f = fp; final int t = tls;
         Runnable apply = () -> {
             SharedPreferences.Editor e = prefs.edit();
@@ -226,20 +296,39 @@ public class MainActivity extends Activity {
             if (otherFp || otherPc || newFp) forgetSslDecisions();
             start();
         };
-        if (!otherPc && !otherFp && !newFp) { apply.run(); return true; }
+        if (!otherPc && !otherFp && !newFp && !checkFp) { apply.run(); return true; }
         String msg = otherPc
                 ? getString(R.string.dlg_other_msg, Uri.parse(http).getHost())
                 : otherFp
                 ? getString(R.string.dlg_otherfp_msg, shortFp(f), shortFp(oldFp))
-                : getString(R.string.dlg_newfp_msg, shortFp(f));
+                : newFp
+                ? getString(R.string.dlg_newfp_msg, shortFp(f))
+                : getString(R.string.dlg_check_fp, shortFp(f));
+        if (otherPc && checkFp) msg = msg + "\n\n" + getString(R.string.dlg_check_fp, shortFp(f));
         styleDialog(new AlertDialog.Builder(this)
                 .setTitle(otherPc ? R.string.dlg_other_title : R.string.dlg_cert_title)
                 .setMessage(msg)
                 .setPositiveButton(otherPc ? R.string.btn_connect : R.string.btn_match, (d, w) -> apply.run())
-                .setNegativeButton(R.string.btn_no, (d, w) -> start())
+                .setNegativeButton(R.string.btn_no, (d, w) -> { if (typed) showSetup(null); else start(); })
                 .setCancelable(false)
                 .show());
         return true;
+    }
+
+    /**
+     * Что вставлено в поле «Адрес»: полная ссылка для приложения (pulsepc://адрес:порт/ключ/r#fp=…&tls=…, в том числе с
+     * http:// вместо pulsepc://) — как ссылка из QR-кода; null — простой адрес без отпечатка (разбирает normalize).
+     */
+    static Uri typedLink(String s) {
+        if (s == null) return null;
+        s = s.trim();
+        // Схема без учёта регистра: «Pulsepc://», «HTTP://» после вставки из заметок или чата — та же ссылка.
+        String low = s.toLowerCase(java.util.Locale.ROOT);
+        if (low.startsWith("pulsepc://")) return Uri.parse("pulsepc://" + s.substring(10));
+        int hash = s.indexOf('#');
+        if (hash < 0 || param(s.substring(hash + 1), "fp") == null) return null;
+        if (low.startsWith("http://")) s = s.substring(7);
+        return Uri.parse("pulsepc://" + s);
     }
 
     /** Один компьютер: совпадает ключ адреса в пути (/ключ/r); хост и порт могли смениться. */
@@ -678,12 +767,42 @@ public class MainActivity extends Activity {
             final String url = home + path, fp = prefs.getString("fp", "");
             final String file = safeName(name);
             new Thread(() -> {
-                String done = saveFrom(url, fp, file);
-                ui.post(() -> Toast.makeText(MainActivity.this, done == null
-                        ? getString(Build.VERSION.SDK_INT >= 29 ? R.string.saved_downloads : R.string.saved_app_folder, file)
-                        : getString(R.string.save_failed, done), Toast.LENGTH_LONG).show());
+                Saved s = saveFrom(url, fp, file);
+                ui.post(() -> showSaved(s));
             }).start();
             return true;
+        }
+    }
+
+    /** Итог «Забрать»: где лежит файл (как его видно в проводнике телефона) или почему не сохранился. */
+    private static final class Saved {
+        String error;   // null — сохранён
+        Uri item;       // запись в «Загрузках» (Android 10+): по ней «Открыть»
+        String where;   // «Загрузки/Пульс ПК/имя» — точное имя, которое дала система (при совпадении она добавляет « (1)»)
+    }
+
+    /** Сообщение после «Забрать»: точное место и кнопка «Открыть»; не вышло — причина. */
+    private void showSaved(Saved s) {
+        if (isFinishing() || isDestroyed()) return;     // окно ушло, пока файл качался: диалог на закрытое окно уронил бы приложение
+        if (s.error != null) { Toast.makeText(this, getString(R.string.save_failed, s.error), Toast.LENGTH_LONG).show(); return; }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(R.string.saved_title)
+                .setMessage(getString(R.string.saved_where, s.where))
+                .setNegativeButton(R.string.btn_done, null);
+        if (s.item != null) b.setPositiveButton(R.string.btn_open_file, (d, w) -> openSaved(s.item));
+        styleDialog(b.show());
+    }
+
+    /** Открыть сохранённый файл программой телефона (по типу файла); программы нет — сказать. */
+    private void openSaved(Uri item) {
+        try {
+            String type = getContentResolver().getType(item);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(item, type == null ? "*/*" : type);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(i);
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.open_failed, Toast.LENGTH_LONG).show();
         }
     }
 
@@ -693,12 +812,19 @@ public class MainActivity extends Activity {
         return s.length() > 120 ? s.substring(s.length() - 120) : s;
     }
 
-    /** Скачать по закреплённому сертификату (сверка SHA-256) и сохранить. null — готово, иначе причина. */
-    private String saveFrom(String url, String fp, String name) {
+    /**
+     * Скачать по закреплённому сертификату (сверка SHA-256) и сохранить. Android 10+: запись в MediaStore.Downloads, папка
+     * «Download/Пульс ПК», разрешения не нужны. Пока файл пишется, запись «в ожидании» (IS_PENDING=1 — такие файлы проводник
+     * не показывает); флаг снимается только после полной записи, и это проверяется. Любой сбой — запись удаляется, чтобы
+     * не осталось ни «ожидающего», ни недописанного файла.
+     */
+    private Saved saveFrom(String url, String fp, String name) {
+        Saved r = new Saved();
         HttpsURLConnection c = null;
         Uri item = null;
         java.io.File partFile = null;
         boolean ok = false;
+        android.content.ContentResolver cr = getContentResolver();
         try {
             SSLContext ctx = SSLContext.getInstance("TLS");
             ctx.init(null, new TrustManager[] { new X509TrustManager() {
@@ -715,49 +841,105 @@ public class MainActivity extends Activity {
             c.setReadTimeout(20000);
             c.setUseCaches(false);
             c.setInstanceFollowRedirects(false);
-            if (c.getResponseCode() != 200) return getString(R.string.err_response, c.getResponseCode());
+            int code = c.getResponseCode();
+            if (code != 200) { r.error = getString(R.string.err_response, code); return r; }
+            long expected = c.getContentLengthLong();
             java.io.OutputStream out;
             if (Build.VERSION.SDK_INT >= 29) {
                 android.content.ContentValues v = new android.content.ContentValues();
                 v.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
                 v.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/Пульс ПК");
+                String mime = mimeOf(name);
+                if (mime != null) v.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime);
                 v.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
-                item = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-                if (item == null) return getString(R.string.err_no_space);
-                out = getContentResolver().openOutputStream(item);
+                item = cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (item == null) { r.error = getString(R.string.err_no_space); return r; }
+                out = cr.openOutputStream(item, "w");
+                if (out == null) { r.error = getString(R.string.err_no_space); return r; }
             } else {
                 java.io.File dir = getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS);
-                if (dir == null) return getString(R.string.err_no_dir);
+                if (dir == null) { r.error = getString(R.string.err_no_dir); return r; }
                 // Без перезаписи: имя занято — «имя (2).ext», «(3)»…
                 java.io.File f = new java.io.File(dir, name);
                 int dot = name.lastIndexOf('.');
                 String stem = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : "";
                 for (int i = 2; f.exists() && i < 10000; i++) f = new java.io.File(dir, stem + " (" + i + ")" + ext);
-                if (f.exists()) return getString(R.string.err_no_name);
+                if (f.exists()) { r.error = getString(R.string.err_no_name); return r; }
                 partFile = f;
                 out = new java.io.FileOutputStream(f);
             }
+            long written = 0;
             try (java.io.InputStream in = c.getInputStream(); java.io.OutputStream o = out) {
                 byte[] buf = new byte[65536];
-                for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+                for (int n; (n = in.read(buf)) > 0; ) { o.write(buf, 0, n); written += n; }
+                o.flush();
             }
+            // Связь оборвалась на середине, а поток закончился без ошибки — недописанный файл не выдаётся за готовый.
+            if (expected >= 0 && written != expected) { r.error = getString(R.string.err_short); return r; }
             if (item != null) {
                 android.content.ContentValues v = new android.content.ContentValues();
                 v.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
-                getContentResolver().update(item, v, null, null);
+                if (cr.update(item, v, null, null) < 1) { r.error = getString(R.string.err_pending); return r; }
+                // Как файл назвала система (имя занято — она добавляет « (1)») и где он лежит; флаг «в ожидании» точно снят.
+                String shown = name, rel = android.os.Environment.DIRECTORY_DOWNLOADS + "/Пульс ПК/";
+                try (android.database.Cursor q = cr.query(item, new String[] {
+                        android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                        android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                        android.provider.MediaStore.MediaColumns.IS_PENDING }, null, null, null)) {
+                    if (q != null && q.moveToFirst()) {
+                        if (!q.isNull(2) && q.getInt(2) != 0) { r.error = getString(R.string.err_pending); return r; }
+                        if (!q.isNull(0)) shown = q.getString(0);
+                        if (!q.isNull(1)) rel = q.getString(1);
+                    }
+                }
+                r.item = item;
+                r.where = whereOf(rel, shown);
+            } else {
+                r.where = getString(R.string.where_app_folder, partFile.getName());
             }
             ok = true;
-            return null;
+            return r;
+        } catch (java.net.SocketTimeoutException e) {
+            r.error = getString(R.string.err_timeout);
+            return r;
+        } catch (javax.net.ssl.SSLHandshakeException | javax.net.ssl.SSLPeerUnverifiedException e) {
+            // Только отказ при знакомстве — чужой сертификат. Обрыв посреди скачивания по https — тоже SSLException, но это связь.
+            r.error = getString(R.string.err_cert);
+            return r;
+        } catch (java.net.ProtocolException | java.io.EOFException e) {
+            // Поток кончился раньше Content-Length — файл пришёл не целиком.
+            r.error = getString(R.string.err_short);
+            return r;
+        } catch (java.io.IOException e) {
+            r.error = getString(R.string.err_connection);
+            return r;
         } catch (Exception e) {
-            return e.getClass().getSimpleName();
+            r.error = e.getClass().getSimpleName();
+            return r;
         } finally {
-            // Не докачалось — недописанное не остаётся: ни «ожидающая» запись в «Загрузках», ни файл в папке приложения.
+            // Не сохранилось — недописанное не остаётся: ни «ожидающая» запись в «Загрузках», ни файл в папке приложения.
             if (!ok) {
-                if (item != null) try { getContentResolver().delete(item, null, null); } catch (Exception ignored) { }
+                if (item != null) try { cr.delete(item, null, null); } catch (Exception ignored) { }
                 if (partFile != null) try { partFile.delete(); } catch (Exception ignored) { }
             }
             if (c != null) c.disconnect();
         }
+    }
+
+    /** Тип файла по расширению; не знаем — null (тогда тип определит сама система, имя не меняется). */
+    private static String mimeOf(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot < 0 || dot == name.length() - 1) return null;
+        return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** «Download/Пульс ПК/» + имя → «Загрузки/Пульс ПК/имя» (как папку называет проводник телефона). */
+    private String whereOf(String rel, String name) {
+        String d = android.os.Environment.DIRECTORY_DOWNLOADS;
+        if (rel == null) rel = "";
+        if (!rel.isEmpty() && !rel.endsWith("/")) rel = rel + "/";
+        if (rel.equals(d + "/") || rel.startsWith(d + "/")) rel = getString(R.string.folder_downloads) + rel.substring(d.length());
+        return rel + name;
     }
 
     // ------------------------------------------------------------ выбор файлов для страницы (<input type=file>)
@@ -884,6 +1066,12 @@ public class MainActivity extends Activity {
         box.addView(paste);
         Button open = button(getString(R.string.btn_open), true);
         open.setOnClickListener(v -> {
+            // Полная ссылка для приложения (с #fp=…&tls=…) — тем же разбором, что ссылка из QR-кода: отпечаток не теряется.
+            Uri link = typedLink(field.getText().toString());
+            if (link != null) {
+                if (!acceptLink(link, true)) showSetup(getString(R.string.setup_error));
+                return;
+            }
             String u = normalize(field.getText().toString());
             if (u == null) { showSetup(getString(R.string.setup_error)); return; }
             String old = prefs.getString("url", "");

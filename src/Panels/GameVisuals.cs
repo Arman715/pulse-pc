@@ -746,7 +746,7 @@ public sealed class RateRuler : FrameworkElement
         double leftEdge = double.PositiveInfinity;
         foreach (var (x, t) in labels)
         {
-            double tx = Math.Clamp(x - t.Width / 2, 0, w - t.Width);
+            double tx = Math.Clamp(x - t.Width / 2, 0, Math.Max(0, w - t.Width));
             if (tx + t.Width + 6 > leftEdge) continue;
             dc.DrawText(t, new Point(tx, y + 12));
             leftEdge = tx;
@@ -757,7 +757,7 @@ public sealed class RateRuler : FrameworkElement
         dc.DrawEllipse(GV.B(this, "Raised"), null, new Point(cx, y + 1), 10, 10);
         dc.DrawEllipse(ink, null, new Point(cx, y + 1), 7, 7);
         var label = GV.Text(this, L.F("сейчас {0}", nowText), 12, ink, "Din", true);
-        dc.DrawText(label, new Point(Math.Clamp(cx - label.Width / 2, 0, w - label.Width), y - 12 - label.Height + 2));
+        dc.DrawText(label, new Point(Math.Clamp(cx - label.Width / 2, 0, Math.Max(0, w - label.Width)), y - 12 - label.Height + 2));
     }
 }
 
@@ -1004,7 +1004,7 @@ public sealed class PollScale : FrameworkElement
         foreach (int hz in new[] { 125, 250, 500, 1000, 2000, 4000, 8000 })
         {
             var t = GV.Text(this, hz.ToString(CultureInfo.InvariantCulture), 11, ink3, "Din");
-            dc.DrawText(t, new Point(Math.Clamp(X(hz) - t.Width / 2, 0, w - t.Width), top + h + 5));
+            dc.DrawText(t, new Point(Math.Clamp(X(hz) - t.Width / 2, 0, Math.Max(0, w - t.Width)), top + h + 5));
         }
         string[] names = { L.T("мало"), L.T("терпимо"), L.T("хорошо · 500–1000"), L.T("на любителя: процессор нагружается сильнее") };
         for (int i = 0; i < 4; i++)
@@ -1022,8 +1022,8 @@ public sealed class PollScale : FrameworkElement
             double x = X(Rate);
             var ink = GV.B(this, "Ink1");
             var t = GV.Text(this, Rate.ToString(CultureInfo.InvariantCulture), 12, ink, "Din", true);
-            dc.DrawText(t, new Point(Math.Clamp(x - t.Width / 2, 0, w - t.Width), 0));
-            dc.DrawRectangle(ink, null, new Rect(Math.Clamp(x - 1, 0, w - 2), 16, 2, top + h - 14));
+            dc.DrawText(t, new Point(Math.Clamp(x - t.Width / 2, 0, Math.Max(0, w - t.Width)), 0));
+            dc.DrawRectangle(ink, null, new Rect(Math.Clamp(x - 1, 0, Math.Max(0, w - 2)), 16, 2, top + h - 14));
         }
     }
 }

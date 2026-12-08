@@ -168,6 +168,45 @@ input.fld.sm{font-size:12.5px}
 .rrow .t2{font:400 12.5px/17px var(--ui);color:var(--good)}
 .rrow .t2.bad{color:var(--bad)}
 .props .del{margin-top:16px}
+/* 1.6.1: значок кнопки, клавиши, «Убрать страницу» */
+.icons{display:grid;grid-template-columns:repeat(6,1fr);gap:4px}
+.icons button{height:30px;border:1px solid var(--line);background:var(--base);border-radius:4px;display:grid;place-items:center;padding:0;color:var(--ink3)}
+.icons button svg{width:16px;height:16px}
+.icons button:hover{color:var(--ink1);border-color:var(--lineS)}
+.icons button.on{color:var(--base);background:var(--ink1);border-color:var(--ink1)}
+input.fld.keys{cursor:pointer;font-family:var(--mono);font-size:12.5px}
+input.fld.keys:focus{border-color:var(--accent)}
+.chk{display:flex;align-items:center;gap:6px;margin-top:6px;font:400 12.5px/16px var(--ui);color:var(--ink2);cursor:pointer}
+.chk input{margin:0;accent-color:var(--accent)}
+/* цепочка: шаги по порядку и «Добавить шаг» */
+.steps{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:4px;background:var(--base)}
+.step{display:flex;align-items:center;gap:6px;height:30px;padding:0 3px 0 8px;border-top:1px solid var(--line);font:400 12.5px/1 var(--ui);color:var(--ink1)}
+.step:first-child{border-top:0}
+.step .n{width:12px;flex:none;text-align:right;font:400 11.5px/1 var(--mono);color:var(--ink3)}
+.step>svg,.step>.ap{width:15px;height:15px;flex:none;color:var(--ink2);border-radius:3px;object-fit:contain}
+.step .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.step button{width:22px;height:22px;flex:none;display:grid;place-items:center;padding:0;border:0;border-radius:3px;background:transparent;color:var(--ink3)}
+.step button svg{width:13px;height:13px}
+.step button.up svg{transform:rotate(180deg)}
+.step button:not(:disabled):hover{color:var(--ink1);background:var(--track)}
+.step button.x:not(:disabled):hover{color:var(--bad)}
+.step button:disabled{opacity:.3;cursor:default}
+#tile-steps>.note{margin-top:6px}
+.sadd{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.sadd .lbl{margin:0}
+.skinds{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.skinds button{height:28px;min-width:0;padding:0 4px;border:1px solid var(--line);border-radius:4px;background:var(--base);font:400 12px/1 var(--ui);color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.skinds button:hover{color:var(--ink1);border-color:var(--lineS)}
+.skinds button.on{color:var(--base);background:var(--ink1);border-color:var(--ink1);font-weight:600}
+.sadd .chk{margin-top:0}
+.sadd .row{display:flex;gap:6px;min-width:0}
+.sadd .row input.fld{flex:1;width:auto}
+.sadd .row .pbtn{flex:none}
+.pickw{position:relative}
+.optbox{border:1px solid var(--line);border-radius:4px;overflow:hidden;background:var(--base)}
+.optbox .opt:last-child{border-bottom:0}
+#pg-del{max-width:100%;margin-top:6px}
+#pg-del span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .props .live{margin-top:14px}
 
 /* пусто: телефонов нет, ключ не подошёл, нет связи */

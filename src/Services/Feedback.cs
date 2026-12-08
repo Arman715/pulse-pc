@@ -52,7 +52,12 @@ public static class Feedback
     /// <summary>Тема письма: по ней разработчик сортирует почту, поэтому она одинаковая на любом языке интерфейса.</summary>
     public static string Subject(Draft d) => d.Kind == Kind.Review
         ? $"Pulse PC {Installer.Version}: review {d.Stars}/5"
+        : d.Category == IdeaCategory
+        ? $"Pulse PC {Installer.Version}: idea — {Short(d.Text, 60)}"
         : $"Pulse PC {Installer.Version}: problem — {Short(d.Text, 60)}";
+
+    /// <summary>Вид сообщения «предложение, идея» (кнопка «Предложить улучшение» и переключатель в окне проблемы) — по-русски, для письма.</summary>
+    public const string IdeaCategory = "Неудобно, есть идея";
 
     /// <summary>Текст письма (и файл description.txt в архиве).</summary>
     public static string Body(Draft d, string archiveName)
@@ -141,6 +146,10 @@ public static class Feedback
         }
         // Устройства ввода (VID:PID, модель) — чтобы по отчёту можно было добавить заряд новой мыши или гарнитуры.
         try { text += Environment.NewLine + Environment.NewLine + DeviceBattery.HidSummary(); } catch { }
+        // Автозапуск (п. 46): есть ли задача, что запускает, когда запускалась и с каким итогом — «галочка стоит, а не запускается».
+        try { text += Environment.NewLine + Environment.NewLine + Installer.AutostartReport(); } catch { }
+        // Найденные игры по магазинам и разбор описаний Epic (п. 35): по отчёту видно, нашлась ли игра и почему нет.
+        try { text += Environment.NewLine + Environment.NewLine + GameLibrary.Report(); } catch { }
         // Те же правила, что в самом отчёте: имя пользователя и компьютера — только целым словом. Простая замена подстроки
         // при коротком имени («Ann», «PC») портила весь отчёт («ch%USERNAME%el»), а при пустом имени бросала исключение.
         return HealthWatch.Scrub(text);
@@ -177,7 +186,18 @@ public static class Feedback
         string report = SafeReport(false);
         var head = report.Split(Environment.NewLine).Take(6).ToList();
         bool ok = head.Count >= 5 && head[0].StartsWith("Processor:") && head[3].StartsWith("Memory sticks") && head[4].StartsWith("Windows integrity (DISM):");
-        return (ok ? "OK" : "ОШИБКА: строки о памяти и целостности не на месте") + Environment.NewLine + string.Join(Environment.NewLine, head);
+        var fails = new List<string>();
+        if (!ok) fails.Add("строки о памяти и целостности не на месте");
+        // п. 46 и 35: в отчёте — автозапуск и найденные игры с разбором Epic.
+        if (!report.Contains("Autostart: ")) fails.Add("нет строки об автозапуске");
+        if (!report.Contains("Games found: ")) fails.Add("нет списка найденных игр");
+        if (!report.Contains("Epic LauncherInstalled.dat:") || !report.Contains("Epic manifests ")) fails.Add("нет разбора описаний Epic");
+        // п. 18: предложение улучшения — своя тема письма, проблема — как раньше.
+        var idea = new Draft { Kind = Kind.Problem, Category = IdeaCategory, Text = "Сделать кнопку больше" };
+        if (!Subject(idea).Contains(": idea — ")) fails.Add("тема письма с предложением");
+        if (!Subject(new Draft { Kind = Kind.Problem, Category = "Ошибка или сбой", Text = "Падает" }).Contains(": problem — ")) fails.Add("тема письма о проблеме");
+        var tail = report.Split(Environment.NewLine).Where(l => l.StartsWith("Autostart:") || l.StartsWith("Games found:") || l.StartsWith("Epic ")).ToList();
+        return (fails.Count == 0 ? "OK" : "ОШИБКА: " + string.Join("; ", fails)) + Environment.NewLine + string.Join(Environment.NewLine, head.Concat(tail));
     }
 
     /// <summary>«Memory sticks: …» — планки по слотам: объём, частота сейчас и по паспорту, производитель и модель; плюс вывод «разные планки».</summary>

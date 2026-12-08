@@ -125,6 +125,12 @@
                     <CheckBox x:Name="InGame" Style="{StaticResource Toggle}" AutomationProperties.Name="Предупреждать, если заряд кончается во время игры" IsEnabled="False" Click="InGame_Click"/>
                 </p:SetCard.Right>
             </p:SetCard>
+            <!-- 1.6.1: сводка при любом заряде — по желанию; по умолчанию перед игрой только «пора зарядить» -->
+            <p:SetCard x:Name="SummaryCard" Icon="bell" Title="Сводка заряда перед каждой игрой">
+                <p:SetCard.Right>
+                    <CheckBox x:Name="Summary" Style="{StaticResource Toggle}" AutomationProperties.Name="Сводка заряда перед каждой игрой" IsEnabled="False" Click="Summary_Click"/>
+                </p:SetCard.Right>
+            </p:SetCard>
         </UniformGrid>
         <WrapPanel Margin="0,2,0,0">
             <Button Content="Открыть «Оверлей»" Margin="0,0,14,0" Click="Overlay_Click"/>

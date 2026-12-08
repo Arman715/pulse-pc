@@ -185,31 +185,175 @@ public static class GameLibrary
     }
 
     // ------------------------------------------------------------------ Epic
-    // Игры Epic Games: у каждой установленной — файл-описание в общей папке лаунчера.
-    private static void AddEpic(List<GameEntry> games)
+    // Игры Epic Games: у каждой установленной — файл-описание (*.item) в папке лаунчера и строка в LauncherInstalled.dat.
+    // 07.12.2026 (п. 35): у человека с играми на диске D Fortnite не находился. Теперь: папка описаний — и из реестра
+    // (AppDataPath, если данные лаунчера переносили), и обычная; пустой bIsApplication не отбрасывает игру (только явное false);
+    // пробелы и кавычки в пути убираются; перенесённая игра ищется по LauncherInstalled.dat (лаунчер обновляет его при переносе);
+    // игры, у которых есть строка в LauncherInstalled.dat, но нет описания, тоже берутся.
+    private static void AddEpic(List<GameEntry> games) => AddEpic(games, EpicManifestDirs(), EpicInstalledFile(), null);
+
+    private static string CommonData => Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+
+    /// <summary>Где лаунчер Epic хранит описания игр: путь из реестра (AppDataPath\Manifests) и обычный, без повторов.</summary>
+    internal static List<string> EpicManifestDirs()
     {
-        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Epic\EpicGamesLauncher\Data\Manifests");
-        if (!Directory.Exists(dir)) return;
-        foreach (string file in Directory.GetFiles(dir, "*.item"))
+        var dirs = new List<string>();
+        foreach (string root in new[] { @"SOFTWARE\WOW6432Node\Epic Games\EpicGamesLauncher", @"SOFTWARE\Epic Games\EpicGamesLauncher" })
         {
             try
             {
-                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
-                var r = doc.RootElement;
-                string S(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : "";
-                string title = S("DisplayName"), location = S("InstallLocation"), app = S("AppName");
-                bool isApp = r.TryGetProperty("bIsApplication", out var a) && a.ValueKind == System.Text.Json.JsonValueKind.True;
-                if (title == "" || !isApp || !Directory.Exists(location) || games.Any(g => g.Title == title)) continue;
-                if (NotGames.Any(x => title.Contains(x, StringComparison.OrdinalIgnoreCase)) || title.StartsWith("Unreal Engine", StringComparison.OrdinalIgnoreCase)) continue;
-                games.Add(new GameEntry
-                {
-                    Title = title, Caption = "Epic Games",
-                    Target = $"com.epicgames.launcher://apps/{app}?action=launch&silent=true",
-                    InstallDir = location, Source = "epic",
-                });
+                using var k = Registry.LocalMachine.OpenSubKey(root);
+                if (k?.GetValue("AppDataPath") is string p && p.Trim().Trim('"') is { Length: > 0 } data)
+                    dirs.Add(Path.Combine(data, "Manifests"));
             }
             catch { }
         }
+        dirs.Add(Path.Combine(CommonData, @"Epic\EpicGamesLauncher\Data\Manifests"));
+        return dirs.Select(Norm).Where(d => d != null).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    internal static string EpicInstalledFile() => Path.Combine(CommonData, @"Epic\UnrealEngineLauncher\LauncherInstalled.dat");
+
+    /// <summary>LauncherInstalled.dat: AppName → папка установки (лаунчер переписывает её при переносе игры).</summary>
+    internal static Dictionary<string, string> EpicInstalled(string file)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (string.IsNullOrEmpty(file) || !File.Exists(file)) return map;
+            using var doc = System.Text.Json.JsonDocument.Parse(ReadShared(file));
+            if (!doc.RootElement.TryGetProperty("InstallationList", out var list) || list.ValueKind != System.Text.Json.JsonValueKind.Array) return map;
+            foreach (var e in list.EnumerateArray())
+            {
+                string app = Str(e, "AppName").Trim(), loc = Str(e, "InstallLocation").Trim().Trim('"');
+                if (app != "" && loc != "") map[app] = loc;
+            }
+        }
+        catch { }
+        return map;
+    }
+
+    private static string Str(System.Text.Json.JsonElement r, string k) =>
+        r.ValueKind == System.Text.Json.JsonValueKind.Object && r.TryGetProperty(k, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() ?? "" : "";
+
+    /// <summary>Прочитать файл, даже если лаунчер держит его открытым на запись.</summary>
+    private static string ReadShared(string file)
+    {
+        using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var sr = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        return sr.ReadToEnd();
+    }
+
+    private static bool SameGame(List<GameEntry> games, string title, string dir)
+    {
+        string d = Norm(dir);
+        return games.Any(g => string.Equals(g.Title, title, StringComparison.OrdinalIgnoreCase)
+                              || (d != null && string.Equals(Norm(g.InstallDir), d, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    /// Не игра: движок Unreal (UE_5.x) и всё, что лежит внутри него, — дополнения движка (…\Engine\Plugins\…) тоже есть
+    /// в LauncherInstalled.dat, и без описания они попали бы в список игр под именем своей папки.
+    /// </summary>
+    internal static bool NotEpicGame(string title, string app, string location = null)
+    {
+        if (NotGames.Any(x => title.Contains(x, StringComparison.OrdinalIgnoreCase)) || title.StartsWith("Unreal Engine", StringComparison.OrdinalIgnoreCase)
+            || app.StartsWith("UE_", StringComparison.OrdinalIgnoreCase)) return true;
+        string p = (location ?? "").Replace('/', '\\') + "\\";
+        return p.Contains(@"\Engine\Plugins\", StringComparison.OrdinalIgnoreCase) || p.Contains(@"\UE_", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Игры Epic из папок описаний и LauncherInstalled.dat. diag — для отчёта «Сообщить о проблеме»: сколько описаний
+    /// найдено и почему какие-то отброшены (по-английски, как остальные служебные строки отчёта).
+    /// </summary>
+    internal static void AddEpic(List<GameEntry> games, IEnumerable<string> manifestDirs, string installedFile, List<string> diag)
+    {
+        var installed = EpicInstalled(installedFile);
+        diag?.Add($"Epic LauncherInstalled.dat: {(File.Exists(installedFile ?? "") ? installed.Count + " entries" : "not found")}");
+        var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string dir in manifestDirs)
+        {
+            string[] files;
+            try { files = Directory.Exists(dir) ? Directory.GetFiles(dir, "*.item") : null; }
+            catch (Exception ex) { diag?.Add($"Epic manifests {dir}: not readable ({ex.Message})"); continue; }
+            diag?.Add($"Epic manifests {dir}: {(files == null ? "no folder" : files.Length + " files")}");
+            if (files == null) continue;
+            foreach (string file in files)
+            {
+                string name = Path.GetFileName(file);
+                try
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(ReadShared(file));
+                    var r = doc.RootElement;
+                    string title = Str(r, "DisplayName").Trim(), location = Str(r, "InstallLocation").Trim().Trim('"'), app = Str(r, "AppName").Trim();
+                    string main = Str(r, "MainGameAppName").Trim();
+                    if (app != "") seenApps.Add(app);
+                    // Только явное «не приложение»: у части описаний поля нет вовсе — раньше такие игры терялись.
+                    if (r.TryGetProperty("bIsApplication", out var a) && a.ValueKind == System.Text.Json.JsonValueKind.False) { diag?.Add($"  skip {name} ({title}): not an application"); continue; }
+                    if (main != "" && app != "" && !main.Equals(app, StringComparison.OrdinalIgnoreCase)) { diag?.Add($"  skip {name} ({title}): add-on of {main}"); continue; }
+                    if (r.TryGetProperty("bIsIncompleteInstall", out var inc) && inc.ValueKind == System.Text.Json.JsonValueKind.True) { diag?.Add($"  skip {name} ({title}): install not finished"); continue; }
+                    if (title == "") title = app != "" ? app : Path.GetFileName(location.TrimEnd('\\', '/'));
+                    // Игру перенесли (другой диск, папка): описание ещё со старым путём, а LauncherInstalled.dat — с новым.
+                    if (!Directory.Exists(location) && app != "" && installed.TryGetValue(app, out var moved) && Directory.Exists(moved)) location = moved;
+                    if (title == "") { diag?.Add($"  skip {name}: no name"); continue; }
+                    if (!Directory.Exists(location)) { diag?.Add($"  skip {name} ({title}): folder not found «{location}»"); continue; }
+                    if (NotEpicGame(title, app, location)) { diag?.Add($"  skip {name} ({title}): not a game"); continue; }
+                    if (SameGame(games, title, location)) { diag?.Add($"  skip {name} ({title}): already in the list"); continue; }
+                    games.Add(new GameEntry
+                    {
+                        Title = title, Caption = "Epic Games",
+                        Target = $"com.epicgames.launcher://apps/{app}?action=launch&silent=true",
+                        InstallDir = location, Source = "epic",
+                    });
+                }
+                catch (Exception ex) { diag?.Add($"  skip {name}: unreadable ({ex.GetType().Name})"); }
+            }
+        }
+        // Есть в LauncherInstalled.dat, а описания нет (папку описаний чистили или лаунчер переустанавливали).
+        foreach (var (app, location) in installed)
+        {
+            if (seenApps.Contains(app)) continue;
+            string title = Path.GetFileName(location.TrimEnd('\\', '/'));
+            if (title == "" || !Directory.Exists(location)) { diag?.Add($"  skip installed {app}: folder not found «{location}»"); continue; }
+            if (NotEpicGame(title, app, location)) { diag?.Add($"  skip installed {app}: engine or engine plug-in"); continue; }
+            if (SameGame(games, title, location)) continue;
+            diag?.Add($"  {app}: taken from LauncherInstalled.dat (no manifest)");
+            games.Add(new GameEntry
+            {
+                Title = title, Caption = "Epic Games",
+                Target = $"com.epicgames.launcher://apps/{app}?action=launch&silent=true",
+                InstallDir = location, Source = "epic",
+            });
+        }
+    }
+
+    /// <summary>
+    /// Для отчёта «Сообщить о проблеме» (п. 35): сколько игр найдено в каждом магазине и какие, а для Epic — где искались
+    /// описания и почему какие-то отброшены. Только чтение.
+    /// </summary>
+    public static string Report()
+    {
+        var lines = new List<string>();
+        try
+        {
+            var all = Load();
+            lines.Add($"Games found: {all.Count}");
+            foreach (var g in all.GroupBy(g => g.Source == "" ? "?" : g.Source).OrderByDescending(g => g.Count()))
+            {
+                var titles = g.Select(x => x.Title).Take(40).ToList();
+                lines.Add($"  {g.Key} {g.Count()}: {string.Join(", ", titles)}{(g.Count() > titles.Count ? ", …" : "")}");
+            }
+        }
+        catch (Exception ex) { lines.Add("Games: list failed — " + ex.Message); }
+        try
+        {
+            var diag = new List<string>();
+            AddEpic(new List<GameEntry>(), EpicManifestDirs(), EpicInstalledFile(), diag);
+            lines.AddRange(diag.Take(60));
+        }
+        catch (Exception ex) { lines.Add("Epic: check failed — " + ex.Message); }
+        return string.Join(Environment.NewLine, lines);
     }
 
     // ------------------------------------------------------------------ GOG

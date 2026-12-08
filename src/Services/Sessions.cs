@@ -83,10 +83,15 @@ public static class GameDetector
                 && !StillRunning(new DetectedGame { Name = "Проверка", Pid = 0 }) && !StillRunning(new DetectedGame { Name = "Проверка", Pid = int.MaxValue - 1 }));
             // Путь своего процесса читается через общий буфер так же, как раньше через StringBuilder.
             Check("путь процесса: свой файл", string.Equals(PathOf(Environment.ProcessId), Environment.ProcessPath, StringComparison.OrdinalIgnoreCase));
+            // Лаунчер → игра (Windrose): запись переходит на новый процесс, только если играют в его окне и старый не рисует кадров.
+            Check("запись переходит на новый процесс игры только по окну и без кадров у прежнего",
+                SessionRecorder.FollowNewProcess(200, 100, 200, true) && !SessionRecorder.FollowNewProcess(200, 100, 200, false)
+                && !SessionRecorder.FollowNewProcess(200, 100, 300, true) && !SessionRecorder.FollowNewProcess(100, 100, 100, true)
+                && !SessionRecorder.FollowNewProcess(0, 100, 0, true));
         }
         catch (Exception ex) { fails.Add("исключение: " + ex.Message); }
         finally { Volatile.Write(ref custom, saved); }
-        return fails.Count == 0 ? "OK (10 проверок)" : "FAIL: " + string.Join("; ", fails);
+        return fails.Count == 0 ? "OK (11 проверок)" : "FAIL: " + string.Join("; ", fails);
     }
 
     public static List<CustomGame> CustomList() => Volatile.Read(ref custom).Select(g => new CustomGame { Name = g.Name, Exe = g.Exe }).ToList();
@@ -499,6 +504,11 @@ public sealed class SessionRecorder
     /// <summary>Базовая частота процессора, ГГц: ниже неё под нагрузкой — значит, процессор сбрасывает частоту.</summary>
     public double CpuBaseGhz { get; set; }
     public DateTime StartedAt { get; private set; }
+    /// <summary>
+    /// Номер записи: растёт с каждой новой сессией и не меняется, когда та же сессия переходит на новый процесс игры (лаунчер → игра).
+    /// По нему окно отличает «та же игра, другой процесс» от «игру перезапустили».
+    /// </summary>
+    public int SessionNo { get; private set; }
     /// <summary>Сколько уже записано (без сна компьютера и разрывов) — для «записано …» на экране.</summary>
     public TimeSpan Recorded => TimeSpan.FromSeconds(recordedSec);
     public bool IsRecording => CurrentGame != null;
@@ -550,6 +560,15 @@ public sealed class SessionRecorder
             // Иначе запись кадров и сети и «игровые» настройки остались бы привязаны к процессу, которого уже нет.
             if (CurrentGame != null && (CurrentGame != game || (detected.Pid != GamePid && !IsAlive(GamePid)))) Finish(net);
             if (CurrentGame == null) Begin(detected, net);
+            else if (detected.Pid != GamePid && detected.Pid > 0)
+            {
+                // Та же игра в другом процессе, а прежний ещё жив (лаунчер → игра, перезапуск игры самой собой): если играют в окне
+                // нового процесса, а прежний давно не рисует кадров, запись переходит на новый. Иначе PresentMon оставался бы на
+                // старом процессе, и FPS в отчёте был бы только за первую минуту (Windrose, п. 24 списка 1.6.1).
+                var cap = fps;
+                bool stale = cap == null || (DateTime.Now - cap.LiveAt).TotalSeconds >= FollowStaleSec;
+                if (FollowNewProcess(detected.Pid, GamePid, SessionCulprits.ForegroundPid(), stale)) SwitchProcess(detected);
+            }
             misses = 0;
             RecheckCautious();
             Add(sample, gpuSample, net);
@@ -560,6 +579,57 @@ public sealed class SessionRecorder
             // Замеры рабочего стола за эти секунды в отчёт не идут: на короткой сессии они заметно меняли бы средние.
             if (++misses >= 8) Finish(net);
         }
+    }
+
+    /// <summary>Сколько секунд прежний процесс не рисовал кадров, чтобы запись перешла на новый процесс той же игры.</summary>
+    public const double FollowStaleSec = 10;
+
+    /// <summary>
+    /// Переходить ли записи на новый процесс той же игры (прежний ещё жив). Только если окно на переднем плане — у нового процесса
+    /// (в него и играют) и прежний не рисует кадров (или кадры не записываются): так служебный процесс игры, который вдруг стал
+    /// «тяжелее», запись не уведёт. Чистая функция (самопроверка).
+    /// </summary>
+    public static bool FollowNewProcess(int newPid, int oldPid, int foregroundPid, bool oldFramesStale) =>
+        newPid > 0 && newPid != oldPid && foregroundPid == newPid && oldFramesStale;
+
+    /// <summary>
+    /// Запись той же сессии переходит на новый процесс игры: номер процесса, имя файла, отметка осторожного режима, запись кадров
+    /// и сети — по новому процессу. Кадры прежнего процесса (заставка лаунчера) в итог не идут: это не кадры игры.
+    /// </summary>
+    private void SwitchProcess(DetectedGame detected)
+    {
+        int old = GamePid;
+        GamePid = detected.Pid;
+        if (!string.IsNullOrEmpty(detected.Path)) { gamePath = detected.Path; gameImage = Path.GetFileNameWithoutExtension(detected.Path); }
+        // Осторожный режим — заново по файлу нового процесса и до запуска записи кадров: у лаунчера античита могло не быть,
+        // а у самой игры он есть. Как и в RecheckCautious, решение только ужесточается: снимает его лишь выбор человека.
+        var decided = CautiousMode.For(CurrentGame, gamePath);
+        if (decided.Cautious && cautious?.Cautious != true)
+        {
+            cautious = decided;
+            framesDropped = true; framesFrom = null;
+            Log.Info($"осторожный режим для {CurrentGame}: античит {decided.AntiCheat?.Name} у нового процесса игры — запись кадров и сети игры остановлена");
+        }
+        CautiousMode.SetCurrent(cautious, GamePid);
+        gpuProbe = gpuProbe != null && cautious?.AllowGpuProbe == true ? new GameGpuProbe() : null;
+        var oldCapture = fps; var oldWatcher = gameNet;
+        bool hadFrames = oldCapture != null;
+        fps = null; gameNet = null;
+        if (RecordFps && cautious != null && cautious.AllowFrames && cautious.AllowGameNet && !framesDropped)
+        {
+            var capture = new FpsCapture { Origin = StartedAt };
+            if (capture.Start(GamePid)) fps = capture;
+            var watcher = new GameNetMonitor();
+            if (watcher.Start(GamePid)) gameNet = watcher; else watcher.Dispose();
+        }
+        Log.Info($"запись {CurrentGame}: игра перешла в другой процесс ({old} → {GamePid}, «{gameImage}»), прежний ещё работает" +
+                 (hadFrames ? " — кадры и сеть дальше записываются по новому процессу" : ""));
+        if (oldCapture != null || oldWatcher != null)
+            Task.Run(() =>
+            {
+                try { oldCapture?.Stop(); } catch { }
+                try { oldWatcher?.Dispose(); } catch { }
+            });
     }
 
     /// <summary>Завершить запись немедленно (при выходе из программы).</summary>
@@ -643,6 +713,7 @@ public sealed class SessionRecorder
 
     private void Begin(DetectedGame game, NetMonitor net)
     {
+        SessionNo++;
         CurrentGame = game.Name; GamePid = game.Pid; StartedAt = DateTime.Now; startedUtc = DateTime.UtcNow; misses = 0;
         framesFrom = null; framesDropped = false; linkProbed = false;
         lastAddTs = 0; recordedSec = 0;

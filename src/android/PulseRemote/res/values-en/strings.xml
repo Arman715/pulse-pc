@@ -12,11 +12,13 @@
     <string name="btn_open">Open the remote</string>
 
     <string name="bad_link">Unrecognized link</string>
+    <string name="link_damaged">The link is damaged: the certificate fingerprint in it can\'t be read (the part after # was cut off). Copy the whole link from the Phone section or point the camera at the code.</string>
     <string name="dlg_other_title">Different computer?</string>
     <string name="dlg_cert_title">Computer certificate</string>
     <string name="dlg_other_msg">The link points to a different computer: %1$s. Connect it instead of the previous one? This phone\'s key for the previous computer will be erased.</string>
     <string name="dlg_otherfp_msg">The link changes the computer\'s certificate to %1$s (was %2$s). This happens after reinstalling Pulse PC, or if someone slipped you a link. Compare it with the fingerprint in Pulse PC → Phone → Connection. The phone\'s key will be erased and you will have to allow control again.</string>
     <string name="dlg_newfp_msg">The link turns on encryption with certificate %1$s. Compare it with the fingerprint in Pulse PC → Phone → Connection. You will have to allow control on the computer again.</string>
+    <string name="dlg_check_fp">Fingerprint in the link: %1$s. Compare it with the fingerprint in Pulse PC → System → Phone → Connection. If it matches, the remote will work with encryption. If not, tap \"No\".</string>
 
     <string name="trust_title">Trust this computer?</string>
     <string name="trust_msg">The computer answering over the cable has the fingerprint\n\n%1$s\n\nCompare it with the fingerprint in Pulse PC → System → Phone → Connection (next to the \"For the app\" code). If it matches, the remote will work over the cable and Wi-Fi with encryption only. If it does not match or you cannot see it, tap \"No\".</string>
@@ -37,17 +39,27 @@
 
     <string name="setup_title">Connect a\ncomputer</string>
     <string name="setup_text">On the computer open Pulse PC → System → Phone and point the camera at the \"For the Android app\" code. Or copy the remote\'s address and paste it here.</string>
-    <string name="setup_hint">http://192.168.1.5:8765/key/r</string>
-    <string name="setup_error">Enter the remote\'s address from the Phone section: http://address:port/key/r on your home network.</string>
-    <string name="setup_foot">Works on the home network only. Each connection is confirmed on the computer. A pasted address works without encryption; for encryption and files use the \"For the app\" code.</string>
+    <string name="setup_hint">pulsepc://192.168.1.5:8765/key/r#fp=…</string>
+    <string name="setup_error">Enter the link from the Phone section: pulsepc://address:port/key/r#fp=… or http://address:port/key/r on your home network.</string>
+    <string name="setup_foot">Works on the home network only. Each connection is confirmed on the computer. An http://… address works without encryption. For encryption and files, scan the \"For the app\" code or paste its whole link (pulsepc://…#fp=…).</string>
 
     <string name="pick_files">Files for the computer</string>
     <string name="file_default">file</string>
-    <string name="saved_downloads">Saved to Downloads: %1$s</string>
-    <string name="saved_app_folder">Saved to the app folder (Android/data/ru.pulsepc.remote/files/Download): %1$s</string>
+    <string name="saved_title">File saved</string>
+    <string name="saved_where">Where to find it in the phone\'s file manager:\n\n%1$s</string>
+    <string name="folder_downloads">Download</string>
+    <string name="where_app_folder">Android/data/ru.pulsepc.remote/files/Download/%1$s</string>
+    <string name="btn_open_file">Open</string>
+    <string name="btn_done">Done</string>
+    <string name="open_failed">There is no app on the phone that opens this kind of file.</string>
     <string name="save_failed">Download failed: %1$s</string>
     <string name="err_response">response %1$d</string>
     <string name="err_no_space">no room for the file</string>
     <string name="err_no_dir">no folder</string>
     <string name="err_no_name">no free file name</string>
+    <string name="err_short">the file did not arrive in full, try again</string>
+    <string name="err_pending">the phone did not let the app finish writing the file</string>
+    <string name="err_timeout">the computer stopped responding</string>
+    <string name="err_cert">the computer\'s certificate does not match</string>
+    <string name="err_connection">the connection to the computer was lost, try again</string>
 </resources>

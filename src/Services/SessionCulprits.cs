@@ -228,10 +228,58 @@ public sealed class GameGpuProbe
     public double WorkMs { get { lock (votes) return workMs; } }
     public int Probes { get { lock (votes) return probes; } }
 
+    /// <summary>
+    /// Счётчики производительности Windows на этом ПК не читаются (повреждены: «Cannot load Counter Name data because an invalid
+    /// index '' was read from the registry», отчёт 07.12). Причина пишется в журнал один раз, и до перезапуска программы опросов
+    /// больше нет — ни в этой сессии, ни в следующих: каждый был бы той же ошибкой. Адаптер тогда — единственный настоящий, если он один.
+    /// </summary>
+    public static bool CountersBroken => countersBroken != 0;
+    private static int countersBroken;
+
+    /// <summary>Ошибка значит «счётчики Windows не работают» (а не случайный сбой одного опроса). Чистая функция (самопроверка).</summary>
+    public static bool IsBrokenCounters(Exception ex) =>
+        ex is InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or FormatException
+        || ex?.InnerException is System.ComponentModel.Win32Exception;
+
+    /// <summary>Сколько опросов подряд (в любых сессиях) должно сорваться на ошибке счётчиков, чтобы считать их повреждёнными.</summary>
+    public const int BrokenAfter = 3;
+    private static int failStreak;
+
+    /// <summary>
+    /// Ошибка — именно та, что бывает при повреждённых счётчиках (не прочитать имена счётчиков из реестра). Она не проходит сама,
+    /// и опросы прекращаются сразу. Прочие ошибки счётчиков (категория «GPU Engine» пропала на время сброса драйвера, реестр
+    /// счётчиков перестраивается) — разовые. Чистая функция (самопроверка).
+    /// </summary>
+    public static bool IsCorruptCounters(Exception ex)
+    {
+        for (var e = ex; e != null; e = e.InnerException)
+            if (e.Message.Contains("Counter Name data", StringComparison.OrdinalIgnoreCase)
+                || e.Message.Contains("invalid index", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// Прекращать ли опросы до перезапуска программы: ошибка повреждённых счётчиков — сразу, прочие ошибки счётчиков — только
+    /// после BrokenAfter неудач подряд (удачный опрос счёт обнуляет). Чистая функция (самопроверка).
+    /// </summary>
+    public static bool BrokenNow(Exception ex, int failsInRow) =>
+        IsBrokenCounters(ex) && (IsCorruptCounters(ex) || failsInRow >= BrokenAfter);
+
+    // В этой сессии опрос сорвался на ошибке счётчиков: если видеокарта одна, итог — она (как при повреждённых счётчиках).
+    private volatile bool failedHere;
+
+    private static void MarkBroken(Exception ex)
+    {
+        if (Interlocked.Exchange(ref countersBroken, 1) != 0) return;
+        Log.Info("видеоадаптер игры: счётчики производительности Windows на этом ПК не читаются (" + ex.GetType().Name + ": " + ex.Message +
+                 "). Скорее всего, они повреждены. Без них не видно, на какой видеокарте шла игра; до перезапуска программы опросов больше не будет" +
+                 " — если видеокарта одна, берётся она.");
+    }
+
     public void Tick(int pid, DateTime startedAt)
     {
         var now = DateTime.Now;
-        if (busy || pid <= 0) return;
+        if (busy || pid <= 0 || CountersBroken) return;
         if (next == default) next = startedAt.AddSeconds(45);
         if (now < next) return;
         // 45 с, 3 минуты, дальше раз в 10 минут: адаптер за игру не меняется, а выборка счётчиков — заметная работа (~0,3 с).
@@ -244,7 +292,15 @@ public sealed class GameGpuProbe
             try
             {
                 string luid = Probe(pid, sw);
+                Interlocked.Exchange(ref failStreak, 0);
                 lock (votes) { if (luid != null) votes[luid] = votes.GetValueOrDefault(luid) + 1; }
+            }
+            catch (Exception ex) when (IsBrokenCounters(ex))
+            {
+                failedHere = true;
+                int n = Interlocked.Increment(ref failStreak);
+                if (BrokenNow(ex, n)) MarkBroken(ex);
+                else Log.Info($"видеоадаптер игры: счётчики Windows не прочитались ({ex.GetType().Name}: {ex.Message}), неудача {n} из {BrokenAfter} подряд — опрос повторится");
             }
             catch (Exception ex) { Log.Error("видеоадаптер игры", ex); }
             finally
@@ -309,9 +365,21 @@ public sealed class GameGpuProbe
     {
         string luid;
         lock (votes) luid = votes.OrderByDescending(x => x.Value).Select(x => x.Key).FirstOrDefault();
-        if (luid == null) return null;
+        if (luid == null && !CountersBroken && !failedHere) return null;
         adapters ??= Kmt.Enumerate();
-        return Describe(luid, adapters);
+        // Счётчики Windows повреждены (или в этой сессии не прочитались): без них адаптер игры известен, только если настоящая видеокарта одна.
+        luid ??= OnlyAdapter(adapters);
+        return luid == null ? null : Describe(luid, adapters);
+    }
+
+    /// <summary>
+    /// Единственная настоящая видеокарта (без виртуальных: Parsec, Hyper-V, удалённый рабочий стол) или null, если их несколько
+    /// или ни одной: угадывать, на какой из двух шла игра, нельзя — это и есть вопрос «игра на встроенной?». Чистая функция.
+    /// </summary>
+    public static string OnlyAdapter(List<KmtAdapter> adapters)
+    {
+        var real = (adapters ?? new()).Where(x => !GpuVendors.IsVirtual(x.Name)).ToList();
+        return real.Count == 1 ? real[0].Key : null;
     }
 
     public static (string Used, bool Integrated, string Discrete, bool Hybrid)? Describe(string luid, List<KmtAdapter> adapters)

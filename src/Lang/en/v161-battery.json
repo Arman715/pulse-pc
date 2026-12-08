@@ -1,0 +1,11 @@
+{
+  "Заряд садится": "Battery running low",
+  "{0}: {1} — пора зарядить": "{0}: {1} — time to charge",
+  "Сводка заряда перед каждой игрой": "Battery summary before every game",
+  "При запуске игры — уведомление у часов, только если у какого-то устройства {0} % и меньше: «подзарядите мышь». Один раз за игру.": "When a game starts — a notification by the clock, only if some device is at {0}% or less: “charge your mouse”. Once per game.",
+  "Во время игры — уведомление, когда заряд опустится до {0} %: на каждой отметке один раз за игру.": "During a game — a notification when the battery drops to {0}%: once per game at each mark.",
+  "При каждом запуске игры — заряд всех устройств, даже если его хватает. Работает, только когда включено напоминание перед игрой.": "Every time a game starts — the battery of all devices, even when there is enough charge. Works only while the reminder before a game is on.",
+  "Ответ устройства: {0}": "Device reply: {0}",
+  "уведомление у часов, только если у какого-то устройства 20 % и меньше: «Заряд: гарнитура 35 %, мышь 12 % — подзарядите мышь». Сводку перед каждой игрой, даже если заряда хватает, можно включить в разделе «Заряд устройств»": "a notification by the clock, only if some device is at 20% or less: “Battery: headset 35%, mouse 12% — charge your mouse”. A summary before every game, even when there is enough charge, can be turned on in the Device battery section",
+  "уведомление на 20, 15, 10 и 5 % — на каждой отметке один раз за игру. На 10 % и меньше — «скоро выключится»": "a notification at 20, 15, 10 and 5% — once per game at each mark. At 10% or less — “will turn off soon”"
+}

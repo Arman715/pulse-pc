@@ -818,6 +818,18 @@ public static class PanelLayouts
                 && CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "url", Url = "file:///C:/x" }), 3) != null
                 && CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "keys", Keys = new() { "notakey" } }), 3) != null
                 && CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "macro", Steps = new() { new RemoteDo { Kind = "pc", Name = "off" } } }), 3) != null);
+            // Кнопки, которые даёт редактор 1.6.1: «Выключить ПК», «Клавиши» (обозначения строчными, как их собирает editor.js),
+            // новая «Клавиши» ещё без сочетания (пустое действие).
+            Check("кнопки редактора 1.6.1: «Выключить ПК», клавиши строчными, пустая — принимаются",
+                CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "pc", Name = "off" }), 3) == null
+                && CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "keys", Keys = new() { "ctrl", "shift", "win", "s" } }), 3) == null
+                && CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "keys", Keys = new() { "alt", "f13" } }), 3) == null
+                && CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "keys", Keys = new() { "num5" } }), 3) == null
+                && CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "keys", Keys = new() { "pgdn", "prtscr", "left" } }), 3) == null
+                && CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "none" }), 3) == null);
+            Check("клавиши: одни модификаторы и больше 4 — не принимаются",
+                CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "keys", Keys = new() { "ctrl", "shift" } }), 3) != null
+                && CheckTile(Btn("a", 0, 0, new RemoteDo { Kind = "keys", Keys = new() { "ctrl", "alt", "shift", "win", "s" } }), 3) != null);
 
             // Пропавшая программа: помечается ровно её плитка, остальное работает. Телефон dm — три кнопки в нижнем ряду «Работы».
             AppExists = _ => true;
@@ -857,6 +869,13 @@ public static class PanelLayouts
             cur = Load("dev1");
             string newId = cur.Pages[^1].Id;
             Check("страница убирается", Apply("dev1", cur.Rev, new PanelOp { Op = "page.remove", Page = newId }).Ok && Load("dev1").Pages.Count == cur.Pages.Count - 1);
+            // Страницу, которую открывает кнопка-папка, не убрать (редактор 1.6.1 показывает этот отказ как есть); без папки — убирается.
+            Apply("dev1", Load("dev1").Rev, new PanelOp { Op = "page.add", PageData = new PanelPage { Id = "fold", Title = "Папка" } });
+            var fadd = Apply("dev1", Load("dev1").Rev, Add(new PanelTile { Id = "fb1", Type = "folder", X = 0, Y = 5, W = 1, H = 1, Do = new RemoteDo { Kind = "folder", Page = "fold" } }));
+            var frm = Apply("dev1", Load("dev1").Rev, new PanelOp { Op = "page.remove", Page = "fold" });
+            Check("страницу, которую открывает папка, не убрать", fadd.Ok && !frm.Ok && frm.Error == L.T("Эта страница открывается кнопкой-папкой.") && Load("dev1").Pages.Any(p => p.Id == "fold"));
+            Apply("dev1", Load("dev1").Rev, Rm("fb1"));
+            Check("папку убрали — страница убирается", Apply("dev1", Load("dev1").Rev, new PanelOp { Op = "page.remove", Page = "fold" }).Ok && Load("dev1").Pages.All(p => p.Id != "fold"));
             Load("dev3");
             Check("последнюю страницу убрать нельзя", Load("dev3").Pages.Select(p => p.Id).ToList().Aggregate(Load("dev3"), (acc, id) =>
                 { var rr = Apply("dev3", acc.Rev, new PanelOp { Op = "page.remove", Page = id }); return rr.Layout ?? acc; }).Pages.Count == 1);

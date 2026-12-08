@@ -23,10 +23,18 @@ public static class AtomicFile
         {
             string tmp = path + ".tmp";
             byte[] bytes = (encoding ?? Utf8).GetBytes(text);
-            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            // Временный файл бывает на миг занят чужим процессом (антивирус, OneDrive, индексатор): журнал 02.12 — «settings.json.tmp
+            // используется другим процессом», и настройки не сохранились. Несколько коротких повторов, потом — ошибка, как раньше.
+            for (int attempt = 0; ; attempt++)
             {
-                fs.Write(bytes, 0, bytes.Length);
-                fs.Flush(true);
+                try
+                {
+                    using var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(true);
+                    break;
+                }
+                catch (IOException ex) when (attempt < 5 && (ex.HResult & 0xFFFF) is 32 or 33) { Thread.Sleep(60 * (attempt + 1)); }
             }
             if (File.Exists(path))
             {

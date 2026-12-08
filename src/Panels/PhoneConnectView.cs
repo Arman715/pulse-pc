@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using PulsePC.Services;
@@ -46,6 +47,14 @@ public sealed class PhoneConnectView : StackPanel
     private readonly StackPanel cableSteps = new() { Margin = new Thickness(0, 10, 0, 0) };
     private readonly TextBlock cableState = PhoneUi.Text("", "Caption");
     private readonly TextBlock cableNote = PhoneUi.Text("", "Caption");
+    private readonly Grid cableServerRow = new() { Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
+    private readonly TextBlock cableServerText = PhoneUi.Text("", "Caption");
+    private readonly Button cableServerBtn = PhoneUi.Button(L.T("Включить"));
+    private readonly Button probeBtn = PhoneUi.Button(L.T("Проверить связь с телефоном"));
+    private readonly TextBlock probeText = PhoneUi.Text("", "Body");
+    /// <summary>Когда нажали «Проверить связь с телефоном» (default — проверки нет).</summary>
+    private DateTime probeSince;
+    private readonly QrView releaseQr = new();
     private readonly PhoneFilesCard files = new();
     private readonly ObsCard obs = new();
     private readonly PhoneExtrasCard extras = new();
@@ -61,6 +70,7 @@ public sealed class PhoneConnectView : StackPanel
 
     public PhoneConnectView()
     {
+        Children.Add(HowTo());
         top.Children.Add(WifiCard());
         top.Children.Add(AndroidCard());
         top.Children.Add(CableCard());
@@ -83,6 +93,30 @@ public sealed class PhoneConnectView : StackPanel
     }
 
     // ================================================================== карточки
+    /// <summary>Как подключить телефон — одна строка над карточками (iPhone — браузер, Android — и приложение, одна сеть).</summary>
+    /// iPhone — отдельной строкой (бот 07.12, LkGood: искал «сайт для подключения айфона»): ни сайта, ни приложения нет, адрес даёт сам компьютер.
+    internal static string IphoneText => L.T("ставить ничего не нужно и сайт искать не надо: наведите камеру на QR-код в карточке «Wi-Fi · браузер» — панель откроется в Safari. Адрес панели даёт сам компьютер.");
+    internal static string AndroidText => L.T("так же камерой на код или приложение: файл .apk из выпуска на GitHub (в Play Маркете его нет), см. «Где взять приложение».");
+    internal static string NetText => L.T("Телефон и компьютер — в одной домашней сети (Wi-Fi); компьютер может быть подключён кабелем.");
+    internal static string HowToText => "iPhone: " + IphoneText + " Android: " + AndroidText + " " + NetText;
+
+    private static TextBlock HowTo()
+    {
+        var t = PhoneUi.Text("", "Body");
+        t.TextWrapping = TextWrapping.Wrap;
+        t.Margin = new Thickness(0, 0, 0, 12);
+        t.Inlines.Add(new Run(L.T("Как подключить телефон")) { FontWeight = FontWeights.SemiBold });
+        t.Inlines.Add(new LineBreak());
+        t.Inlines.Add(new Run("iPhone: ") { FontWeight = FontWeights.SemiBold });
+        t.Inlines.Add(new Run(IphoneText));
+        t.Inlines.Add(new LineBreak());
+        t.Inlines.Add(new Run("Android: ") { FontWeight = FontWeights.SemiBold });
+        t.Inlines.Add(new Run(AndroidText));
+        t.Inlines.Add(new LineBreak());
+        t.Inlines.Add(new Run(NetText));
+        return t;
+    }
+
     private Border WifiCard()
     {
         var col = new StackPanel();
@@ -144,6 +178,22 @@ public sealed class PhoneConnectView : StackPanel
         col.Children.Add(PhoneUi.Hairline(new Thickness(0)));
         trouble.TextWrapping = TextWrapping.Wrap;
         troubleFold.Body.Children.Add(trouble);
+        // «Проверить связь с телефоном»: программа ждёт телефон минуту и говорит, что дошло до компьютера (PhoneServer.Reach).
+        probeBtn.Margin = new Thickness(0, 10, 0, 0);
+        probeBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        probeBtn.ToolTip = L.T("Откройте адрес на телефоне после нажатия: программа увидит, дошёл ли телефон до компьютера, и скажет, что мешает.");
+        probeBtn.Click += (_, _) =>
+        {
+            probeSince = DateTime.Now;
+            troubleFold.Open = true;
+            PhoneServer.CheckFirewall();
+            Refresh();
+        };
+        troubleFold.Body.Children.Add(probeBtn);
+        probeText.TextWrapping = TextWrapping.Wrap;
+        probeText.Margin = new Thickness(0, 8, 0, 0);
+        probeText.Visibility = Visibility.Collapsed;
+        troubleFold.Body.Children.Add(probeText);
         col.Children.Add(troubleFold);
         return ConnectKit.Card(col);
     }
@@ -181,6 +231,28 @@ public sealed class PhoneConnectView : StackPanel
         appHint.TextWrapping = TextWrapping.Wrap;
         appHint.Margin = new Thickness(0, 14, 0, 0);
         col.Children.Add(appHint);
+
+        // «Где взять приложение»: в Play Маркете его нет — файл .apk в выпуске на GitHub; код ведёт на страницу выпуска.
+        col.Children.Add(PhoneUi.Hairline(new Thickness(0, 12, 0, 0)));
+        var get = new ConnectKit.Fold(L.T("Где взять приложение"));
+        var getSide = new StackPanel();
+        var getText = PhoneUi.Text(L.T("В Play Маркете его нет. Наведите камеру телефона на этот код — откроется выпуск Пульс ПК на GitHub. Скачайте файл .apk и установите его (Android спросит разрешение на установку из браузера). Нужен Android 8 или новее."), "Caption");
+        getText.TextWrapping = TextWrapping.Wrap;
+        getSide.Children.Add(getText);
+        var openRelease = PhoneUi.Button(L.T("Открыть на компьютере"));
+        openRelease.Margin = new Thickness(0, 8, 0, 0);
+        openRelease.HorizontalAlignment = HorizontalAlignment.Left;
+        openRelease.Click += (_, _) =>
+        {
+            try { GameLibrary.OpenAsUser(Portable.ReleasesUrl); }
+            catch (Exception ex) { Log.Error("телефон: открыть страницу выпуска", new Exception(ex.GetType().Name)); }
+        };
+        getSide.Children.Add(openRelease);
+        releaseQr.Matrix = QrCode.Encode(Portable.ReleasesUrl);
+        var releaseRow = new ConnectKit.QrRow(releaseQr, getSide);
+        releaseRow.Frame.Visibility = releaseQr.Matrix != null ? Visibility.Visible : Visibility.Collapsed;
+        get.Body.Children.Add(releaseRow);
+        col.Children.Add(get);
         return ConnectKit.Card(col);
     }
 
@@ -197,6 +269,20 @@ public sealed class PhoneConnectView : StackPanel
         cableState.TextWrapping = TextWrapping.Wrap;
         cableState.Margin = new Thickness(0, 8, 0, 0);
         col.Children.Add(cableState);
+        // «Телефон в домашней сети» выключен — отдельной строкой, с кнопкой «Включить» (кабель ведёт к той же странице).
+        cableServerRow.ColumnDefinitions.Add(new ColumnDefinition());
+        cableServerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        cableServerText.TextWrapping = TextWrapping.Wrap;
+        cableServerText.VerticalAlignment = VerticalAlignment.Center;
+        cableServerText.SetResourceReference(TextBlock.ForegroundProperty, "Warn");
+        cableServerRow.Children.Add(cableServerText);
+        cableServerBtn.Margin = new Thickness(10, 0, 0, 0);
+        cableServerBtn.VerticalAlignment = VerticalAlignment.Center;
+        cableServerBtn.Click += (_, _) => SwitchPage(true);
+        System.Windows.Automation.AutomationProperties.SetName(cableServerBtn, L.T("Включить «Телефон в домашней сети»"));
+        Grid.SetColumn(cableServerBtn, 1);
+        cableServerRow.Children.Add(cableServerBtn);
+        col.Children.Add(cableServerRow);
         cableNote.TextWrapping = TextWrapping.Wrap;
         cableNote.Margin = new Thickness(0, 8, 0, 0);
         col.Children.Add(cableNote);
@@ -303,14 +389,34 @@ public sealed class PhoneConnectView : StackPanel
     {
         if (s.Running && s.Devices == 0) PhoneServer.CheckFirewall();
         var found = new List<string>();
-        if (s.Running && s.Firewall.Length > 0) found.Add(s.Firewall);
+        if (s.Running && s.Firewall.Length > 0) found.Add(PhoneServer.FirewallAdvice(s));
         if (s.Running && s.Rejected.Length > 0 && (DateTime.Now - s.RejectedAt).TotalMinutes < 30)
             found.Add(L.F("Устройство {0} пыталось открыть страницу {1}, но программа его не пустила: его адрес не из домашней сети. Так бывает, если на телефоне включён VPN или телефон подключён к гостевой сети Wi-Fi.", s.Rejected, PhoneUi.Ago(s.RejectedAt)));
         if (s.Running && s.WiredOnly && s.Devices == 0 && (s.LastRequest == default || (DateTime.Now - s.LastRequest).TotalMinutes > 10))
-            found.Add(L.T("Компьютер подключён к роутеру только кабелем. Если телефон не открывает страницу, а когда компьютер подключён по Wi-Fi — открывает, значит роутер не пускает устройства из Wi-Fi к компьютерам на кабеле. "
-                          + "Подключите компьютер ещё и к Wi-Fi — программа сама покажет адрес Wi-Fi. Или разрешите это в настройках роутера: «изоляция клиентов» (AP isolation) должна быть выключена."));
-        trouble.Text = found.Count > 0 ? string.Join("\n\n", found) : L.T("Программа ничего не заметила. Проверьте, что телефон и компьютер в одной сети Wi-Fi, а на телефоне выключен VPN.");
-        troubleFold.Alert = found.Count > 0;
+            found.Add(L.T("Компьютер подключён к роутеру кабелем, а телефон — по Wi-Fi. Обычно это одна сеть, и всё работает. Если телефон не открывает страницу, нажмите «Проверить связь с телефоном»: программа подождёт телефон и скажет, что мешает — гостевая сеть, «изоляция клиентов» в роутере, VPN или брандмауэр."));
+        trouble.Text = found.Count > 0 ? string.Join("\n\n", found) : L.T("Программа ничего не заметила. Телефон и компьютер должны быть в одной домашней сети (компьютер может быть на кабеле), на телефоне — без VPN. Не открывается — нажмите «Проверить связь с телефоном»: программа подождёт телефон и скажет, что мешает.");
+
+        // Проверка «телефон не достучался»: ответ — по тому, что дошло до сервера с момента нажатия.
+        probeBtn.Visibility = s.Running ? Visibility.Visible : Visibility.Collapsed;
+        bool probeFailed = false;
+        if (probeSince != default && s.Running)
+        {
+            var r = PhoneServer.Reach(probeSince, DateTime.Now, s);
+            probeText.Text = r.Text;
+            probeText.SetResourceReference(TextBlock.ForegroundProperty, r.Ok ? "Good" : r.Done ? "Warn" : "Ink2");
+            probeText.Visibility = Visibility.Visible;
+            probeBtn.IsEnabled = r.Done;
+            probeBtn.Content = r.Done ? L.T("Проверить ещё раз") : L.T("Жду телефон…");
+            probeFailed = r.Done && !r.Ok;
+        }
+        else
+        {
+            probeSince = default;
+            probeText.Visibility = Visibility.Collapsed;
+            probeBtn.IsEnabled = true;
+            probeBtn.Content = L.T("Проверить связь с телефоном");
+        }
+        troubleFold.Alert = found.Count > 0 || probeFailed;
         // Нашла сама — раскрыть один раз, пока находка не пропадёт.
         if (found.Count > 0 && !troubleFold.Seen) { troubleFold.Seen = true; troubleFold.Open = true; }
         if (found.Count == 0) troubleFold.Seen = false;
@@ -321,16 +427,8 @@ public sealed class PhoneConnectView : StackPanel
     {
         var c = AdbBridge.Snapshot();
         string dev = c.Device.Length > 0 ? c.Device : L.T("Телефон");
-        // Сколько шагов пройдено и какой текущий (cur = -1: текущего нет — кабель выключен или всё работает).
-        int done = 0, cur = -1;
-        if (c.Enabled)
-            switch (c.State)
-            {
-                case AdbBridge.Cable.Downloading: case AdbBridge.Cable.NoAdb: case AdbBridge.Cable.Failed: cur = 0; break;
-                case AdbBridge.Cable.NotConnected: case AdbBridge.Cable.NeedDriver: done = 1; cur = 1; break;
-                case AdbBridge.Cable.Unauthorized: done = 2; cur = 2; break;
-                case AdbBridge.Cable.Working: done = 4; break;
-            }
+        // Сколько шагов пройдено и какой текущий (cur = -1: текущего нет — кабель выключен, всё работает или ждёт страницу).
+        var (done, cur) = CableSteps(c.State, c.Enabled, server.Running, c.Adb.Length > 0);
         var labels = new[]
         {
             done > 0 ? (c.Own ? L.T("adb скачан с сайта Google") : L.T("adb найден")) : L.T("adb найден или скачан"),
@@ -362,22 +460,69 @@ public sealed class PhoneConnectView : StackPanel
         }
         }
 
-        string text = !c.Enabled ? L.T("Выключено. Включите — и приложение откроет пульт по кабелю.")
-            : c.State == AdbBridge.Cable.Downloading ? L.T("Скачивается adb (platform-tools с сайта Google)…")
-            : c.State is AdbBridge.Cable.Failed or AdbBridge.Cable.NoAdb && c.Problem.Length > 0 ? c.Problem
-            : c.State == AdbBridge.Cable.Unauthorized ? L.F("{0} виден, но ждёт ответа на вопрос «Разрешить отладку по USB?»", dev)
-            : c.State == AdbBridge.Cable.NeedDriver ? L.T("Телефон подключён, но у Windows нет для него драйвера ADB. Поставьте драйвер USB с сайта производителя телефона (Samsung, Xiaomi и другие) и подключите кабель снова.")
-            : c.State == AdbBridge.Cable.Working ? L.F("{0}: приложение открывает пульт по кабелю, канал защищён.", dev)
-            : !server.Running ? L.T("Сначала включите «Телефон в домашней сети»: кабель ведёт к той же странице.")
-            : L.T("Подключите телефон кабелем — приложение откроет пульт через него.");
+        string text = CableHint(c, server.Running);
         cableState.Text = text;
+        cableState.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         cableState.SetResourceReference(TextBlock.ForegroundProperty, c.Enabled && c.State == AdbBridge.Cable.Working ? "Good" : cur >= 0 ? "Warn" : "Ink2");
+        var (serverText, serverButton) = CableServerHint(c.Enabled, server, host.Admin);
+        cableServerText.Text = serverText;
+        cableServerRow.Visibility = serverText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        cableServerBtn.Visibility = serverButton ? Visibility.Visible : Visibility.Collapsed;
+        cableServerBtn.IsEnabled = !switching;
         SetToggle(cableSwitch, c.Enabled);
         cableSwitch.IsEnabled = !cableBusy && c.State != AdbBridge.Cable.Downloading;
         cableNote.Text = c.Adb.Length > 0
             ? (c.Own ? L.T("adb — своя копия программы из platform-tools (подпись Google проверена). Запускается без прав администратора.")
                      : L.F("adb найден: {0}. Запускается без прав администратора.", c.Adb))
             : L.T("adb не найден. По нажатию Пульс ПК скачает platform-tools с сайта Google (около 7 МБ), проверит подпись и оставит только adb. Без нажатия ничего не скачивается.");
+    }
+
+    /// <summary>
+    /// Шаги кабеля по состоянию AdbBridge: сколько пройдено и какой текущий (-1 — нет). Страница для телефона не работает —
+    /// слежение за телефонами стоит, и шаг «телефон найден» не подсвечивается (о странице — отдельная строка с «Включить»).
+    /// </summary>
+    internal static (int Done, int Cur) CableSteps(AdbBridge.Cable state, bool enabled, bool serverRunning, bool hasAdb)
+    {
+        if (!enabled) return (0, -1);
+        return state switch
+        {
+            AdbBridge.Cable.Downloading or AdbBridge.Cable.NoAdb or AdbBridge.Cable.Failed => (0, 0),
+            AdbBridge.Cable.NotConnected or AdbBridge.Cable.NeedDriver => serverRunning ? (1, 1) : (hasAdb ? 1 : 0, -1),
+            AdbBridge.Cable.Unauthorized => (2, 2),
+            AdbBridge.Cable.Working => (4, -1),
+            _ => (0, -1),
+        };
+    }
+
+    /// <summary>Подсказка по текущему шагу кабеля; пусто — шага нет, пока не работает страница для телефона (см. CableServerHint).</summary>
+    internal static string CableHint(AdbBridge.Status c, bool serverRunning)
+    {
+        string dev = c.Device.Length > 0 ? c.Device : L.T("Телефон");
+        if (!c.Enabled) return L.T("Выключено. Включите — и приложение откроет пульт по кабелю.");
+        switch (c.State)
+        {
+            case AdbBridge.Cable.Downloading: return L.T("Скачивается adb (platform-tools с сайта Google)…");
+            case AdbBridge.Cable.Failed or AdbBridge.Cable.NoAdb when c.Problem.Length > 0: return c.Problem;
+            case AdbBridge.Cable.Unauthorized: return L.T("На телефоне нажмите «Разрешить» в окне «Разрешить отладку по USB?» (нет окна — переподключите кабель).");
+            case AdbBridge.Cable.NeedDriver: return L.T("Телефон подключён, но у Windows нет для него драйвера ADB. Поставьте драйвер USB с сайта производителя телефона (Samsung, Xiaomi и другие) и подключите кабель снова.");
+            case AdbBridge.Cable.Working: return L.F("{0}: приложение открывает пульт по кабелю, канал защищён.", dev);
+        }
+        if (!serverRunning) return "";
+        return L.T("Подключите телефон кабелем. На телефоне должна быть включена «Отладка по USB» — как включить, ниже.");
+    }
+
+    /// <summary>
+    /// Строка кабеля про «Телефон в домашней сети»: кабель включён, а страница для телефона не работает. Button — показать «Включить»
+    /// (только когда страница выключена и программа с правами администратора).
+    /// </summary>
+    internal static (string Text, bool Button) CableServerHint(bool cableOn, PhoneServer.State s, bool admin)
+    {
+        if (!cableOn || s == null || s.Running) return ("", false);
+        if (s.Enabled)
+            return (s.Problem.Length > 0 ? L.T("Страница для телефона не запустилась — причина в карточке «Wi-Fi · браузер». Кабель заработает, когда она запустится.")
+                                         : L.T("Страница для телефона запускается…"), false);
+        return admin ? (L.T("Кабель ведёт к той же странице, что и Wi-Fi: включите «Телефон в домашней сети»."), true)
+                     : (L.T("Кабель ведёт к той же странице, что и Wi-Fi: нужен «Телефон в домашней сети». Включить его можно, только когда Пульс ПК запущен с правами администратора."), false);
     }
 
     private void CableClick()

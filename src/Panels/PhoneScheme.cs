@@ -31,6 +31,14 @@ public sealed class PhoneScheme : FrameworkElement
     public event Action MoreClicked;
     public event Action AddClicked;
 
+    /// <summary>Подпись под «+», когда кода нет (страница не работает): «вкладка «Подключение»» или «щелчок — включить».</summary>
+    public string AddHint
+    {
+        get => addHint;
+        set { if (addHint == value) return; addHint = value; InvalidateVisual(); }
+    }
+    private string addHint;
+
     private SchemeData data = new("", "", Array.Empty<SchemePhone>(), 0, 0);
     private string sig = "";
     private bool[,] qr;
@@ -435,7 +443,7 @@ public sealed class PhoneScheme : FrameworkElement
         }
         bool hov = hover == "\u0001add";
         var t1 = Line(L.T("новый телефон"), 12.5, GV.B(this, hov ? "Accent" : "Ink1"), QrCol, bold: true);
-        var t2 = Line(qr != null ? L.T("камерой на код") : L.T("вкладка «Подключение»"), 11.5, GV.B(this, "Ink3"), QrCol);
+        var t2 = Line(qr != null ? L.T("камерой на код") : AddHint ?? L.T("вкладка «Подключение»"), 11.5, GV.B(this, "Ink3"), QrCol);
         double ty = box.Bottom + 8;
         dc.DrawText(t1, new Point(cx - t1.Width / 2, ty));
         dc.DrawText(t2, new Point(cx - t2.Width / 2, ty + t1.Height));

@@ -331,7 +331,7 @@ public sealed class DateLine : FrameworkElement
         for (int i = 0; i < n; i++)
         {
             double cx = X(points[i].Date);
-            xs[i] = i == 0 ? 0 : i == n - 1 ? ActualWidth - texts[i].Width : Math.Clamp(cx - texts[i].Width / 2, 0, ActualWidth - texts[i].Width);
+            xs[i] = i == 0 ? 0 : i == n - 1 ? ActualWidth - texts[i].Width : Math.Clamp(cx - texts[i].Width / 2, 0, Math.Max(0, ActualWidth - texts[i].Width));
         }
         var rowRight = new[] { double.NegativeInfinity, double.NegativeInfinity };
         var rowOf = new int[n];

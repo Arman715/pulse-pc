@@ -305,6 +305,7 @@ public partial class MainWindow : Window
                 metrics.Interest = false;
                 metrics.Shown = false;
                 TrimAfterHiddenStart();
+                AfterAutostart();       // значок у часов — ещё раз, и один раз подсказка, где он (MainWindow.Autostart.cs)
             }), System.Windows.Threading.DispatcherPriority.Background);
         };
         Loaded += done;
@@ -546,6 +547,7 @@ public partial class MainWindow : Window
         bool wasRecording = recorder.IsRecording;
         string wasGame = recorder.CurrentGame;
         int wasPid = recorder.GamePid;
+        int wasSession = recorder.SessionNo;
         // Запись идёт и тогда, когда часть показаний недоступна (NaN): раньше без загрузки процессора не писались
         // ни сессии, ни история — однажды так пропали 15 часов.
         {
@@ -564,6 +566,12 @@ public partial class MainWindow : Window
             CheckMemoryAtGameStart();
             QueueHooks(() => GameHooks.RaiseStarted(nowGame, nowPid));
             Overlay.Wake();         // оверлей — сразу, не после обработчиков начала игры
+        }
+        else if (wasRecording && recorder.IsRecording && wasGame == nowGame && wasSession == recorder.SessionNo && wasPid != nowPid)
+        {
+            // Та же сессия перешла на новый процесс игры (лаунчер → игра): службам — только новый номер процесса.
+            // «Закончилась» и «началась» здесь означали бы второе уведомление о заряде, мигание второго монитора и т. п.
+            QueueHooks(() => GameHooks.SwitchPid(nowPid));
         }
         else if (wasRecording && recorder.IsRecording && (wasGame != nowGame || wasPid != nowPid))
         {

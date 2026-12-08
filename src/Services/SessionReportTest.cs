@@ -123,6 +123,21 @@ internal static class SessionReportTest
             Check("игра на встроенной при наличии отдельной", busiest == luidI && used?.Integrated == true && used?.Discrete?.Contains("RTX") == true && used?.Hybrid == true);
             var usedD = GameGpuProbe.Describe(luidD, adapters);
             Check("игра на отдельной — без вывода", usedD?.Integrated == false && usedD?.Discrete == null);
+            // Счётчики Windows повреждены (отчёт 07.12): такая ошибка — «счётчики не работают», а не разовый сбой; без счётчиков
+            // адаптер известен, только если настоящая видеокарта одна (виртуальная не в счёт), иначе — не угадываем.
+            Check("повреждённые счётчики Windows узнаются по ошибке", GameGpuProbe.IsBrokenCounters(new InvalidOperationException("Cannot load Counter Name data because an invalid index '' was read from the registry."))
+                  && !GameGpuProbe.IsBrokenCounters(new OutOfMemoryException()));
+            // Разовая ошибка (категория «GPU Engine» пропала на время сброса драйвера) не выключает опросы навсегда — только
+            // несколько неудач подряд; ошибка повреждённого реестра счётчиков — сразу.
+            var corrupt = new InvalidOperationException("Cannot load Counter Name data because an invalid index '' was read from the registry.");
+            var transient = new InvalidOperationException("Category does not exist.");
+            Check("разовая ошибка счётчиков не выключает опросы, повреждение — сразу, три неудачи подряд — тоже",
+                  GameGpuProbe.BrokenNow(corrupt, 1) && !GameGpuProbe.BrokenNow(transient, 1) && !GameGpuProbe.BrokenNow(transient, GameGpuProbe.BrokenAfter - 1)
+                  && GameGpuProbe.BrokenNow(transient, GameGpuProbe.BrokenAfter) && !GameGpuProbe.BrokenNow(new OutOfMemoryException(), 5));
+            var single = new List<KmtAdapter> { new() { LuidLow = 0x2222, Name = "NVIDIA GeForce RTX 4060", VendorId = 0x10DE, TypeFlags = 1 },
+                                                new() { LuidLow = 0x3333, Name = "Parsec Virtual Display Adapter", TypeFlags = 1 } };
+            Check("без счётчиков: одна настоящая видеокарта — она, две — не угадываем", GameGpuProbe.OnlyAdapter(single) == luidD
+                  && GameGpuProbe.OnlyAdapter(adapters) == null && GameGpuProbe.OnlyAdapter(new()) == null);
 
             // ---------------------------------------------------------------- сравнение и лучшие условия
             GameSession S(int day, double? sm, string driver, string plan, double free, string note = null) => new()

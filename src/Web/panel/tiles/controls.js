@@ -35,6 +35,9 @@
       output: 'Вывод звука', orOther: 'или {0}', next: 'дальше: {0}', switching: 'переключаю…', notPlaying: 'не звучит',
       volume: 'Громкость', back: 'Назад', main: 'основной', comms: 'для связи', micOpen: 'открыт', micMuted: 'заглушён',
       cancel: 'Отмена', yes: 'Выполнить', mute: 'Без звука', sure: 'Выполнить на компьютере?', users: 'сейчас слушает: {0}', usersShort: 'слушает: {0}',
+      ok: 'Понятно', add: 'Добавить', addHint: 'выбрать программу', setOnPc: 'настроить на ПК',
+      setOnPcLong: 'Сочетание клавиш задаётся на ПК: «Система» → «Телефон» → «Раскладка».',
+      chainEmpty: 'пока пустая', chainEmptyLong: 'Шаги цепочки пока не задать. Ненужную плитку можно убрать: удержите её и нажмите корзину.',
     },
     en: {
       waiting: 'waiting for PC…', starting: 'starting…', holdHint: 'hold 1 s', holding: 'keep holding…', done: 'done',
@@ -44,6 +47,9 @@
       output: 'Sound output', orOther: 'or {0}', next: 'next: {0}', switching: 'switching…', notPlaying: 'not playing',
       volume: 'Volume', back: 'Back', main: 'main', comms: 'for calls', micOpen: 'on', micMuted: 'muted',
       cancel: 'Cancel', yes: 'Do it', mute: 'Mute', sure: 'Run it on the PC?', users: 'listening now: {0}', usersShort: 'in use: {0}',
+      ok: 'Got it', add: 'Add', addHint: 'pick a program', setOnPc: 'set up on the PC',
+      setOnPcLong: 'The key combination is set on the PC: «System» → «Phone» → «Layout».',
+      chainEmpty: 'empty for now', chainEmptyLong: 'Chain steps cannot be set yet. To remove the tile, hold it and tap the bin.',
     },
   };
   function lang() { return window.App && App.lang === 'en' ? 'en' : 'ru'; }
@@ -207,8 +213,15 @@
     sheet.sub.hidden = !label;
     sheet.no.textContent = t('cancel');
     sheet.go.textContent = t('yes');
+    sheet.go.hidden = false;
     sheet.yes = yes;
     sheet.scrim.hidden = sheet.el.hidden = false;
+  }
+  // Тот же лист, но только с пояснением и «Понятно» (ничего не выполняет): где настроить OBS, клавиши.
+  function info(text, sub) {
+    ask(text, sub, null);
+    sheet.go.hidden = true;
+    sheet.no.textContent = t('ok');
   }
 
   // ───── кнопка ─────
@@ -282,7 +295,37 @@
       document.fonts.addEventListener('loadingdone', function () { fitting.forEach(function (x) { x.fit(); }); });
   } catch (e) { /* без FontFaceSet */ }
 
+  // Пустая кнопка: действия нет (новая «Кнопка» из списка, «Клавиши» или «Цепочка» без настройки) и это не старая
+  // «живая» кнопка со значением (opt.live). Вместо немой плашки — «Добавить» (1.6.1).
+  function isEmpty(tile) {
+    var d = tile.do || {}, o = tile.opt || {};
+    return tile.type === 'button' && (!d.kind || d.kind === 'none') && !o.live;
+  }
+  function mountEmpty(el, tile, ctx) {
+    var r = rec(el, tile, ctx), o = tile.opt || {}, wide = tile.w >= 2;
+    // клавиши на телефоне не задать — только на ПК; шаги цепочки пока не задать нигде (ни здесь, ни в редакторе ПК)
+    var chain = o.icon === 'chain', onPc = o.icon === 'keys' || chain;
+    el.classList.add('key', 'empty');
+    if (wide) el.classList.add('wide-key');
+    el.setAttribute('role', 'button');
+    el.tabIndex = 0;
+    el.appendChild(icon(onPc ? symFor(o.icon) : 'i-plus', 'ic'));
+    var tx = h('div', wide ? 'tx' : 'bx');
+    var nmEl = h('div', 'nm', onPc ? Tiles.label(tile) : t('add'));
+    tx.appendChild(nmEl);
+    fitName(nmEl, !wide);
+    tx.appendChild(h('div', 'hint', chain ? t('chainEmpty') : onPc ? t('setOnPc') : t('addHint')));
+    el.appendChild(tx);
+    el.addEventListener('click', function () {
+      if (onPc) { info(t(chain ? 'chainEmptyLong' : 'setOnPcLong'), Tiles.label(tile)); return; }
+      if (window.Edit && Edit.pick) Edit.pick(tile.id);
+    });
+    el.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); } });
+    applyLock(r);
+  }
+
   function mountButton(el, tile, ctx) {
+    if (isEmpty(tile)) { mountEmpty(el, tile, ctx); return; }
     var r = rec(el, tile, ctx), d = tile.do || {}, o = tile.opt || {}, wide = tile.w >= 2;
     el.classList.add('key');
     if (wide) el.classList.add('wide-key');
@@ -834,6 +877,8 @@
   Controls.rights = function () { return rights; };
   Controls.abortDrags = function () { var l = activeEnds.slice(); l.forEach(function (f) { f(); }); return l.length; };   // страница скрылась: все перетаскивания — отпущены
   Controls.closeAsk = closeAsk;
+  Controls.info = info;
+  Controls.isEmpty = isEmpty;
   Controls.audio = function () { return audio; };
   Controls.t = t;
   Controls.missing = function () {

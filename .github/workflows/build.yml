@@ -36,10 +36,11 @@ concurrency:
 
 env:
   # Не секрет: номер организации и проекта в SignPath. Политику подписи (test-signing / release-signing) можно
-  # переключить переменной репозитория SIGNPATH_SIGNING_POLICY, не меняя файл.
+  # переключить переменной репозитория SIGNPATH_SIGNING_POLICY, не меняя файл. Без переменной (или «off») подписи нет:
+  # пока SignPath не выдал настоящий сертификат, выпуск не должен уйти с тестовой подписью (1.6.1 вышла без подписи).
   SIGNPATH_ORGANIZATION_ID: aac9d886-4716-49aa-9da0-f6d7b1c1df51
   SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG || 'pulse-pc' }}
-  SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY || 'test-signing' }}
+  SIGNPATH_SIGNING_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY || 'off' }}
 
 jobs:
   build:
@@ -69,7 +70,7 @@ jobs:
         env:
           HAS_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
         run: |
-          $on = $env:HAS_TOKEN -eq 'true' -and ('${{ github.ref_type }}' -eq 'tag' -or '${{ github.event_name }}' -eq 'workflow_dispatch')
+          $on = $env:HAS_TOKEN -eq 'true' -and $env:SIGNPATH_SIGNING_POLICY -ne 'off' -and ('${{ github.ref_type }}' -eq 'tag' -or '${{ github.event_name }}' -eq 'workflow_dispatch')
           "on=$($on.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           if ($on) { "Подпись кода: да ($env:SIGNPATH_SIGNING_POLICY)" } else { 'Подпись кода: нет' }
 

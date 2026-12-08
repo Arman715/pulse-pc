@@ -61,9 +61,10 @@ internal sealed class TabPlay : ICapsuleTab
     // ================================================================== чистые помощники (проверяются)
 
     /// <summary>До n последних игр: у каждой — самая свежая сессия, новые выше; повтор названия без учёта регистра — одна игра.</summary>
-    internal static List<GameSession> Recent(IEnumerable<GameSession> sessions, int n) =>
+    internal static List<GameSession> Recent(IEnumerable<GameSession> sessions, int n, ICollection<string> hidden = null) =>
         (sessions ?? Array.Empty<GameSession>())
             .Where(s => !string.IsNullOrEmpty(s.Game))
+            .Where(s => hidden == null || !hidden.Any(h => string.Equals(h, s.Game.Replace("|", " ").Trim(), StringComparison.OrdinalIgnoreCase)))
             .GroupBy(s => s.Game, StringComparer.OrdinalIgnoreCase)
             .Select(g => g.OrderByDescending(s => s.End).First())
             .OrderByDescending(s => s.End).Take(n).ToList();
@@ -106,7 +107,8 @@ internal sealed class TabPlay : ICapsuleTab
         subscribed = true;
 
         var col = new StackPanel();
-        col.Children.Add(Games());
+        gamesHolder = new ContentControl { Focusable = false, Content = Games() };
+        col.Children.Add(gamesHolder);
         var two = CardParts.Gapped(CardParts.Three(Before(), During()));
         col.Children.Add(two);
         LoadLibrary();
@@ -130,11 +132,31 @@ internal sealed class TabPlay : ICapsuleTab
     public void Tick() { if (K != null) RefreshBefore(); }
 
     // ================================================================== недавние игры
+    private ContentControl gamesHolder;
+
+    /// <summary>Крестик на плитке: игра уходит из «Играть» (вернуть — «Капсула» → «Скрытые в «Играть»»), на её место встаёт следующая.</summary>
+    private void Hide(GameSession s)
+    {
+        var st = host?.Settings;
+        if (st == null || gamesHolder == null || !Capsule.HidePlay(st, s.Game)) return;
+        st.Save();
+        cells.Clear();
+        gamesHolder.Content = Games();
+        LoadLibrary();
+    }
+
     private FrameworkElement Games()
     {
-        var last = Recent(host.Sessions(), 3);
+        var all = host.Sessions();
+        var last = Recent(all, 3, Capsule.PlayHidden(host.Settings));
         if (last.Count == 0)
-            return K.Tile(K.Text(L.T("Здесь появятся игры, когда программа запишет первую сессию."), 13, K.Ink2B), new Thickness(16, 18, 16, 18));
+        {
+            var empty = K.Text(Recent(all, 1).Count > 0
+                ? L.T("Все недавние игры скрыты. Вернуть их можно в настройках капсулы: «Скрытые в «Играть»».")
+                : L.T("Здесь появятся игры, когда программа запишет первую сессию."), 13, K.Ink2B);
+            empty.TextWrapping = TextWrapping.Wrap; empty.TextTrimming = TextTrimming.None;
+            return K.Tile(empty, new Thickness(16, 18, 16, 18));
+        }
         var g = new UniformGrid { Columns = 3, Margin = new Thickness(-4, 0, -4, 0) };
         foreach (var s in last)
         {
@@ -243,7 +265,26 @@ internal sealed class TabPlay : ICapsuleTab
         var button = K.Press(face, () => Launch(card), card.Entry != null ? L.F("Играть: {0}", s.Game) : s.Game, null, null);
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         if (card.Entry == null) button.Cursor = System.Windows.Input.Cursors.Arrow;
-        c.Holder.Content = button;
+
+        // Крестик «Скрыть» — поверх плитки, а не внутри кнопки запуска: щелчок по нему игру не запускает. Виден при наведении и с клавиатуры.
+        var cross = K.Text("✕", 12, K.Ink1B, FontWeights.SemiBold);
+        cross.HorizontalAlignment = HorizontalAlignment.Center; cross.VerticalAlignment = VerticalAlignment.Center;
+        var hide = K.Press(new Border
+        {
+            Width = 24, Height = 24, CornerRadius = new CornerRadius(12), Child = cross,
+            Background = new SolidColorBrush(Color.FromArgb(215, K.Base.R, K.Base.G, K.Base.B)),
+        }, () => Hide(card.Session), L.F("Скрыть {0} из «Играть»", s.Game), null, null);
+        hide.HorizontalAlignment = HorizontalAlignment.Left; hide.VerticalAlignment = VerticalAlignment.Top;
+        hide.Margin = new Thickness(8, 8, 0, 0); hide.ToolTip = L.T("Скрыть из «Играть»");
+        hide.Opacity = 0; hide.IsHitTestVisible = false;          // невидимый крестик не нажимается (касание угла плитки на сенсорном экране)
+        var over = new Grid();
+        over.Children.Add(button); over.Children.Add(hide);
+        void Show(bool on) { bool v = on || hide.IsKeyboardFocused; hide.Opacity = v ? 1 : 0; hide.IsHitTestVisible = v; }
+        over.MouseEnter += (_, _) => Show(true);
+        over.MouseLeave += (_, _) => Show(false);
+        hide.GotKeyboardFocus += (_, _) => Show(true);
+        hide.LostKeyboardFocus += (_, _) => Show(over.IsMouseOver);
+        c.Holder.Content = over;
     }
 
     /// <summary>Запуск игры (подменяется в проверках).</summary>

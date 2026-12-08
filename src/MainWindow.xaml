@@ -1296,7 +1296,7 @@
                                     <StackPanel x:Name="SessBgBlock" Grid.Column="1" Visibility="Collapsed" Margin="9,0,0,0">
                                         <local:SectionHead Title="ЧТО ЕЩЁ РАБОТАЛО ВО ВРЕМЯ ИГРЫ" Margin="0,26,0,8"/>
                                         <TextBlock Style="{StaticResource Caption}" FontSize="12.5" Margin="0,0,0,6" TextWrapping="Wrap"
-                                                   Text="В среднем за игру и в самый тяжёлый момент. Процессор — доля всего процессора, чтение и запись — все файлы программы, в том числе из памяти Windows, а не только с диска. Защитник Windows здесь только назван — его настройки программа не читает и не меняет."/>
+                                                   Text="Какие программы работали вместе с игрой и сколько брали: в среднем и в самый тяжёлый момент. Защитника Windows программа здесь только называет и не трогает."/>
                                         <ItemsControl x:Name="SessBg">
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>

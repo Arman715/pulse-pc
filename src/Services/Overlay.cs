@@ -22,8 +22,13 @@ public enum OverlayState { Off, NoGame, Minimized, NotForeground, HiddenByKey, S
 public sealed class OverlayReading
 {
     public double Fps = double.NaN, Low1 = double.NaN, MedianFps = double.NaN;
-    /// <summary>FPS самой игры при генерации кадров (NaN — генерации нет): тогда FPS показывается как «N FG · M без FG».</summary>
+    /// <summary>
+    /// FPS самой игры при генерации кадров (NaN — генерации нет): тогда FPS показывается как «N FG · M без FG» — но только если
+    /// числа и правда заметно различаются (<see cref="Overlay.Generating"/>).
+    /// </summary>
     public double AppFps = double.NaN;
+    /// <summary>FPS не записывается (осторожный режим, запись выключена): в ячейке FPS это слово вместо «—». Пусто — как обычно.</summary>
+    public string FpsOff = "";
     public double GpuLoad = double.NaN, GpuTemp = double.NaN, CpuLoad = double.NaN, VramGb = double.NaN, PingMs = double.NaN;
     /// <summary>Температура процессора из MSI Afterburner (NaN — Afterburner не запущен).</summary>
     public double CpuTemp = double.NaN;
@@ -31,6 +36,11 @@ public sealed class OverlayReading
     public bool CpuTempLost;
     /// <summary>Пинг до сервера игры (иначе — до интернета).</summary>
     public bool PingToServer;
+    /// <summary>
+    /// В игре, но сервер игры не найден (одиночная игра, осторожный режим, сервер ещё не определён): показан пинг до интернета
+    /// (1.1.1.1) — с подписью «интернет», чтобы его не принимали за пинг игры.
+    /// </summary>
+    public bool PingToInternet;
     /// <summary>Сервер на ping не отвечает — это пинг узла прямо перед ним (показывается с «≈»).</summary>
     public bool PingNear;
     /// <summary>Частота монитора, на котором игра, Гц (NaN — неизвестна): светофор FPS считается от неё.</summary>
@@ -347,8 +357,20 @@ public static class Overlay
         var at = NoteClock();
         noteShown += Math.Clamp((at - noteLast).TotalSeconds, 0, 2);
         noteLast = at;
-        return noteShown > NoteSeconds ? "" : NoteText(why, CautiousMode.Current?.By == "manual", host?.Admin == true);
+        return noteShown > NoteSeconds ? ShortNote(why) : NoteText(why, CautiousMode.Current?.By == "manual", host?.Admin == true);
     }
+
+    /// <summary>
+    /// После 20 секунд подробного пояснения: в осторожном режиме остаётся короткая строка (жалоба 05.12: «надпись очень маленькая»,
+    /// прочерк FPS принимали за поломку), в остальных случаях — ничего.
+    /// </summary>
+    public static string ShortNote(string why) => why == "cautious" ? L.T("FPS выкл. — осторожный режим") : "";
+
+    /// <summary>
+    /// Слово в ячейке FPS вместо «—», когда FPS не записывается по понятной причине: осторожный режим или запись выключена в меню.
+    /// Без прав администратора FPS не «выключен», а недоступен — там остаётся «—» и пояснение «запустите от имени администратора».
+    /// </summary>
+    public static string FpsOffWord(string why, bool admin = true) => why == "cautious" || (why == "off" && admin) ? L.T("выкл.") : "";
 
     public static string NoteText(string why, bool byHand, bool admin) => why switch
     {
@@ -431,6 +453,7 @@ public static class Overlay
             return r;
         }
         var cap = feed.Frames;
+        r.FpsOff = cap == null ? FpsOffWord(feed.NoFps, host?.Admin == true) : "";
         if (cap != null)
         {
             // FPS «сейчас» — как на «Обзоре»: за последнюю секунду; кадры не идут дольше 2,5 с — показания нет.
@@ -454,6 +477,10 @@ public static class Overlay
             r.PingToServer = !double.IsNaN(server);
             r.PingNear = near;
             r.PingMs = r.PingToServer ? server : found ? double.NaN : live.PingMs;
+            // Сервер игры не найден вовсе (одиночная игра, осторожный режим, сервер ещё не определился, нет прав администратора):
+            // это пинг до 1.1.1.1 (обычно 2–10 мс), а не до игры — подписывается «интернет». Раньше он выглядел как пинг игры:
+            // «пинг неправильно показывает в оверлее» (TikTok, 07.12).
+            r.PingToInternet = !r.PingToServer && !found && !double.IsNaN(r.PingMs);
         }
         return r;
     }
@@ -606,12 +633,16 @@ public static class Overlay
     /// </summary>
     private static void Place(IntPtr gameHwnd, OverlayOptions look, bool reassert, bool onGame = true)
     {
-        IntPtr mon = MonitorFromWindow(gameHwnd, MonitorDefaultToNearest);
+        IntPtr gameMon = MonitorFromWindow(gameHwnd, MonitorDefaultToNearest);
+        // Выбран свой монитор (например, второй: поверх игры на весь экран оверлей бывает не виден) — угол его рабочей области.
+        IntPtr pinned = demo == null ? MonitorByDevice(options.Monitor) : IntPtr.Zero;
+        IntPtr mon = pinned != IntPtr.Zero ? pinned : gameMon;
+        bool elsewhere = pinned != IntPtr.Zero && pinned != gameMon;
         var mi = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         if (mon == IntPtr.Zero || !GetMonitorInfo(mon, ref mi)) return;
         var area = mi.Work;
         RECT g = default;
-        bool gotGame = onGame && GetWindowRect(gameHwnd, out g);
+        bool gotGame = onGame && !elsewhere && GetWindowRect(gameHwnd, out g);
         bool fullscreen = gotGame && g.Left <= mi.Monitor.Left && g.Top <= mi.Monitor.Top && g.Right >= mi.Monitor.Right && g.Bottom >= mi.Monitor.Bottom;
         if (fullscreen) area = mi.Monitor;
         // «Угол окна игры»: у игры в окне — угол её картинки (клиентской области, без рамки и заголовка), в пределах монитора.
@@ -650,6 +681,54 @@ public static class Overlay
         int L = Math.Max(l, ml), T = Math.Max(t, mt), R = Math.Min(r, mr), B = Math.Min(b, mb);
         return R - L < 40 || B - T < 40 ? (ml, mt, mr, mb) : (L, T, R, B);
     }
+
+    // ───────────────────────── выбор монитора ─────────────────────────
+
+    /// <summary>Монитор для выбора в разделе: имя устройства Windows, номер по порядку, основной ли и размер в пикселях.</summary>
+    public readonly record struct MonitorChoice(string Device, int Number, bool Primary, int Width, int Height);
+
+    private static List<(IntPtr Handle, MonitorChoice Info)> monitorCache;
+    private static DateTime monitorAt;
+
+    /// <summary>Мониторы, которые видит Windows (основной — первым). Перечитываются не чаще раза в 5 с: Place зовёт это каждый такт.</summary>
+    private static List<(IntPtr Handle, MonitorChoice Info)> MonitorList()
+    {
+        if (monitorCache != null && (DateTime.Now - monitorAt).TotalSeconds < 5) return monitorCache;
+        var raw = new List<(IntPtr, string, bool, int, int, int)>();
+        try
+        {
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (m, _, _, _) =>
+            {
+                var mi = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
+                if (GetMonitorInfoEx(m, ref mi))
+                    raw.Add((m, mi.Device ?? "", (mi.Flags & 1) != 0, mi.Monitor.Right - mi.Monitor.Left, mi.Monitor.Bottom - mi.Monitor.Top, mi.Monitor.Left));
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch { }
+        // Основной — первым, остальные слева направо: так номера совпадают с тем, как мониторы стоят на столе.
+        int n = 0;
+        monitorCache = raw.OrderByDescending(x => x.Item3).ThenBy(x => x.Item6)
+                          .Select(x => (x.Item1, new MonitorChoice(x.Item2, ++n, x.Item3, x.Item4, x.Item5))).ToList();
+        monitorAt = DateTime.Now;
+        return monitorCache;
+    }
+
+    /// <summary>Мониторы для раздела «Оверлей» (пусто — не удалось перечислить).</summary>
+    public static IReadOnlyList<MonitorChoice> Monitors() { monitorAt = DateTime.MinValue; return MonitorList().Select(x => x.Info).ToList(); }
+
+    /// <summary>Описатель монитора по имени устройства; пусто или такого монитора нет — IntPtr.Zero (оверлей у игры).</summary>
+    private static IntPtr MonitorByDevice(string device)
+    {
+        if (string.IsNullOrEmpty(device)) return IntPtr.Zero;
+        foreach (var (h, info) in MonitorList())
+            if (string.Equals(info.Device, device, StringComparison.OrdinalIgnoreCase)) return h;
+        return IntPtr.Zero;
+    }
+
+    /// <summary>Подпись монитора в разделе: «Монитор 2 · 2560×1440», у основного — «(основной)».</summary>
+    public static string MonitorTitle(MonitorChoice m) =>
+        (m.Primary ? L.F("Монитор {0} (основной)", m.Number) : L.F("Монитор {0}", m.Number)) + $" · {m.Width}×{m.Height}";
 
     /// <summary>«Показывать всегда» вне игры: окно переднего плана (по нему — монитор) или весь рабочий стол.</summary>
     private static IntPtr OutsideGameWindow()
@@ -803,6 +882,14 @@ public static class Overlay
         return share >= 0.9 ? Lv.Good : share >= 0.6 ? Lv.Warn : Lv.Bad;
     }
 
+    /// <summary>
+    /// Делить FPS на «FG / без FG» только при настоящей генерации кадров: кадров на экране хотя бы в 1,4 раза больше, чем рисует
+    /// игра (×2, ×3, ×4 и с запасом на колебания). «150 FG · 150 без FG» (жалоба 07.12) — генерации нет, одно число.
+    /// </summary>
+    public static bool Generating(double fps, double appFps) =>
+        !double.IsNaN(fps) && !double.IsNaN(appFps) && appFps > 0 && fps >= FgMinRatio * appFps;
+    public const double FgMinRatio = 1.4;
+
     public static bool IsFpsDrop(double fps, double medianFps) =>
         !double.IsNaN(fps) && !double.IsNaN(medianFps) && medianFps >= MinFpsForDrop && fps < FpsDropShare * medianFps;
     public static bool IsGpuHot(double temp, double hot = GpuHotC) => !double.IsNaN(temp) && temp >= hot;
@@ -859,9 +946,12 @@ public static class Overlay
         switch (item)
         {
             case OverlayItem.Fps:
-                // Генерация кадров: на экране N кадров, из них игра нарисовала M — показываем оба числа.
-                if (!double.IsNaN(r.AppFps) && r.AppFps > 0)
+                // Генерация кадров: на экране N кадров, из них игра нарисовала M — показываем оба числа. Только когда
+                // сгенерированные кадры правда есть: числа почти равны (FG выключен, в игре его нет) — одно число, без «FG».
+                if (Generating(r.Fps, r.AppFps))
                     return new[] { Part(Whole(r.Fps), "FG", FpsLevel(r.Fps, r.RefreshHz, r.MedianFps), r.FpsDrop), Part(Whole(r.AppFps), L.T("без FG")) };
+                // FPS не записывается по понятной причине (осторожный режим) — слово вместо прочерка: «—» принимали за поломку.
+                if (double.IsNaN(r.Fps) && !string.IsNullOrEmpty(r.FpsOff)) return new[] { new Seg(r.FpsOff, "", Lv.None, false) };
                 return new[] { Part(Whole(r.Fps), "", FpsLevel(r.Fps, r.RefreshHz, r.MedianFps), r.FpsDrop) };
             case OverlayItem.Low1: return new[] { Part(Whole(r.Low1), "", FpsLevel(r.Low1, r.RefreshHz, double.NaN)) };
             case OverlayItem.Gpu:
@@ -878,7 +968,7 @@ public static class Overlay
             case OverlayItem.Vram: return new[] { Part(Tenth(r.VramGb), L.T("ГБ")) };
             case OverlayItem.Ping:
                 var pl = double.IsNaN(r.PingMs) ? Lv.None : r.PingMs >= pingBad ? Lv.Bad : r.PingMs >= 60 ? Lv.Warn : Lv.Good;
-                return new[] { Part((r.PingNear && !double.IsNaN(r.PingMs) ? "≈" : "") + Whole(r.PingMs), L.T("мс"), pl, IsPingBad(r.PingMs, pingBad)) };
+                return new[] { Part((r.PingNear && !double.IsNaN(r.PingMs) ? "≈" : "") + Whole(r.PingMs), r.PingToInternet ? L.T("мс · интернет") : L.T("мс"), pl, IsPingBad(r.PingMs, pingBad)) };
             case OverlayItem.Clock: return new[] { Part(r.Now.ToString("HH:mm", L.Culture), "") };
             case OverlayItem.Battery:
                 // Значки устройств и молнию «заряжается» рисует табличка (BatteryStrip); здесь — числа.
@@ -997,6 +1087,17 @@ public static class Overlay
         var back = OverlayOptions.Load(st);
         Check("настройки записываются и читаются", back.Enabled && back.Corner == "bl" && back.Size == "l" && back.Column && back.Opacity == 65
               && back.Hotkey.ToString() == "Ctrl+Alt+F9" && back.Items.SequenceEqual(new[] { OverlayItem.Clock, OverlayItem.Ping, OverlayItem.Fps }));
+        {
+            // Монитор для оверлея: по умолчанию — где игра; выбранный записывается и читается; неизвестный — снова у игры.
+            var ms = new AppSettings();
+            var mo = new OverlayOptions { Monitor = @"\\.\DISPLAY2" };
+            mo.Save(ms);
+            var mb = OverlayOptions.Load(ms);
+            var md = new OverlayOptions(); md.Save(ms);
+            Check("монитор оверлея: по умолчанию у игры, выбранный сохраняется, пустой не пишется в настройки",
+                  fresh.Monitor == "" && mb.Monitor == @"\\.\DISPLAY2" && ms.Get(OverlayOptions.KMonitor, null) == null && OverlayOptions.Load(ms).Monitor == "");
+            Check("отключённый или пустой монитор — оверлей у игры", MonitorByDevice("") == IntPtr.Zero && MonitorByDevice(@"\\.\НЕТ-ТАКОГО") == IntPtr.Zero);
+        }
         var none = new OverlayOptions { Items = new() };
         none.Save(st);
         Check("пустой выбор остаётся пустым", OverlayOptions.Load(st).Items.Count == 0);
@@ -1159,9 +1260,34 @@ public static class Overlay
         NoteClock = () => noteAt = noteAt.AddSeconds(0.5);
         bool first = NoteFor(nf, nl) != "";
         for (int i = 0; i < (int)(NoteSeconds / 0.5) + 2; i++) NoteFor(nf, nl);
-        Check("пояснение — первые 20 секунд, потом «—»; другая причина или игра — снова", first && NoteFor(nf, nl) == ""
+        string later = NoteFor(nf, nl);
+        Check("пояснение — первые 20 секунд, потом короткая строка «осторожный режим»; другая причина или игра — снова подробно",
+              first && later == ShortNote("cautious") && later != "" && later.Length < NoteText("cautious", false, true).Length
               && NoteFor(new LiveGameFeed { Pid = 77, Game = "Игра", NoFps = "off" }, nl) != "" && NoteFor(new LiveGameFeed { Pid = 78, Game = "Игра 2", NoFps = "cautious" }, nl) != "");
+        var offFeed = new LiveGameFeed { Pid = 80, Game = "Игра 3", NoFps = "off" };
+        NoteFor(offFeed, nl);
+        for (int i = 0; i < (int)(NoteSeconds / 0.5) + 2; i++) NoteFor(offFeed, nl);
+        Check("запись FPS выключена — через 20 секунд строка уходит (в ячейке остаётся «выкл.»)", NoteFor(offFeed, nl) == "" && ShortNote("off") == "");
         NoteClock = () => DateTime.Now;
+        {
+            // Осторожный режим: в ячейке FPS слово «выкл.», а не «—»; FPS есть — как обычно; причины нет — «—».
+            var off = new OverlayReading { FpsOff = FpsOffWord("cautious") };
+            var on = new OverlayReading { Fps = 120, FpsOff = "" };
+            Check("осторожный режим: в ячейке FPS «выкл.» вместо «—»", Segments(OverlayItem.Fps, off) is [{ Text: var t }] && t == L.T("выкл.") && t != Dash
+                  && FpsOffWord("off") == L.T("выкл.") && FpsOffWord("off", admin: false) == "" && FpsOffWord("cautious", admin: false) == L.T("выкл.") && FpsOffWord("") == "" && Segments(OverlayItem.Fps, new OverlayReading()) is [{ Text: Dash }]
+                  && Segments(OverlayItem.Fps, on)[0].Text == "120");
+            // Генерация кадров: «FG / без FG» только при настоящей генерации (кадров на экране заметно больше); 150 / 150 — одно число.
+            var fgSame = new OverlayReading { Fps = 150, AppFps = 150 };
+            var near = new OverlayReading { Fps = 150, AppFps = 128 };
+            var gen = new OverlayReading { Fps = 240, AppFps = 120 };
+            Check("«150 FG · 150 без FG» больше нет: без генерации — одно число", Segments(OverlayItem.Fps, fgSame) is [{ Text: "150", Unit: "" }]
+                  && Segments(OverlayItem.Fps, near).Length == 1 && !Generating(150, double.NaN) && !Generating(double.NaN, 75));
+            Check("генерация ×2: «240 FG · 120 без FG»", Segments(OverlayItem.Fps, gen) is [{ Text: "240", Unit: "FG" }, { Text: "120" }]);
+            // Пинг: сервер игры не найден — это пинг до интернета, и он так и подписан.
+            var net = new OverlayReading { PingMs = 4, PingToInternet = true };
+            Check("пинг до интернета подписан «интернет», пинг игры — просто «мс»", Segments(OverlayItem.Ping, net)[0].Unit == L.T("мс · интернет")
+                  && Segments(OverlayItem.Ping, new OverlayReading { PingMs = 48, PingToServer = true })[0].Unit == L.T("мс"));
+        }
         Check("FPS записывается или его нет в табличке — пояснения нет", NoteFor(new LiveGameFeed { Pid = 79 }, nl) == ""
               && NoteFor(nf, new OverlayOptions { Items = new() { OverlayItem.Gpu } }) == "");
         Check("падение FPS: 52 при обычных 143 — красным", IsFpsDrop(52, 143) && !IsFpsDrop(120, 143) && !IsFpsDrop(10, 20) && !IsFpsDrop(double.NaN, 143));

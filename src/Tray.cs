@@ -14,6 +14,23 @@ public sealed class TrayIcon : IDisposable
     public event Action ExitRequested;
     public event Action SettingsChanged;
 
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string name);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ChangeWindowMessageFilter(uint message, uint flag);
+
+    /// <summary>
+    /// Программа работает с правами администратора, а Проводник — без них, и Windows не пропускает от него к программе
+    /// сообщение «панель задач создана заново» (TaskbarCreated). При автозапуске программа стартует сразу после входа —
+    /// если панель задач в этот момент ещё не готова, значок не добавлялся, а сообщение о готовности не доходило:
+    /// программа работала, но значка у часов не было (п. 46, 07.12.2026). Разрешаем это одно сообщение — значок
+    /// добавляется заново, когда панель задач появится (и после перезапуска Проводника).
+    /// </summary>
+    static TrayIcon()
+    {
+        try { ChangeWindowMessageFilter(RegisterWindowMessage("TaskbarCreated"), 1 /* MSGFLT_ADD */); } catch { }
+    }
+
     public TrayIcon(AppSettings settings)
     {
         this.settings = settings;
@@ -165,6 +182,26 @@ public sealed class TrayIcon : IDisposable
         clickAction = onClick;
         if (text.Length > 250) text = text[..249] + "…";     // предел Windows для текста уведомления
         try { icon.ShowBalloonTip(8000, title, text, warning ? WinForms.ToolTipIcon.Warning : WinForms.ToolTipIcon.None); } catch { }
+    }
+
+    /// <summary>
+    /// Уведомление прямо от значка у часов, мимо капсулы и её тихих часов: подсказка про сам значок должна появиться рядом
+    /// с ним. Нажатие открывает окно. false — Windows его не приняла.
+    /// </summary>
+    public bool Balloon(string title, string text)
+    {
+        clickAction = null;
+        if (text.Length > 250) text = text[..249] + "…";
+        try { icon.ShowBalloonTip(8000, title, text, WinForms.ToolTipIcon.None); return true; } catch { return false; }
+    }
+
+    /// <summary>
+    /// Добавить значок у часов заново (после автозапуска): если первая попытка пришлась на ещё не готовую панель задач,
+    /// Windows её молча отбросила. Повторное добавление существующего значка ничего не ломает.
+    /// </summary>
+    public void Readd()
+    {
+        try { icon.Visible = false; icon.Visible = true; } catch { }
     }
 
     public void Dispose()

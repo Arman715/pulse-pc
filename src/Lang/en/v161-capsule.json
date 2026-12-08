@@ -1,0 +1,21 @@
+{
+  "В игре капсула прячется всегда. Включено — прячется и над окном на весь экран на своём мониторе; окно на другом мониторе её не прячет.": "The capsule always hides in games. When on, it also hides over a full-screen window on its monitor; a window on another monitor doesn't hide it.",
+  "Выдвигать при новой песне": "Pop out on a new song",
+  "«Реже» — из браузера не чаще раза в 10 минут: YouTube Shorts не выдвигают капсулу на каждое видео.": "“Less often”: from a browser at most once every 10 minutes, so YouTube Shorts don't pop the capsule out on every video.",
+  "реже": "less often",
+  "Свои программы": "Your apps",
+  "Всегда показывать над": "Always show over",
+  "Капсула видна над этими программами, даже на весь экран: браузер, офис.": "The capsule stays visible over these apps, even full screen: browser, office.",
+  "Прятать в": "Hide in",
+  "Капсула прячется, пока такая программа впереди, — как в игре. Для игр, которые Пульс ПК не узнал.": "The capsule hides while such an app is in front, like in a game. For games Pulse PC didn't recognize.",
+  "«Добавить текущее окно» берёт окно, которое было впереди перед Пульс ПК: откройте нужную программу, вернитесь сюда и нажмите.": "“Add current window” takes the window that was in front before Pulse PC: open the app you want, come back here and click.",
+  "Добавить текущее окно": "Add current window",
+  "Окна ещё не было: откройте нужную программу, вернитесь сюда и нажмите снова.": "No window yet: open the app you want, come back here and click again.",
+  "{0} уже в списке.": "{0} is already in the list.",
+  "Список полон: не больше {0} программ.": "The list is full: {0} apps at most.",
+  "Добавлено: {0}.": "Added: {0}.",
+  "Убрать {0}": "Remove {0}",
+  "Выключить капсулу": "Turn off the capsule",
+  "Уведомления снова пойдут в трей. Включить обратно — «Система» → «Модули программы» → «Капсула».": "Notifications will go to the tray again. To turn it back on: System → App modules → Capsule.",
+  "Выключить капсулу? Вернуть — «Модули программы».": "Turn off the capsule? To bring it back: App modules."
+}

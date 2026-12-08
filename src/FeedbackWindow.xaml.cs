@@ -21,7 +21,8 @@ public partial class FeedbackWindow : Window
     private Feedback.Result result;
     private int stars;
 
-    public FeedbackWindow(Feedback.Kind kind, Window appWindow, bool admin, AppSettings settings = null)
+    /// <param name="idea">«Предложить улучшение» (п. 18): то же окно, что для проблемы, но сразу «Неудобно, есть идея» и свои слова.</param>
+    public FeedbackWindow(Feedback.Kind kind, Window appWindow, bool admin, AppSettings settings = null, bool idea = false)
     {
         this.settings = settings;
         InitializeComponent();
@@ -51,6 +52,17 @@ public partial class FeedbackWindow : Window
         Footer.Text = Feedback.HasAddress
             ? L.T("Откроется письмо в вашей почте — отправку подтверждаете вы. Без вашего действия ничего не уходит.")
             : L.T("Адрес разработчика пока не указан в программе: архив сохранится в «Документы», его можно отправить вручную.");
+
+        if (idea && !review)
+        {
+            KindIdea.IsChecked = true;
+            CaptionText.Text = L.T("Предложить улучшение");
+            Title = L.T("Пульс ПК") + " — " + CaptionText.Text;
+            Heading.Text = L.T("Что улучшить?");
+            Intro.Text = L.T("Чего не хватает, что неудобно, что сделать по-другому — письмо придёт разработчику. Идеи из писем попадают в следующие версии.");
+            TextHint.Text = L.T("Что хотите сделать в программе и как это должно работать. Можно коротко.");
+            ChkReport.IsChecked = false;        // для идеи сведения о компьютере обычно не нужны — можно отметить самому
+        }
 
         if (review) BuildStars();
         PreviewKeyDown += OnPreviewKeyDown;
@@ -260,7 +272,7 @@ public partial class FeedbackWindow : Window
         var draft = new Feedback.Draft
         {
             Kind = kind,
-            Category = KindError.IsChecked == true ? "Ошибка или сбой" : KindWrong.IsChecked == true ? "Работает не так" : "Неудобно, есть идея",
+            Category = KindError.IsChecked == true ? "Ошибка или сбой" : KindWrong.IsChecked == true ? "Работает не так" : Feedback.IdeaCategory,
             Text = TextInput.Text,
             Contact = ContactBox.Text,
             Stars = stars,

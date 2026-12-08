@@ -13,7 +13,7 @@ public sealed class OverlayOptions
 {
     public const string KOn = "overlay.on", KItems = "overlay.items", KCorner = "overlay.corner", KSize = "overlay.size",
         KLayout = "overlay.layout", KOpacity = "overlay.opacity", KHotkey = "overlay.hotkey", KBattery = "overlay.battery",
-        KAlways = "overlay.always", KAnchor = "overlay.anchor",
+        KAlways = "overlay.always", KAnchor = "overlay.anchor", KMonitor = "overlay.monitor",
         KRate = "overlay.rate", KNoCapture = "overlay.nocapture", KColorBlind = "overlay.colorblind", KCycle = "overlay.cycle",
         KGames = "overlay.games", KGamePrefix = "overlay.g.";
     public static readonly OverlayItem[] DefaultItems = { OverlayItem.Fps, OverlayItem.Low1, OverlayItem.Gpu, OverlayItem.Cpu };
@@ -47,6 +47,11 @@ public sealed class OverlayOptions
     public bool AnchorWindow { get; set; }
     /// <summary>Сколько раз в секунду обновлять числа: 1, 2 или 4 (больше глазу не нужно, а нагрузка растёт).</summary>
     public int Rate { get; set; } = 2;
+    /// <summary>
+    /// Монитор для оверлея (1.6.1, отчёт nndrc): пусто — тот, где игра (как раньше); иначе имя устройства Windows (\\.\DISPLAY2).
+    /// Такого монитора сейчас нет (отключили) — оверлей снова у игры.
+    /// </summary>
+    public string Monitor { get; set; } = "";
     /// <summary>Не попадать в запись и стрим (SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+).</summary>
     public bool NoCapture { get; set; }
     /// <summary>Цвета для дальтоников: голубой / жёлтый / оранжево-красный вместо зелёного / жёлтого / красного.</summary>
@@ -289,6 +294,7 @@ public sealed class OverlayOptions
         o.Always = s.GetBool(KAlways);
         o.AnchorWindow = s.Get(KAnchor, "screen") == "window";
         o.Rate = Near(s.Get(KRate, "2"), Rates, 2);
+        o.Monitor = s.Get(KMonitor, "") ?? "";
         o.NoCapture = s.GetBool(KNoCapture);
         o.ColorBlind = s.GetBool(KColorBlind);
         o.Cycle = s.GetBool(KCycle);
@@ -306,6 +312,7 @@ public sealed class OverlayOptions
         s.SetBool(KAlways, Always);
         s.Set(KAnchor, AnchorWindow ? "window" : "screen");
         s.Set(KRate, Inv(Rate));
+        s.Set(KMonitor, string.IsNullOrEmpty(Monitor) ? null : Monitor);
         s.SetBool(KNoCapture, NoCapture);
         s.SetBool(KColorBlind, ColorBlind);
         s.SetBool(KCycle, Cycle);

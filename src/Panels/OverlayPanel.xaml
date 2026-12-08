@@ -312,6 +312,15 @@
                                Text="Для игры в окне: табличка стоит у картинки игры и двигается вместе с окном. Игра на весь экран — экран в любом случае."/>
                 </StackPanel>
             </Border>
+            <!-- 1.6.1 (nndrc): свой монитор для оверлея; строка видна, только если мониторов больше одного -->
+            <Border x:Name="MonitorRow" Style="{StaticResource ChoiceRow}" Visibility="Collapsed">
+                <StackPanel Margin="0,10">
+                    <TextBlock Text="Монитор" Style="{StaticResource RowTitle}"/>
+                    <WrapPanel x:Name="MonitorChoices" Margin="-12,6,0,0"/>
+                    <TextBlock x:Name="MonitorNote" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                               Text="Если поверх игры на весь экран оверлей не виден, поставьте его на другой монитор. Точка и сдвиг — те же."/>
+                </StackPanel>
+            </Border>
             <Border Style="{StaticResource ChoiceRow}">
                 <StackPanel Margin="0,10">
                     <TextBlock Text="Раскладка" Style="{StaticResource RowTitle}"/>

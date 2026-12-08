@@ -58,13 +58,18 @@ public static class DeviceBattery
     public const int PollMinutes = 4;
     /// <summary>В оверлее красным — заряд 15 % и ниже: при таком остатке у большинства мышей и гарнитур час-два работы.</summary>
     public const int OverlayRedPct = 15;
-    /// <summary>Уведомление перед игрой — как предупреждение, если у какого-то устройства 20 % и меньше (на долгую игру может не хватить).</summary>
+    /// <summary>Уведомление перед игрой — только если у какого-то устройства 20 % и меньше (на долгую игру может не хватить).
+    /// Сводка при любом заряде — отдельной настройкой <see cref="KSummary"/> (1.6.1: сводка «мышь 77 %» на каждом запуске пугала).</summary>
     public const int WarnPct = 20;
-    /// <summary>Во время игры — одно уведомление, если заряд упал до 10 %: обычно это последние десятки минут.</summary>
+    /// <summary>10 % и ниже — «скоро выключится» (красным): обычно это последние десятки минут.</summary>
     public const int CriticalPct = 10;
+    /// <summary>Во время игры — по одному уведомлению на каждой ступени: 20, 15, 10 и 5 % (от большей к меньшей).</summary>
+    public static readonly int[] GameSteps = { 20, 15, 10, 5 };
     /// <summary>Сколько устройств показывать в оверлее.</summary>
     public const int OverlayMax = 3;
     public const string KRemind = "battery.remind", KInGame = "battery.ingame";
+    /// <summary>Сводка заряда перед каждой игрой, даже если заряда хватает (по умолчанию выкл.).</summary>
+    public const string KSummary = "battery.summary";
     public const string SectionTitle = "Заряд устройств";
 
     private static PanelHost host;
@@ -182,19 +187,19 @@ public static class DeviceBattery
                 // Всегда новый опрос (ScanNow сам не повторяет опрос чаще раза в 5 с): гарнитуры, которые в игре не опрашиваются, читаются сейчас, пока игра загружается.
                 var list = ScanNow();
                 if (!GameHooks.IsCurrent(pid)) return;
-                bool remind = host.Settings.GetBool(KRemind, true);
+                bool remind = host.Settings.GetBool(KRemind, true), summary = host.Settings.GetBool(KSummary, false);
                 lock (noteGate)
                 {
                     criticalNotified.Clear();
-                    // Уже разряженные к началу игры попадают в уведомление перед игрой — второе «скоро выключится» о них не нужно.
-                    // Только если это уведомление вообще показывается и устройство не на зарядке: иначе о почти пустой мыши
-                    // человек не узнал бы ни перед игрой, ни во время неё.
-                    if (remind) foreach (var d in list.Where(d => d.Percent <= CriticalPct && d.Charging != true)) criticalNotified.Add(d.Key);
+                    // Уже разряженные к началу игры попадают в уведомление перед игрой — то же предупреждение в игре о них не нужно
+                    // (дальше — только на следующей ступени). Только если это уведомление вообще показывается: иначе о почти пустой
+                    // мыши человек не узнал бы ни перед игрой, ни во время неё.
+                    if (remind) MarkStartSteps(list, criticalNotified);
                     if (startNotifiedPid == pid) return;
                     startNotifiedPid = pid;
                 }
                 if (!remind) return;
-                var n = BeforeGame(list);
+                var n = BeforeGame(list, summary);
                 if (n != null) host.Notify(n.Value.Title, n.Value.Text, n.Value.Warning, () => host.Open("sys:" + SectionTitle));
             }
             catch (Exception ex) { Log.Error("заряд устройств: начало игры", ex); }
@@ -247,27 +252,54 @@ public static class DeviceBattery
         return w + " " + model;
     }
 
-    /// <summary>Уведомление перед игрой; null — ни у одного устройства заряд не известен.</summary>
-    public static (string Title, string Text, bool Warning)? BeforeGame(IReadOnlyList<DeviceCharge> list)
+    /// <summary>
+    /// Уведомление перед игрой; null — ни у одного устройства заряд не известен или (без сводки) у всех больше <see cref="WarnPct"/> %
+    /// либо на зарядке. summary — сводка при любом заряде (настройка <see cref="KSummary"/>).
+    /// </summary>
+    public static (string Title, string Text, bool Warning)? BeforeGame(IReadOnlyList<DeviceCharge> list, bool summary = false)
     {
         var known = (list ?? Array.Empty<DeviceCharge>()).Where(d => d.Known).OrderBy(d => d.Percent).ToList();
         if (known.Count == 0) return null;
+        var low = known.Where(d => d.Percent <= WarnPct && d.Charging != true).ToList();
+        if (low.Count == 0 && !summary) return null;
         string parts = string.Join(", ", known.Take(4).Select(d =>
             ShortName(d, known, KindWord) + " " + PercentText(d) + (d.Charging == true ? L.T(" (заряжается)") : "")));
-        var low = known.Where(d => d.Percent <= WarnPct && d.Charging != true).ToList();
         string text = L.F("Заряд: {0}", parts);
         if (low.Count > 0) text += L.F(" — подзарядите {0}", string.Join(", ", low.Select(d => ShortName(d, known, KindWhom))));
         return (L.T("Заряд устройств"), text, low.Count > 0);
     }
 
-    /// <summary>Во время игры: «Мышь: 10 % — скоро выключится», не чаще раза на устройство за игру (notified — уже сказанные).</summary>
+    /// <summary>Ступень для заряда: самая низкая из <see cref="GameSteps"/>, до которой он опустился (12 % → 15); 0 — выше 20 %.</summary>
+    internal static int GameStep(int pct) => GameSteps.Where(s => pct <= s).DefaultIfEmpty(0).Min();
+
+    /// <summary>Отметить ступень устройства и все выше неё сказанными. false — эта ступень уже была.</summary>
+    private static bool MarkStep(HashSet<string> notified, string key, int step)
+    {
+        if (step <= 0 || notified.Contains(key + "@" + step)) return false;
+        foreach (var s in GameSteps.Where(s => s >= step)) notified.Add(key + "@" + s);
+        return true;
+    }
+
+    /// <summary>Начало игры: о разряженных (≤ 20 %, не на зарядке) уже сказало уведомление перед игрой — их текущая ступень сказана.</summary>
+    internal static void MarkStartSteps(IReadOnlyList<DeviceCharge> list, HashSet<string> notified)
+    {
+        foreach (var d in list ?? Array.Empty<DeviceCharge>())
+            if (d.Percent is int p && d.Charging != true) MarkStep(notified, d.Key, GameStep(p));
+    }
+
+    /// <summary>
+    /// Во время игры: по одному уведомлению на ступени 20, 15, 10 и 5 % (notified — уже сказанные ступени). Упал сразу ниже нескольких
+    /// ступеней — одно уведомление о самой низкой. 20 и 15 % — «пора зарядить», 10 и 5 % — «скоро выключится».
+    /// </summary>
     public static List<(string Key, string Title, string Text)> CriticalAlerts(IReadOnlyList<DeviceCharge> list, HashSet<string> notified)
     {
         var res = new List<(string, string, string)>();
         foreach (var d in list ?? Array.Empty<DeviceCharge>())
         {
-            if (d.Percent is not int p || p > CriticalPct || d.Charging == true || !notified.Add(d.Key)) continue;
-            res.Add((d.Key, L.T("Заряд на исходе"), L.F("{0}: {1} — скоро выключится", d.Name, PercentText(d))));
+            if (d.Percent is not int p || d.Charging == true || !MarkStep(notified, d.Key, GameStep(p))) continue;
+            res.Add(p <= CriticalPct
+                ? (d.Key, L.T("Заряд на исходе"), L.F("{0}: {1} — скоро выключится", d.Name, PercentText(d)))
+                : (d.Key, L.T("Заряд садится"), L.F("{0}: {1} — пора зарядить", d.Name, PercentText(d))));
         }
         return res;
     }
@@ -424,6 +456,7 @@ public static class DeviceBattery
             bool vendorChannel = cols.Any(c => c.UsagePage >= 0xFF00 || c.UsagePage == 0x00FF);
             bool wireless = LooksWireless(product) || g.Any(d => d.Bluetooth);
             if (LightingName(product) && !mouse && !keyboard) continue;   // контроллер подсветки — ни заряда, ни «Предложить»
+            if (BuiltInTouchpad(product, cols, wireless)) continue;       // тачпад ноутбука (I2C) — батареи у него нет
             var kind = KindFromName(product);
             if (kind == DeviceKind.Other) kind = mouse && keyboard ? DeviceKind.Other : KindFromCollections(cols, product);
             bool candidate = wireless ? kind != DeviceKind.Other || mouse || keyboard || pad || phone
@@ -433,6 +466,15 @@ public static class DeviceBattery
         }
         return res.OrderBy(u => u.Kind == DeviceKind.Other ? 1 : 0).ThenBy(u => u.Name, StringComparer.CurrentCulture).Take(8).ToList();
     }
+
+    /// <summary>
+    /// Встроенный тачпад ноутбука (1.6.1): «HIDI2C Device» (ELAN 04F3:3091 и другие на шине I2C) или проводная коллекция
+    /// «сенсорная панель» (Digitizer 0x0D / Touch Pad 0x05) без признаков беспроводного. Батареи нет — в «Заряд не читается» не нужен.
+    /// Беспроводной тачпад (Bluetooth, «Wireless» в названии) не отсеивается.
+    /// </summary>
+    internal static bool BuiltInTouchpad(string product, IEnumerable<(ushort UsagePage, ushort Usage)> cols, bool wireless) =>
+        (product ?? "").Contains("HIDI2C", StringComparison.OrdinalIgnoreCase)
+        || (!wireless && cols.Any(c => c.UsagePage == 0x0D && c.Usage == 0x05));
 
     /// <summary>VID:PID записи о марке («hid:03F0:028E», «hid-bt:…») или из Hw; null — не известен.</summary>
     public static string HwOf(DeviceCharge d)
@@ -485,6 +527,7 @@ public static class DeviceBattery
             "VID:PID " + hw,
             d.Known ? L.F("Пульс ПК показывает: {0}", PercentText(d)) : L.T("Пульс ПК заряд не показывает"),
             L.T("В фирменной программе: "),
+            VendorBattery.LastFrameText(hw) is string frame ? L.F("Ответ устройства: {0}", frame) : null,
             string.IsNullOrEmpty(cols) ? null : "HID: " + cols,
             L.T("Подключено: приёмник 2.4 ГГц / Bluetooth / провод — оставьте нужное"),
             $"Pulse PC {Installer.Version}",
@@ -1599,17 +1642,44 @@ public static class DeviceBattery
         string Pct(int v) => PercentText(new DeviceCharge { Percent = v });
         string expect = L.F("Заряд: {0}", L.T("мышь") + " " + Pct(12) + ", " + L.T("гарнитура") + " " + Pct(35)) + L.F(" — подзарядите {0}", L.T("мышь"));
         Check($"перед игрой: «{n?.Text}» — предупреждение", n != null && n.Value.Warning && n.Value.Text == expect);
-        var calm = BeforeGame(new[] { new DeviceCharge { Key = "a", Kind = DeviceKind.Headset, Percent = 80 } });
-        Check("перед игрой: всё заряжено — обычное уведомление", calm != null && !calm.Value.Warning);
-        Check("перед игрой: заряд не известен ни у одного — уведомления нет", BeforeGame(new[] { list[2] }) == null && BeforeGame(Array.Empty<DeviceCharge>()) == null);
-        var charging = BeforeGame(new[] { new DeviceCharge { Key = "m", Kind = DeviceKind.Mouse, Percent = 8, Charging = true } });
-        Check("перед игрой: 8 %, но заряжается — не предупреждение", charging != null && !charging.Value.Warning);
+        // 1.6.1 (п. 22): без сводки перед игрой сообщается только разряд ≤ 20 %; сводка при любом заряде — отдельной настройкой.
+        var full = new[] { new DeviceCharge { Key = "a", Kind = DeviceKind.Headset, Percent = 80 } };
+        var calm = BeforeGame(full, summary: true);
+        Check("перед игрой (сводка включена): всё заряжено — обычное уведомление", calm != null && !calm.Value.Warning);
+        Check("перед игрой (по умолчанию): 77 % и 21 % — уведомления нет, 20 % — есть",
+              BeforeGame(new[] { new DeviceCharge { Key = "m", Kind = DeviceKind.Mouse, Percent = 77 } }) == null && BeforeGame(full) == null
+              && BeforeGame(new[] { new DeviceCharge { Key = "m", Kind = DeviceKind.Mouse, Percent = 21 } }) == null
+              && BeforeGame(new[] { new DeviceCharge { Key = "m", Kind = DeviceKind.Mouse, Percent = 20 } }) is { Warning: true });
+        Check("перед игрой: заряд не известен ни у одного — уведомления нет", BeforeGame(new[] { list[2] }, true) == null && BeforeGame(Array.Empty<DeviceCharge>(), true) == null);
+        var chargingList = new[] { new DeviceCharge { Key = "m", Kind = DeviceKind.Mouse, Percent = 8, Charging = true } };
+        var charging = BeforeGame(chargingList, summary: true);
+        Check("перед игрой: 8 %, но заряжается — со сводкой не предупреждение, без сводки — ничего",
+              charging != null && !charging.Value.Warning && BeforeGame(chargingList) == null);
         var notified = new HashSet<string>();
-        var crit = new List<DeviceCharge> { new() { Key = "m", Name = L.T("Мышь"), Kind = DeviceKind.Mouse, Percent = 10 }, new() { Key = "h", Name = "H", Kind = DeviceKind.Headset, Percent = 11 } };
+        var crit = new List<DeviceCharge> { new() { Key = "m", Name = L.T("Мышь"), Kind = DeviceKind.Mouse, Percent = 10 }, new() { Key = "h", Name = "H", Kind = DeviceKind.Headset, Percent = 21 } };
         var a1 = CriticalAlerts(crit, notified);
         var a2 = CriticalAlerts(crit, notified);
-        Check($"в игре: «{a1.FirstOrDefault().Text}», второй раз за игру — нет, 11 % — нет", a1.Count == 1 && a1[0].Key == "m" && a2.Count == 0
+        Check($"в игре: «{a1.FirstOrDefault().Text}», второй раз за игру — нет, 21 % — нет", a1.Count == 1 && a1[0].Key == "m" && a2.Count == 0
               && a1[0].Text == L.F("{0}: {1} — скоро выключится", L.T("Мышь"), Pct(10)));
+        {
+            // Ступени 20 / 15 / 10 / 5: по одному разу на каждой; упал сразу через несколько — одно уведомление.
+            var steps = new HashSet<string>();
+            List<(string Key, string Title, string Text)> At(int p, bool? chg = null) =>
+                CriticalAlerts(new[] { new DeviceCharge { Key = "x", Name = "X", Kind = DeviceKind.Mouse, Percent = p, Charging = chg } }, steps);
+            var s20 = At(20); var s19 = At(19); var s14 = At(14); var s14b = At(14); var s4 = At(4); var s3 = At(3); var sChg = At(2, true);
+            Check("в игре: 20 % — «пора зарядить», 19 % — тишина, 14 % — ещё раз, 4 % — «скоро выключится» (10 % пропущена — одно), повторов нет",
+                  s20.Count == 1 && s20[0].Text == L.F("{0}: {1} — пора зарядить", "X", Pct(20)) && s19.Count == 0 && s14.Count == 1 && s14b.Count == 0
+                  && s4.Count == 1 && s4[0].Text == L.F("{0}: {1} — скоро выключится", "X", Pct(4)) && s3.Count == 0 && sChg.Count == 0);
+            Check("ступени: 21 % → нет, 20 → 20, 12 → 15, 10 → 10, 6 → 10, 5 → 5, 0 → 5",
+                  GameStep(21) == 0 && GameStep(20) == 20 && GameStep(12) == 15 && GameStep(10) == 10 && GameStep(6) == 10 && GameStep(5) == 5 && GameStep(0) == 5);
+            // Начало игры: мышь с 12 % уже названа перед игрой — в игре 13 % молчит, 9 % (следующая ступень) — уведомление.
+            var start = new HashSet<string>();
+            MarkStartSteps(new[] { new DeviceCharge { Key = "y", Percent = 12 }, new DeviceCharge { Key = "z", Percent = 12, Charging = true } }, start);
+            DeviceCharge Y(int p) => new() { Key = "y", Name = "Y", Kind = DeviceKind.Mouse, Percent = p };
+            Check("начало игры: о разряженной уже сказано — та же ступень молчит, следующая — нет; заряжавшаяся не отмечена",
+                  CriticalAlerts(new[] { Y(13) }, start).Count == 0 && CriticalAlerts(new[] { Y(9) }, start).Count == 1
+                  && CriticalAlerts(new[] { new DeviceCharge { Key = "z", Name = "Z", Percent = 12 } }, start).Count == 1);
+        }
         var ov = PickForOverlay(Sample().Concat(new[] { new DeviceCharge { Key = "k", Kind = DeviceKind.Keyboard, Percent = 90, Name = "K" } }));
         Check("оверлей: не больше трёх, самые низкие первыми, без неизвестных", ov.Length == 3 && ov[0].Percent == 12 && ov.All(d => d.Known) && ov.All(d => d.Percent != 90));
         Check("красным — 15 % и ниже, но не на зарядке", IsLow(new DeviceCharge { Percent = 15 }) && !IsLow(new DeviceCharge { Percent = 16 }) && !IsLow(new DeviceCharge { Percent = 5, Charging = true }));
@@ -1630,12 +1700,17 @@ public static class DeviceBattery
             H(0x1462, 0x7D98, 1, 0, "MYSTIC LIGHT"),                                                                          // подсветка платы — не устройство с батареей
             H(0x0C45, 0x8009, 1, 6, "KD87A-000100-GMS"), H(0x0C45, 0x8009, 1, 2), H(0x0C45, 0x8009, 0xFF13, 1),              // клавиатура с «мышью» и каналом — «устройство»
             H(0x3434, 0x0D10, 1, 2, "Mouse", bt: true),                                                                       // Bluetooth-мышь без стандартного заряда
+            H(0x04F3, 0x3091, 1, 2, "HIDI2C Device"), H(0x04F3, 0x3091, 0x0D, 5, "HIDI2C Device"), H(0x04F3, 0x3091, 0xFF01, 1, "HIDI2C Device"), // тачпад ноутбука
+            H(0x06CB, 0xCE26, 1, 2, "Touchpad"), H(0x06CB, 0xCE26, 0x0D, 5, "Touchpad"), H(0x06CB, 0xCE26, 0xFF02, 1, "Touchpad"),             // тачпад без «HIDI2C»
+            H(0x05AC, 0x0265, 1, 2, "Magic Trackpad", bt: true), H(0x05AC, 0x0265, 0x0D, 5, "Magic Trackpad", bt: true),                       // беспроводной — остаётся
         };
         var unk = PickUnknown(fakeUnknown, new List<DeviceCharge> { new() { Key = "hid:03F0:028E", Name = "HyperX" } });
         Check($"незнакомые: {string.Join(", ", unk.Select(u => u.Hw + " " + u.Kind))}",
               unk.Any(u => u.Hw == "1D57:FB61" && u.Kind == DeviceKind.Mouse) && unk.Any(u => u.Hw == "3434:0D10" && u.Kind == DeviceKind.Mouse)
               && unk.Any(u => u.Hw == "0C45:8009" && u.Kind == DeviceKind.Other)
               && !unk.Any(u => u.Hw is "258A:0049" or "03F0:028E" or "2F96:0100" or "1462:7D98"));
+        Check("тачпад ноутбука (HIDI2C, 04F3:3091) — не в «Заряд не читается»; беспроводной тачпад — да",
+              !unk.Any(u => u.Hw is "04F3:3091" or "06CB:CE26") && unk.Any(u => u.Hw == "05AC:0265"));
         // Lunacy (отчёт из бота): приёмник мыши с кодом 3554:F53C — «Мышь Lunacy» с пояснением, даже без признаков беспроводного.
         var lunacy = PickUnknown(new List<HidIface> { H(0x3554, 0xF53C, 1, 2, "2.4G Receiver"), H(0x3554, 0xF53C, 0x0C, 1, "2.4G Receiver") }, new List<DeviceCharge>());
         Check($"Lunacy: {string.Join(", ", lunacy.Select(u => u.Name + " / " + u.Note))}",
@@ -1651,6 +1726,11 @@ public static class DeviceBattery
         Check("непроверенная модель: «Сообщить» есть и с зарядом, и без; в тексте — что показала программа",
               SuggestHwOf(untested) == "1D57:FA60" && ReportText(untested) is var rt && rt.Contains("VID:PID 1D57:FA60") && rt.Contains("61")
               && ReportText(new DeviceCharge { Hw = "1D57:FA60", Name = "Attack Shark", Untested = true }).Contains(L.T("Пульс ПК заряд не показывает")));
+        // Подставной номер 0000:0000 — настоящий кадр мыши самопроверка не подменяет.
+        VendorBattery.NoteFrame("0000:0000", new byte[] { 0x03, 0x10, 0x40, 0x01, 0x0A });
+        Check("непроверенная модель: в тексте «Сообщить» — последний кадр заряда (п. 12, FURY)",
+              ReportText(new DeviceCharge { Hw = "0000:0000", Name = "X", Untested = true }).Contains(L.F("Ответ устройства: {0}", "03 10 40 01 0A"))
+              && !ReportText(new DeviceCharge { Hw = "0000:0001", Untested = true }).Contains("03 10 40"));
         Check("текст для бота: название, VID:PID, версия", SuggestText("Мышь R5 Ultra", "1D57:FA60") is var st && st.Contains("Мышь R5 Ultra") && st.Contains("VID:PID 1D57:FA60") && st.Contains("Pulse PC "));
 
         // issue #2: отключённые Bluetooth-устройства с последним известным зарядом в оверлей не попадают.

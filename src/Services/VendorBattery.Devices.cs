@@ -458,6 +458,22 @@ internal static partial class VendorBattery
             Models = new[] { M(0x00C3, "HT6", Headset) },
             Read = (p, _) => Fifine(p.Ask(new byte[] { 0x55, 0x65, 0x01, 0x00 }, x => Has(x, (0, 0x55)) && x.Length > 3 && x[1] is 0x65 or 0x0A)),
         },
+        // 1.6.1, бот 07–09.12: гарнитуры VXE V1 (10D6:0016, приёмник, фирменная программа заряд показывает) и IO Graphite 2 Pro Wireless
+        // (4C4A:4155) — тот же набор коллекций, что у MCHOSE V9 Pro и FIFINE HT6 (000B/0001, FF90/0001 64/64, FF82/0001 64/64): один чип.
+        // На устройствах не проверено — тот же запрос, ответ разбирается как у FIFINE (0A — выключена, 1A — нет связи). Название — от самого
+        // устройства: номер 4C4A:4155 встречается и у гарнитуры с названием «G435 Wireless».
+        new Protocol
+        {
+            Id = "ff90-vxe", Brand = "VXE", NameHasBrand = true, Vid = 0x10D6, Page = 0xFF90, Usage = 0x0001,
+            Models = new[] { M(0x0016, "", Headset) },
+            Read = (p, _) => Fifine(p.Ask(new byte[] { 0x55, 0x65, 0x01, 0x00 }, x => Has(x, (0, 0x55)) && x.Length > 3 && x[1] is 0x65 or 0x0A)),
+        },
+        new Protocol
+        {
+            Id = "ff90-4c4a", Brand = "IO", NameHasBrand = true, Vid = 0x4C4A, Page = 0xFF90, Usage = 0x0001,
+            Models = new[] { M(0x4155, "", Headset) },
+            Read = (p, _) => Fifine(p.Ask(new byte[] { 0x55, 0x65, 0x01, 0x00 }, x => Has(x, (0, 0x55)) && x.Length > 3 && x[1] is 0x65 or 0x0A)),
+        },
         // Sony INZONE H5 / H9 II: отчёт 02. Запрос «заряд» с номером транзакции и суммой байт [6..12]; ответ [13] зарядка, [14] процент (FF — выключены).
         new Protocol
         {
@@ -544,6 +560,14 @@ internal static partial class VendorBattery
             Models = new[] { M(0x1085, "VXE R1 SE+", Mouse), M(0x101A, "X1 Pro", Mouse), M(0x101B, "8K", Mouse), M(0x11D9, "8K", Mouse), M(0x11FE, "8K", Mouse), M(0x10C9, "NK", Mouse) },
             Read = (p, _) => Compx(p),
         },
+        // VGN Mouse 2.4G Receiver 3554:F503 (бот 02.12, Dagen): коллекция FF02/0002 17/17 — как у семейства Compx, фирменная программа заряд
+        // показывает. На устройстве не проверено. Номер интерфейса не задан: в присланных кодах его нет.
+        new Protocol
+        {
+            Id = "compx-vgn", Brand = "VGN", Vid = 0x3554, Page = 0xFF02, Usage = 0x0002, OutLen = 17,
+            Models = new[] { M(0xF503, "", Mouse) },
+            Read = (p, _) => Compx(p),
+        },
 
         // ───────── Тот же обмен, что у Glorious (Sinowealth): Lamzu Maya X, WLmouse ─────────
         new Protocol
@@ -555,7 +579,8 @@ internal static partial class VendorBattery
         new Protocol
         {
             Id = "wlmouse", Brand = "WLmouse", Vid = 0x36A7, Page = 0, FeatLen = 65,
-            Models = new[] { M(0xA880, "Beast X Max", Mouse), M(0xA887, "Beast X", Mouse), M(0xA868, "Beast X Mini Pro", Mouse) },
+            // HUAN 8K (A863, бот 02.12, Sanya): коллекция FFFF/0000 с feature-отчётом 65 байт — как у остальных; на устройстве не проверено.
+            Models = new[] { M(0xA880, "Beast X Max", Mouse), M(0xA887, "Beast X", Mouse), M(0xA868, "Beast X Mini Pro", Mouse), M(0xA863, "HUAN", Mouse) },
             Read = (p, _) => Sinowealth(p, true),
         },
 
@@ -573,6 +598,21 @@ internal static partial class VendorBattery
                 p.Flush();
                 var bond = p.AskFeature(new byte[] { 0x51, 0x03 }, 0x51, x => Has(x, (0, 0x51), (1, 0x03)), 20, 20, 20);
                 if (!DarmosharkLinked(bond, mouse)) return Reading.NoAnswer;
+                return DarmosharkParse(p.AskFeature(new byte[] { 0x51, 0x06 }, 0x51, x => Has(x, (0, 0x51), (1, 0x06)), 20, 20, 25), mouse);
+            },
+        },
+        // «2.4G Mouse» 248A:FF43 (бот 06.12, Артур; возможно, ARDOR GAMING Fury Plus): та же коллекция 008C/0001 приёмника Telink.
+        // Номер самой мыши не известен — берётся из ответа о связи (51 03: производитель 248A, номер мыши, мышь на связи), и ответ
+        // о заряде (51 06) принимается только с этим номером. Те же две команды чтения; на устройстве не проверено.
+        new Protocol
+        {
+            Id = "darmoshark-ff43", Brand = "Darmoshark", Vid = 0x248A, Page = 0x008C, Usage = 0x0001, NamedPage = true, NameHasBrand = true,
+            Models = new[] { M(0xFF43, "", Mouse) },
+            Read = (p, _) =>
+            {
+                p.Flush();
+                int mouse = DarmosharkBondMouse(p.AskFeature(new byte[] { 0x51, 0x03 }, 0x51, x => Has(x, (0, 0x51), (1, 0x03)), 20, 20, 20));
+                if (mouse < 0) return Reading.NoAnswer;
                 return DarmosharkParse(p.AskFeature(new byte[] { 0x51, 0x06 }, 0x51, x => Has(x, (0, 0x51), (1, 0x06)), 20, 20, 25), mouse);
             },
         },
@@ -718,6 +758,13 @@ internal static partial class VendorBattery
             Id = "mchose-kb", Brand = "MCHOSE", Vid = 0x41E4, Page = 0, Usage = 0x0002, InLen = 20, OutLen = 20, MinMinutes = 10,
             Models = new[] { M(0x2001, "", Keyboard) }, NameHasBrand = true, Read = (p, _) => AulaKeyboard(p),
         },
+        // «Gaming KB» 258A:0150 (бот 08.12, Pavel): коллекция FF02/0002 20/20 — как у приёмника «BY» выше. На устройстве не проверено;
+        // название — от самой клавиатуры (номер 258A — микросхема Sinowealth, её ставят многие марки).
+        new Protocol
+        {
+            Id = "aula-kb-258a", Brand = "AULA", Vid = 0x258A, Page = 0, Usage = 0x0002, InLen = 20, OutLen = 20, MinMinutes = 10,
+            Models = new[] { M(0x0150, "", Keyboard) }, NameHasBrand = true, Read = (p, _) => AulaKeyboard(p),
+        },
         // Клавиатуры MCHOSE на общем приёмнике «MCHOSE … 2.4G»: FF31/0074, 55 05 → AA 05 с суммой, [8 + 32] — процент и старший бит зарядки.
         new Protocol
         {
@@ -736,6 +783,14 @@ internal static partial class VendorBattery
         {
             Id = "evision-atk", Brand = "ATK", Vid = 0x320F, Page = 0xFF1C, Usage = 0x0092, MinMinutes = 10,
             Models = new[] { M(0x5088, "", Keyboard), M(0x5055, "", Keyboard) }, NameHasBrand = true, ProductOk = n => EvisionKind(n) == false,
+            Read = (p, _) => Evision(p, false),
+        },
+        // Gembird KB-G680 (бот 05.12): тот же номер 320F:5088 и та же коллекция FF1C/0092, фирменная программа заряд показывает.
+        // Только при названии Gembird / KB-G680; запрос — как у безымянной «Wireless Gaming Keyboard». На устройстве не проверено.
+        new Protocol
+        {
+            Id = "evision-gembird", Brand = "Gembird", Vid = 0x320F, Page = 0xFF1C, Usage = 0x0092, MinMinutes = 10,
+            Models = new[] { M(0x5088, "", Keyboard) }, ProductOk = EvisionGembird,
             Read = (p, _) => Evision(p, false),
         },
         // Клавиатуры AULA и AJAZZ на SONiX: MI_03 FF60/0061, 33 байта без номера. 20 01 00 … сумма → [4] процент (0 — выключена).
@@ -889,7 +944,9 @@ internal static partial class VendorBattery
     private static readonly uint[] RongyuanIds =
     {
         0x0DB0197E, 0x0DB08E9A, 0x145F0376, 0x145F038D, 0x14A5C045, 0x25AA2008, 0x25AA4008, 0x25AA4018, 0x31514011, 0x31514014, 0x31514017,
-        0x31514021, 0x31514027, 0x3151402D, 0x31514038, 0x31515006, 0x31515007, 0x31515008, 0x31515020, 0x31515026, 0x3151502B, 0x31515031,
+        0x31514021, 0x31514027, 0x3151402D, 0x31514038, 0x31515006, 0x31515007, 0x31515008, 0x31515020, 0x31515026, 0x3151502B,
+        0x3151502D,     // R82HE (бот 04.12): коллекция FFFF/0002 с feature 65 — как у остальных, но не из списка драйвера; на устройстве не проверено
+        0x31515031,
         0x31515037, 0x31515038, 0x3151503D, 0x3151503F, 0x31515040, 0x31515042, 0x31515045, 0x3151504B, 0x3151504E, 0x31515050, 0x31515052,
         0x31515055, 0x3151505A, 0x342DE3E0, 0x342DE3E1, 0x342DE3E2, 0x342DE3E6, 0x342DE3E7, 0x342DE3E8, 0x342DE3F5, 0x342DE3F6, 0x342DE3F7,
         0x342DE3FB, 0x342DE3FC, 0x342DE3FD, 0x347AA302, 0x347AA305, 0x374AA205, 0x374AA217, 0x374AA220, 0x374AA223, 0x374AA226, 0x374AA229,
@@ -1029,7 +1086,19 @@ internal static partial class VendorBattery
             last = x;
             return same;
         }, 5500);
+        if (r != null) NoteFrame($"1D57:{pid:X4}", r);
         return AttackSharkParse(r, pid);
+    }
+
+    /// <summary>
+    /// Последний кадр заряда по VID:PID — в текст «Сообщить» (1.6.1, п. 12): у мыши FURY на приёмнике FA60 программа показала 10 %
+    /// вместо 100 %, а понять, считает ли она десятками, можно только по байту модели в кадре. Только запоминается, ничего не шлётся.
+    /// </summary>
+    private static readonly Dictionary<string, byte[]> lastFrames = new();
+    internal static void NoteFrame(string hw, byte[] r) { lock (lastFrames) lastFrames[hw] = r.Take(8).ToArray(); }
+    internal static string LastFrameText(string hw)
+    {
+        lock (lastFrames) return lastFrames.TryGetValue(hw ?? "", out var f) ? string.Join(" ", f.Select(b => b.ToString("X2"))) : null;
     }
     internal static bool AttackSharkFits(byte[] x) => x != null && x.Length >= 5 && x[0] == 0x03 && x[2] is 0x40 or 0x41 && x[4] <= 100;
     internal static Reading AttackSharkParse(byte[] r, int pid)
@@ -1080,6 +1149,9 @@ internal static partial class VendorBattery
         if (EvisionVgn.Any(x => x.Equals(n, StringComparison.OrdinalIgnoreCase))) return true;
         return n.Equals("ATK V75X", StringComparison.OrdinalIgnoreCase) || n.Equals("Wireless Gaming Keyboard", StringComparison.OrdinalIgnoreCase) ? false : null;
     }
+    /// <summary>Клавиатура Gembird на том же приёмнике Evision (KB-G680): по названию изделия.</summary>
+    internal static bool EvisionGembird(string product) =>
+        (product ?? "").Contains("Gembird", StringComparison.OrdinalIgnoreCase) || (product ?? "").Contains("KB-G680", StringComparison.OrdinalIgnoreCase);
     private static ushort evisionSeq;
     internal static byte[] EvisionRequest(ushort seq, bool vgn) => new byte[] { 0x04, (byte)seq, (byte)(seq >> 8), 0x1A, vgn ? (byte)0x06 : (byte)0x00 };
     internal static bool EvisionFits(byte[] x, ushort seq) => x != null && x.Length >= 10 && Has(x, (0, 0x04), (1, (byte)seq), (2, (byte)(seq >> 8)), (3, 0x1A), (5, 0), (6, 0));
@@ -1156,6 +1228,10 @@ internal static partial class VendorBattery
     /// <summary>51 03 · производитель 248A · номер мыши · связь: эта мышь связана с приёмником и сейчас на связи.</summary>
     internal static bool DarmosharkLinked(byte[] r, int mouse) =>
         r != null && r.Length >= 12 && Has(r, (0, 0x51), (1, 0x03)) && Le16(r, 3) == 0x248A && Le16(r, 5) == mouse && r[7] != 0;
+
+    /// <summary>Номер мыши из ответа о связи (51 03), если мышь связана с приёмником 248A и на связи; −1 — нет.</summary>
+    internal static int DarmosharkBondMouse(byte[] r) =>
+        r != null && r.Length >= 12 && Le16(r, 5) is int m and not (0 or 0xFFFF) && DarmosharkLinked(r, m) ? m : -1;
 
     /// <summary>51 06 01 … производитель · номер мыши … [11] — процент. Зарядка в описании для этих моделей не проверена — не сообщается.</summary>
     internal static Reading DarmosharkParse(byte[] r, int mouse) =>
@@ -1649,7 +1725,34 @@ internal static partial class VendorBattery
         yield return ("Zowie DW: 3,89 В → 50 %, примерно; 0 — не на связи", ZowieDw(new byte[] { 9, 0x01, 0x85, 0, 0xC8 }) is { Percent: 50, Approx: true } && ZowieDw(new byte[] { 9, 0, 0, 0, 0xC8 }).Asleep);
         var gl = new byte[65]; gl[1] = 0xAA; gl[2] = 5; gl[5] = 56; gl[41] = 0x80 | 64; gl[4] = (byte)gl.Skip(5).Sum(b => b);
         yield return ("MCHOSE клавиатура: 64 %, заряжается; неверная сумма — не ответ", MchoseGlw(gl) is { Percent: 64, Charging: true } && MchoseGlw(gl.Select((b, i) => i == 4 ? (byte)(b + 1) : b).ToArray()).Asleep);
-        yield return ("приёмник с общим номером: чужая клавиатура остаётся незнакомой", !Knows(0x320F, 0x5088) && Knows(0x1D57, 0xFA60) && Knows(0x3151, 0x402D));
+        // 1.6.1: Gembird KB-G680 на том же номере 320F:5088 спрашивается своим протоколом (по названию), а клавиатура с другим
+        // названием по-прежнему не спрашивается и остаётся незнакомой (Knows смотрит только протоколы без проверки названия).
+        yield return ("приёмник с общим номером: чужая клавиатура остаётся незнакомой, Gembird — только по названию",
+                      !Knows(0x320F, 0x5088) && Knows(0x1D57, 0xFA60) && Knows(0x3151, 0x402D)
+                      && EvisionGembird("Gembird KB-G680 2.4G") && EvisionGembird("KB-G680") && !EvisionGembird("Some Keyboard") && !EvisionGembird(null)
+                      && EvisionKind("Gembird KB-G680") == null && P("evision-gembird").ProductOk("KB-G680 2.4G") && !P("evision-gembird").ProductOk("Wireless Gaming Keyboard"));
+        // 1.6.1: новые непроверенные модели из бота — в своих семействах, Tested не стоит.
+        yield return ("непроверенные из бота: R82HE (Rongyuan), VGN F503 (Compx), WLmouse A863, 2.4G Mouse 248A:FF43",
+                      Knows(0x3151, 0x502D) && Knows(0x3554, 0xF503) && Knows(0x36A7, 0xA863) && Knows(0x248A, 0xFF43)
+                      && new[] { "compx-vgn", "wlmouse", "darmoshark-ff43", "evision-gembird", "rongyuan-3151" }.All(id => !P(id).Tested));
+        // 1.6.1, бот 07–09.12: Gaming KB 258A:0150 (AULA «BY»), гарнитуры VXE V1 и IO Graphite 2 Pro (FF90, как FIFINE) — непроверенные.
+        var kbCol = new DeviceBattery.HidIface { Vid = 0x258A, Pid = 0x0150, UsagePage = 0xFF02, Usage = 0x0002, InLen = 20, OutLen = 20, Path = @"\\?\hid#vid_258a&pid_0150&mi_02&col03#x" };
+        var kbOther = new DeviceBattery.HidIface { Vid = 0x258A, Pid = 0x0150, UsagePage = 0xFF02, Usage = 0x0001, InLen = 4, Path = @"\\?\hid#vid_258a&pid_0150&mi_02&col04#x" };
+        var vxeCol = new DeviceBattery.HidIface { Vid = 0x10D6, Pid = 0x0016, UsagePage = 0xFF90, Usage = 0x0001, InLen = 64, OutLen = 64, Path = @"\\?\hid#vid_10d6&pid_0016&mi_03&col02#x" };
+        var g435 = new DeviceBattery.HidIface { Vid = 0x4C4A, Pid = 0x4155, UsagePage = 0x000C, Usage = 0x0001, InLen = 3, Path = @"\\?\hid#vid_4c4a&pid_4155&mi_03#x" };
+        yield return ("непроверенные из бота 07–09.12: 258A:0150, VXE V1, IO 4C4A:4155 — свои коллекции; кнопки громкости «G435» не спрашиваются",
+                      Knows(0x258A, 0x0150) && Knows(0x10D6, 0x0016) && Knows(0x4C4A, 0x4155)
+                      && P("aula-kb-258a").Matches(kbCol) && !P("aula-kb-258a").Matches(kbOther) && P("ff90-vxe").Matches(vxeCol) && !P("ff90-4c4a").Matches(g435)
+                      && new[] { "aula-kb-258a", "ff90-vxe", "ff90-4c4a" }.All(id => !P(id).Tested));
+        var vgnCol = new DeviceBattery.HidIface { Vid = 0x3554, Pid = 0xF503, UsagePage = 0xFF02, Usage = 0x0002, InLen = 17, OutLen = 17, Path = @"\\?\hid#vid_3554&pid_f503&mi_02&col05#x" };
+        var wlCol = new DeviceBattery.HidIface { Vid = 0x36A7, Pid = 0xA863, UsagePage = 0xFFFF, Usage = 0x0000, FeatLen = 65, Path = @"\\?\hid#vid_36a7&pid_a863&mi_01&col03#x" };
+        var dsCol = new DeviceBattery.HidIface { Vid = 0x248A, Pid = 0xFF43, UsagePage = 0x008C, Usage = 0x0001, InLen = 33, OutLen = 33, FeatLen = 1001, Path = @"\\?\hid#vid_248a&pid_ff43&mi_01#x" };
+        yield return ("коллекции из присланных кодов подходят: VGN FF02/0002 17/17, WLmouse FFFF/0000 0/0/65, 248A:FF43 008C/0001",
+                      P("compx-vgn").Matches(vgnCol) && P("wlmouse").Matches(wlCol) && P("darmoshark-ff43").Matches(dsCol) && !P("darmoshark").Matches(dsCol));
+        yield return ("Darmoshark FF43: номер мыши — из ответа о связи; не на связи, чужой производитель, пустой номер — нет",
+                      DarmosharkBondMouse(db) == 0xFF18 && DarmosharkBondMouse(Dm(0x51, 0x03, 0x06, 0x8A, 0x24, 0x18, 0xFF, 0x00)) == -1
+                      && DarmosharkBondMouse(Dm(0x51, 0x03, 0x06, 0x8B, 0x24, 0x18, 0xFF, 0x01)) == -1 && DarmosharkBondMouse(Dm(0x51, 0x03, 0x06, 0x8A, 0x24, 0x00, 0x00, 0x01)) == -1
+                      && DarmosharkBondMouse(null) == -1);
         yield return ($"протоколов {Protocols.Count}, моделей {Protocols.Sum(x => x.Models?.Length ?? 0)}; номера не повторяются в одинаковых коллекциях",
                       Protocols.Where(x => x.Models != null && x.ProductOk == null).SelectMany(x => x.Models.Select(m => (x.Vid, m.Pid, x.Page, x.Usage, x.Mi))).GroupBy(x => x).All(g => g.Count() == 1));
         yield return ("Razer: пауза 400 мс у Atheris, 60 мс у остальных", RazerWait(0x0062) == 400 && RazerWait(0x00B6) == 60);

@@ -1,0 +1,10 @@
+{
+  "FPS выкл. — осторожный режим": "FPS off — cautious mode",
+  "мс · интернет": "ms · internet",
+  "Монитор {0} (основной)": "Display {0} (main)",
+  "где игра": "where the game is",
+  "выбранный (сейчас не подключён)": "selected (not connected now)",
+  "Выбранный монитор сейчас не подключён — оверлей стоит на мониторе игры.": "The selected display isn't connected now — the overlay stays on the game's display.",
+  "Если поверх игры на весь экран оверлей не виден, поставьте его на другой монитор. Точка и сдвиг — те же.": "If the overlay isn't visible over a fullscreen game, put it on another display. The point and offset stay the same.",
+  "Какие программы работали вместе с игрой и сколько брали: в среднем и в самый тяжёлый момент. Защитника Windows программа здесь только называет и не трогает.": "Which programs ran alongside the game and how much they took: on average and at the heaviest moment. Windows Defender is only named here; the app doesn't touch it."
+}

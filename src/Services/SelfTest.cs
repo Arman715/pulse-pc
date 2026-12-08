@@ -308,6 +308,17 @@ public static class SelfTest
             Check($"Source 2: изменено {s.Changes.Count} (ожидалось 2), Reflex не тронут",
                 s.Changes.Count == 2 && text.Contains("\"setting.mat_vsync\"\t\t\"0\"") && text.Contains("\"setting.r_citadel_motion_blur\"\t\t\"0\"") && text.Contains("\"setting.r_low_latency\"\t\t\"1\""));
 
+            // п. 9: у Dota 2 (вид сверху) нет совета про глубину резкости, у Dota Underlords — и про синхронизацию; у Deadlock — есть.
+            string dota = Path.Combine(dir, "dota_video.txt");
+            File.WriteAllText(dota, "\"video.cfg\"\n{\n\t\"setting.mat_vsync\"\t\t\"1\"\n\t\"setting.r_depth_of_field\"\t\t\"1\"\n}\n");
+            var d2 = GameTuning.ForFile("Dota 2", "kv", dota, null);
+            var und = GameTuning.ForFile("Dota Underlords", "kv", dota, null);
+            var dl = GameTuning.ForFile("Deadlock", "kv", dota, null);
+            Check($"Dota 2: без «глубины резкости» ({string.Join(", ", d2.Changes.Select(c => c.Key))}), синхронизация — да",
+                d2.Changes.All(c => c.Key != "setting.r_depth_of_field") && d2.Changes.Any(c => c.Key == "setting.mat_vsync"));
+            Check($"Dota Underlords: советов нет ({und.Changes.Count})", und.Changes.Count == 0);
+            Check("Deadlock: «глубина резкости» — в советах", dl.Changes.Any(c => c.Key == "setting.r_depth_of_field"));
+
             // CS2 хранит настройки в папке Steam у аккаунта (userdata\<аккаунт>\730\local\cfg\cs2_video.txt), а не в папке игры.
             string steam = Path.Combine(dir, "Steam"), cs2 = Path.Combine(steam, "steamapps", "common", "Counter-Strike Global Offensive");
             Directory.CreateDirectory(Path.Combine(cs2, "game", "bin"));

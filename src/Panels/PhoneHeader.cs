@@ -52,6 +52,8 @@ public sealed class PhoneHeader : StackPanel
     private TextBlock kControl, kControlSub;
     private string shownUrl;
     private bool compact;
+    /// <summary>Программа запущена с правами администратора (из последнего Refresh): включать страницу можно только так.</summary>
+    private bool admin;
 
     public PhoneHeader()
     {
@@ -121,7 +123,7 @@ public sealed class PhoneHeader : StackPanel
         schemeCard.Child = holder;
         scheme.PhoneClicked += id => PhoneClicked?.Invoke(id);
         scheme.MoreClicked += () => WantRights?.Invoke();
-        scheme.AddClicked += () => WantConnect?.Invoke();
+        scheme.AddClicked += NewPhone;
         Children.Add(schemeCard);
 
         // ── Четыре цифры
@@ -200,7 +202,7 @@ public sealed class PhoneHeader : StackPanel
         string[] steps =
         {
             L.T("Включите переключатель ниже — компьютер откроет страницу для телефона в домашней сети."),
-            L.T("Наведите камеру телефона на QR-код — откроется панель из плиток. Для Android есть приложение."),
+            L.T("iPhone и любой телефон: наведите камеру на QR-код — панель откроется в браузере, ставить ничего не нужно. Android: можно и приложение — файл .apk из выпуска на GitHub."),
             L.T("Когда телефон попросит управление, нажмите здесь «Разрешить» и выберите, что ему можно."),
         };
         for (int i = 0; i < steps.Length; i++)
@@ -235,11 +237,57 @@ public sealed class PhoneHeader : StackPanel
         Grid.SetColumn(swText, 1);
         sw.Children.Add(swText);
         col.Children.Add(sw);
+        var net = Bits.Caption(L.T("Телефон и компьютер — в одной домашней сети. Компьютер может быть подключён к роутеру кабелем, а телефон — по Wi-Fi."));
+        net.Margin = new Thickness(0, 10, 0, 0);
+        col.Children.Add(net);
         adminNote.Margin = new Thickness(0, 10, 0, 0);
         col.Children.Add(adminNote);
         Grid.SetColumn(col, 1);
         g.Children.Add(col);
         return g;
+    }
+
+    /// <summary>Что делает «+» (новый телефон) при таком состоянии страницы для телефона.</summary>
+    internal enum NewPhoneStep { Connect, OfferPage, NeedAdmin }
+
+    /// <summary>
+    /// «+» нажимается всегда: страница работает или запускается — вкладка «Подключение» (там код или причина); выключена —
+    /// предложить включить «Телефон в домашней сети», а без прав администратора — сказать, почему не включить.
+    /// </summary>
+    internal static NewPhoneStep NewPhoneAction(PhoneServer.State s, bool admin) =>
+        s != null && (s.Running || s.Enabled) ? NewPhoneStep.Connect : admin ? NewPhoneStep.OfferPage : NewPhoneStep.NeedAdmin;
+
+    /// <summary>Подпись под «+», когда кода нет: без прав администратора «включить» не обещаем.</summary>
+    internal static string AddHintText(NewPhoneStep step) => step switch
+    {
+        NewPhoneStep.Connect => L.T("вкладка «Подключение»"),
+        NewPhoneStep.OfferPage => L.T("щелчок — включить"),
+        _ => L.T("щелчок — подробнее"),
+    };
+
+    /// <summary>«+» на схеме и «Подключить телефон» во вкладке «Телефоны и права».</summary>
+    public void NewPhone()
+    {
+        var step = NewPhoneAction(ServerSource(), admin);
+        if (step != NewPhoneStep.Connect)
+        {
+            var owner = Window.GetWindow(this);
+            string title = L.T("Новый телефон");
+            if (step == NewPhoneStep.NeedAdmin)
+            {
+                string text = L.T("Чтобы подключить телефон, нужен «Телефон в домашней сети». Включить его можно, только когда Пульс ПК запущен с правами администратора: закройте программу и запустите её снова от имени администратора.");
+                if (owner != null) MessageBox.Show(owner, text, title, MessageBoxButton.OK, MessageBoxImage.Information);
+                else MessageBox.Show(text, title, MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            else
+            {
+                string text = L.T("Чтобы подключить телефон, включите «Телефон в домашней сети»: компьютер откроет страницу для телефона в домашней сети, и появится QR-код. Включить сейчас?");
+                var answer = owner != null ? MessageBox.Show(owner, text, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes)
+                                           : MessageBox.Show(text, title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes);
+                if (answer == MessageBoxResult.Yes) PageWanted?.Invoke();
+            }
+        }
+        WantConnect?.Invoke();
     }
 
     /// <summary>
@@ -303,6 +351,8 @@ public sealed class PhoneHeader : StackPanel
             pendingText.Text = waiting.Count == 1 ? L.F("«{0}» просит управление", waiting[0].Name)
                 : L.F("{0} просят управление", Fmt.Plural(waiting.Count, "телефон", "телефона", "телефонов"));
 
+        admin = host.Admin;
+        scheme.AddHint = AddHintText(NewPhoneAction(server, admin));
         Apply();
         if (off)
         {
@@ -495,6 +545,39 @@ public sealed class PhoneHeader : StackPanel
             Check("задержка не нужна: окно свёрнуто", !PhoneSuitePanel.PingWanted(true, true, true));
             Check("задержка не нужна: раздел скрыт или окно в трее", !PhoneSuitePanel.PingWanted(true, false, false));
             Check("задержка не нужна: раздел не подключён", !PhoneSuitePanel.PingWanted(false, true, false));
+
+            // «+» (новый телефон) нажимается всегда (п. 29 списка 1.6.1).
+            var offS = new PhoneServer.State();
+            Check("«+»: страница выключена — предложить включить", NewPhoneAction(offS, true) == NewPhoneStep.OfferPage);
+            Check("«+»: страница выключена, нет прав администратора — сказать почему", NewPhoneAction(offS, false) == NewPhoneStep.NeedAdmin);
+            Check("«+»: страница работает или запускается — вкладка «Подключение»",
+                NewPhoneAction(new PhoneServer.State { Enabled = true, Running = true }, false) == NewPhoneStep.Connect && NewPhoneAction(new PhoneServer.State { Enabled = true }, true) == NewPhoneStep.Connect);
+
+            Check("«+»: без прав администратора подпись не обещает «включить»",
+                AddHintText(NewPhoneStep.NeedAdmin) != AddHintText(NewPhoneStep.OfferPage) && AddHintText(NewPhoneStep.NeedAdmin).Length > 0);
+
+            // Кабель USB: подсказка по текущему шагу, про страницу — отдельной строкой (п. 32).
+            AdbBridge.Status Cab(AdbBridge.Cable st, string dev = "", string why = "") => new() { Enabled = true, State = st, Device = dev, Problem = why, Adb = "adb.exe" };
+            Check("кабель: ждёт «Разрешить» — шаг 3 текущий", PhoneConnectView.CableSteps(AdbBridge.Cable.Unauthorized, true, true, true) == (2, 2));
+            string unauth = PhoneConnectView.CableHint(Cab(AdbBridge.Cable.Unauthorized, "Pixel 7"), true);
+            Check("кабель: ждёт «Разрешить» — подсказка про окно на телефоне и переподключение",
+                unauth == L.T("На телефоне нажмите «Разрешить» в окне «Разрешить отладку по USB?» (нет окна — переподключите кабель)."), unauth);
+            Check("кабель: страница выключена — шаг «телефон найден» не подсвечен, подсказка шага пуста",
+                PhoneConnectView.CableSteps(AdbBridge.Cable.NotConnected, true, false, true) == (1, -1) && PhoneConnectView.CableHint(Cab(AdbBridge.Cable.NotConnected), false) == "");
+            Check("кабель: страница работает, телефона нет — текущий шаг «телефон найден»", PhoneConnectView.CableSteps(AdbBridge.Cable.NotConnected, true, true, true) == (1, 1)
+                && PhoneConnectView.CableHint(Cab(AdbBridge.Cable.NotConnected), true) == L.T("Подключите телефон кабелем. На телефоне должна быть включена «Отладка по USB» — как включить, ниже."));
+            Check("кабель выключен — шагов нет", PhoneConnectView.CableSteps(AdbBridge.Cable.Off, false, true, true) == (0, -1));
+            var srvOff = PhoneConnectView.CableServerHint(true, new PhoneServer.State(), true);
+            Check("кабель: страница выключена — отдельная строка с «Включить»", srvOff.Text.Length > 0 && srvOff.Button);
+            Check("кабель: без прав администратора — строка без кнопки", PhoneConnectView.CableServerHint(true, new PhoneServer.State(), false) is { Button: false, Text.Length: > 0 });
+            Check("кабель: страница работает или кабель выключен — строки нет",
+                PhoneConnectView.CableServerHint(true, new PhoneServer.State { Enabled = true, Running = true }, true).Text == "" && PhoneConnectView.CableServerHint(false, new PhoneServer.State(), true).Text == "");
+            Check("кабель: страница не запустилась — без кнопки, причина в «Wi-Fi · браузер»",
+                PhoneConnectView.CableServerHint(true, new PhoneServer.State { Enabled = true, Problem = "x" }, true) is { Button: false } nr && nr.Text.Contains("Wi-Fi"));
+            Check("как подключить: iPhone — браузер, Android — .apk с GitHub, одна сеть",
+                PhoneConnectView.HowToText.Contains("iPhone") && PhoneConnectView.HowToText.Contains(".apk") && PhoneConnectView.HowToText.Contains("GitHub") && PhoneConnectView.HowToText.Contains("Wi-Fi"));
+            Check("брандмауэр: почему безопасно — домашняя сеть, только программа, «Разрешить», шифрование",
+                PhoneServer.FirewallSafe.Length > 0 && PhoneServer.FirewallSafe.Contains("Android"));
         }
         catch (Exception ex) { fails.Add("исключение: " + ex); }
         return fails.Count == 0 ? $"OK ({n} проверок)" : "FAIL: " + string.Join("; ", fails);

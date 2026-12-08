@@ -64,6 +64,11 @@ public static class MonitorBrightness
 
     // ================================================================== Windows
     private static readonly object CacheGate = new();
+    /// <summary>
+    /// Один обмен по DDC/CI за раз: чтение и запись по одной шине I2C мешают друг другу, и монитор перестаёт отвечать
+    /// (07.12.2026: чтение при открытии вкладки и записи ползунка шли одновременно — не проходило ни то, ни другое).
+    /// </summary>
+    private static readonly object Ddc = new();
     private static Dictionary<string, Item> cache = new();
 
     /// <summary>Последняя прочитанная яркость (без обращения к мониторам) — чтобы ползунок был виден сразу, пока идёт новое чтение.</summary>
@@ -130,14 +135,19 @@ public static class MonitorBrightness
     /// <summary>Экраны Windows (подменяются в проверках).</summary>
     internal static Func<IReadOnlyList<ScreenInfo>> ScreensFn = () => DisplayCheck.ReadScreens();
 
+    /// <summary>Сколько чтений подряд монитор не ответил по DDC/CI; после <see cref="MaxSilentKeeps"/> его прежнее значение не держится.</summary>
+    private static readonly Dictionary<string, int> Misses = new(StringComparer.OrdinalIgnoreCase);
+    internal const int MaxSilentKeeps = 3;
+
     internal static IReadOnlyList<Item> ReadFrom(IReadOnlyList<ScreenInfo> screens, bool ddc)
     {
         var result = new List<Item>();
+        var silent = new List<string>();
+        var keys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            var keys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var s in screens) if (s.Gdi != "") keys.TryAdd(s.Gdi, s.Key);
-            foreach (var (h, device) in ddc ? Monitors() : new List<(IntPtr, string)>())
+            if (ddc) lock (Ddc) foreach (var (h, device) in Monitors())
             {
                 var phys = Physical(h);
                 try
@@ -151,7 +161,7 @@ public static class MonitorBrightness
                             if (attempt > 0) System.Threading.Thread.Sleep(120);
                             ok = GetMonitorBrightness(p.Handle, out min, out cur, out max) && max > min;
                         }
-                        if (!ok) { Log.Info("яркость: " + device + " не ответил по DDC/CI (3 попытки)"); continue; }
+                        if (!ok) { Log.Info("яркость: " + device + " не ответил по DDC/CI (3 попытки)"); silent.Add(device); continue; }
                         result.Add(new Item(keys.TryGetValue(device, out var k) ? k : device, device, (int)min, (int)max, (int)Math.Clamp(cur, min, max)));
                         break;   // у «зеркальных» экранов физических мониторов несколько — берём первый, отвечающий по DDC/CI
                     }
@@ -162,10 +172,36 @@ public static class MonitorBrightness
         catch (Exception ex) { Log.Info("яркость: чтение — " + ex.Message); }
         try { AddPanel(result, screens); }
         catch (Exception ex) { Log.Info("яркость встроенного экрана: чтение — " + ex.Message); }
+        Dictionary<string, Item> before; lock (CacheGate) before = cache;
+        // Держим значение только у монитора, который молчит недолго: выключенный DDC/CI в меню монитора или дежурный режим
+        // иначе держали бы ползунок вечно, и каждое его движение тратило бы по три попытки записи.
+        lock (Misses)
+        {
+            foreach (var i in result) Misses.Remove(i.Device ?? "");
+            foreach (var dev in silent) Misses[dev] = Misses.TryGetValue(dev, out int n) ? n + 1 : 1;
+            silent.RemoveAll(dev => Misses[dev] > MaxSilentKeeps);
+        }
+        KeepSilent(result, silent, before, keys.Count == 0 ? null : new HashSet<string>(keys.Values, StringComparer.OrdinalIgnoreCase));
         var fresh = new Dictionary<string, Item>();
         foreach (var i in result) fresh.TryAdd(i.Key, i);      // на случай одинаковых ключей: первый, без исключения
         lock (CacheGate) cache = fresh;
         return result;
+    }
+
+    /// <summary>
+    /// Монитор, который сейчас не ответил по DDC/CI, но раньше отвечал, остаётся с прежним значением: ползунок не пропадает,
+    /// а запись идёт по известному адресу (некоторые мониторы отвечают через раз, особенно сразу после записи — 07.12.2026).
+    /// Экран, которого больше нет среди экранов Windows (<paramref name="screenKeys"/>), не держится; null — экраны не прочитаны.
+    /// </summary>
+    internal static void KeepSilent(List<Item> result, IEnumerable<string> silentDevices, IReadOnlyDictionary<string, Item> before, ISet<string> screenKeys)
+    {
+        if (before == null) return;
+        foreach (var dev in silentDevices)
+        {
+            var old = before.Values.FirstOrDefault(i => !i.Panel && string.Equals(i.Device, dev, StringComparison.OrdinalIgnoreCase));
+            if (old == null || (screenKeys != null && !screenKeys.Contains(old.Key))) continue;
+            if (!result.Any(i => string.Equals(i.Key, old.Key, StringComparison.OrdinalIgnoreCase))) result.Add(old);
+        }
     }
 
     // ================================================================== встроенный экран ноутбука
@@ -250,15 +286,23 @@ public static class MonitorBrightness
         if (known == null) return false;
         if (known.Panel) return PanelWriteFn(Snap(Clamp(value, known.Min, known.Max), panelLevels));
         uint v = (uint)Clamp(value, known.Min, known.Max);
-        foreach (var (h, device) in Monitors())
+        lock (Ddc)
         {
-            if (!string.Equals(device, known.Device, StringComparison.OrdinalIgnoreCase)) continue;
-            var phys = Physical(h);
-            try
+            // Как и при чтении, монитор может не ответить с первого раза — до трёх попыток.
+            for (int attempt = 0; attempt < 3; attempt++)
             {
-                foreach (var p in phys) if (SetMonitorBrightness(p.Handle, v)) return true;
+                if (attempt > 0) System.Threading.Thread.Sleep(100);
+                foreach (var (h, device) in Monitors())
+                {
+                    if (!string.Equals(device, known.Device, StringComparison.OrdinalIgnoreCase)) continue;
+                    var phys = Physical(h);
+                    try
+                    {
+                        foreach (var p in phys) if (SetMonitorBrightness(p.Handle, v)) return true;
+                    }
+                    finally { if (phys.Length > 0) DestroyPhysicalMonitors((uint)phys.Length, phys); }
+                }
             }
-            finally { if (phys.Length > 0) DestroyPhysicalMonitors((uint)phys.Length, phys); }
         }
         return false;
     }
@@ -303,6 +347,17 @@ public static class MonitorBrightness
         finally { WriteFn = keepFn; MinGapMs = keepGap; }
 
         Check("запись в неизвестный ключ — false, без исключения", !Set("нет-такого-ключа", 50));
+
+        // Монитор не ответил по DDC/CI один раз — ползунок остаётся с прежним значением (07.12.2026).
+        var prev = new Dictionary<string, Item> { ["SAM"] = new("SAM", "\\\\.\\DISPLAY1", 0, 100, 60), ["DEL"] = new("DEL", "\\\\.\\DISPLAY2", 0, 100, 30) };
+        var now = new List<Item> { new("DEL", "\\\\.\\DISPLAY2", 0, 100, 35) };
+        KeepSilent(now, new[] { "\\\\.\\DISPLAY1" }, prev, new HashSet<string> { "SAM", "DEL" });
+        Check("не ответил — остаётся прежнее значение, ответивший — новое", now.Count == 2 && now.Any(i => i.Key == "SAM" && i.Current == 60) && now.Any(i => i.Key == "DEL" && i.Current == 35));
+        var gone = new List<Item>();
+        KeepSilent(gone, new[] { "\\\\.\\DISPLAY1" }, prev, new HashSet<string> { "DEL" });
+        var never = new List<Item>();
+        KeepSilent(never, new[] { "\\\\.\\DISPLAY3" }, prev, null);
+        Check("экрана больше нет или монитор раньше не отвечал — не держится", gone.Count == 0 && never.Count == 0);
 
         // Встроенный экран ноутбука (L-6): подставные экраны и подставной драйвер — настоящая яркость не трогается.
         Check("коды IOCTL яркости: 0x230494, 0x230498, 0x23049C",

@@ -169,4 +169,52 @@ public partial class MainWindow
         t.Triggers.Add(hover);
         return t;
     }
+
+    // ================================================================== подсказка «где стили» (п. 42)
+
+    private const string StylesHintKey = "hint.styles";
+
+    /// <summary>
+    /// «Где менять внешку?» — кнопку оформления в заголовке не находили. Один раз, когда окно впервые открыто после
+    /// первого осмотра, под кнопкой появляется подсказка со стилями и кнопкой «Выбрать стиль». Кто уже выбрал стиль — не видит её.
+    /// </summary>
+    private void InitStylesHint()
+    {
+        if (settings.GetBool(StylesHintKey)) return;
+        bool waiting = false;
+        DependencyPropertyChangedEventHandler check = null;
+        check = (_, _) =>
+        {
+            if (waiting || !IsVisible || startingHidden || !settings.FirstScanDone) return;
+            waiting = true;
+            var wait = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            wait.Tick += (_, _) =>
+            {
+                wait.Stop();
+                waiting = false;
+                // Окно заняли (открыт другой список, окно не впереди) — попробуем при следующем открытии.
+                if (ShowStylesHint()) IsVisibleChanged -= check;
+            };
+            wait.Start();
+        };
+        IsVisibleChanged += check;
+        if (IsVisible) check(this, default);
+    }
+
+    /// <summary>true — подсказка показана или больше не нужна.</summary>
+    private bool ShowStylesHint()
+    {
+        if (settings.GetBool(StylesHintKey)) return true;
+        if (!IsVisible || WindowState == WindowState.Minimized || themePicker?.IsOpen == true || titlePopup?.IsOpen == true || !IsActive) return false;
+        settings.SetBool(StylesHintKey, true);
+        settings.Save();
+        if ((Theme.Style?.Id ?? StyleCatalog.Blueprint) != StyleCatalog.Blueprint) return true;     // стиль уже выбирали — знают, где он
+        string names = string.Join(", ", StyleCatalog.All.Where(s => s.Id != StyleCatalog.Blueprint).Select(s => L.En ? s.En : s.Name));
+        ShowTitlePopup(BtnTheme, L.F("У программы есть стили оформления: {0}. Стиль и светлая или тёмная тема — здесь, кнопка с палитрой.", names), new[]
+        {
+            (L.T("Выбрать стиль"), true, (Action)ShowThemePicker),
+            (L.T("Понятно"), false, (Action)null),
+        });
+        return true;
+    }
 }

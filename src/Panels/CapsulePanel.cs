@@ -22,6 +22,7 @@ public sealed class CapsulePanel : UserControl, ISystemPanel
     private Button keyChange, keyOff, keyDefault;
     private TextBlock keyNote;
     private bool capturing;
+    private bool builtOn;                  // страница построена для включённой капсулы (иначе — карточка «выключена»)
 
     public CapsulePanel()
     {
@@ -36,6 +37,8 @@ public sealed class CapsulePanel : UserControl, ISystemPanel
     public void Shown()
     {
         if (host == null) return;
+        // Капсулу включили или выключили в «Модулях программы», пока раздел был закрыт (теперь это без перезапуска): страница — заново.
+        if (Modules.On(S, Modules.Capsule) != builtOn) { Build(); return; }
         ShowPill();
         stage?.Refresh();                     // стиль или тема могли смениться, пока раздел был закрыт
         stage?.MoveTo(Capsule.X(S));          // капсулу могли передвинуть на экране, пока раздел был закрыт
@@ -47,6 +50,8 @@ public sealed class CapsulePanel : UserControl, ISystemPanel
     private void Build()
     {
         root.Children.Clear();
+        AppsChanged = null;
+        builtOn = Modules.On(S, Modules.Capsule);
         var top = new WrapPanel();
         top.Children.Add(Bits.Verdict(L.T("Капсула у верхнего края экрана")));
         pill = new StatusPill { Margin = new Thickness(0, 0, 0, 6) };
@@ -58,8 +63,10 @@ public sealed class CapsulePanel : UserControl, ISystemPanel
 
         root.Children.Add(StageCard());
         root.Children.Add(TwoCards());
+        root.Children.Add(AppsCard());
         root.Children.Add(TilesCard());
         root.Children.Add(NotesCard());
+        root.Children.Add(TurnOffCard());
     }
 
     /// <summary>«включена · по центру» / «включена · своё место» / «выключена».</summary>
@@ -156,7 +163,7 @@ public sealed class CapsulePanel : UserControl, ISystemPanel
             Row(L.T("Карточка открывается"), null,
                 Seg("cap-open", Capsule.KOpen, Capsule.DoubleClick(S) ? "double" : "click", Apply, ("click", L.T("щелчком")), ("double", L.T("двойным")))),
             HotkeyRow(),
-            Row(L.T("Прятать в полноэкранных окнах"), L.T("в игре — прячется всегда"), Flag(L.T("Прятать в полноэкранных окнах"), Capsule.KFull)),
+            Row(L.T("Прятать в полноэкранных окнах"), L.T("В игре капсула прячется всегда. Включено — прячется и над окном на весь экран на своём мониторе; окно на другом мониторе её не прячет."), Flag(L.T("Прятать в полноэкранных окнах"), Capsule.KFull)),
             Row(L.T("Переходить на монитор с мышью"), null, Flag(L.T("Переходить на монитор с мышью"), Capsule.KFollow)));
 
         var g = new Grid { Margin = new Thickness(0, 14, 0, 0) };
@@ -374,8 +381,118 @@ public sealed class CapsulePanel : UserControl, ISystemPanel
                 Seg("cap-note", Capsule.KNoteSec, Capsule.NoteSeconds(S).ToString(), Apply, ("3", L.T("3 с")), ("6", L.T("6 с")), ("10", L.T("10 с")))),
             Row(L.T("Загрузки Steam"), L.T("Сколько осталось скачать и примерно сколько ждать."), Flag(L.T("Загрузки Steam"), Capsule.KSteam)),
             Row(L.T("Музыка: новая песня"), L.T("Что играет и кнопки плеера."), Flag(L.T("Музыка: новая песня"), Capsule.KMusic)),
+            Row(L.T("Выдвигать при новой песне"), L.T("«Реже» — из браузера не чаще раза в 10 минут: YouTube Shorts не выдвигают капсулу на каждое видео."),
+                Seg("cap-musicpop", Capsule.KMusicPop, Capsule.MusicPop(S), Apply, ("calm", L.T("реже")), ("on", L.T("всегда")), ("off", L.T("нет")))),
             Row(L.T("Тихие часы"), L.T("С 23:00 до 8:00 — только важное."), Flag(L.T("Тихие часы"), Capsule.KQuiet)),
             Row(L.T("Загружать обложки игр из интернета"), L.T("Только картинки из магазина Steam по названию игры. Без этого — обложки из Steam на этом ПК и значки игр."), Flag(L.T("Загружать обложки игр из интернета"), GameCovers.KOnline)));
+        card.Margin = new Thickness(0, 14, 0, 0);
+        return card;
+    }
+
+    // ================================================================== свои программы: где показывать, где прятать
+    private Border AppsCard()
+    {
+        var card = Card(L.T("Свои программы"),
+            AppsRow(Capsule.KShowOver, L.T("Всегда показывать над"), L.T("Капсула видна над этими программами, даже на весь экран: браузер, офис.")),
+            AppsRow(Capsule.KHideIn, L.T("Прятать в"), L.T("Капсула прячется, пока такая программа впереди, — как в игре. Для игр, которые Пульс ПК не узнал.")));
+        if (card.Child is StackPanel col)
+        {
+            var note = Bits.Caption(L.T("«Добавить текущее окно» берёт окно, которое было впереди перед Пульс ПК: откройте нужную программу, вернитесь сюда и нажмите."));
+            note.Margin = new Thickness(0, 0, 0, 12);
+            col.Children.Add(note);
+            col.Children.Add(PlayHiddenRow());
+        }
+        card.Margin = new Thickness(0, 14, 0, 0);
+        return card;
+    }
+
+    /// <summary>Игры, скрытые крестиком на плитке «Играть»: × у названия возвращает игру.</summary>
+    private Border PlayHiddenRow()
+    {
+        var chips = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+        void Fill()
+        {
+            chips.Children.Clear();
+            var list = Capsule.PlayHidden(S);
+            if (list.Count == 0) chips.Children.Add(Plain(L.T("пусто")));
+            foreach (var game in list) chips.Children.Add(Chip(game, () => { if (Capsule.ShowPlay(S, game)) S.Save(); Fill(); }));
+        }
+        Fill();
+        // Строка встаёт после пояснения карточки, когда Card уже снял линию у последней: линия — сверху, снизу её нет.
+        var row = Row(L.T("Скрытые в «Играть»"), L.T("Игры, убранные крестиком с плитки во вкладке «Играть». × — вернуть игру. Сессии и отчёты остаются."), new Border(), chips);
+        row.BorderThickness = new Thickness(0, 1, 0, 0);
+        return row;
+    }
+
+    /// <summary>Строка списка: название, пояснение, программы (× — убрать) и кнопка «Добавить текущее окно».</summary>
+    private Border AppsRow(string key, string title, string sub)
+    {
+        var chips = new WrapPanel { Margin = new Thickness(0, 6, 0, 0) };
+        var note = Bits.Caption("");
+        note.Margin = new Thickness(0, 4, 0, 0);
+        note.Visibility = Visibility.Collapsed;
+        var extra = new StackPanel();
+        extra.Children.Add(chips); extra.Children.Add(note);
+        var add = Bits.Button(L.T("Добавить текущее окно"));
+        add.Margin = new Thickness(0);
+        add.VerticalAlignment = VerticalAlignment.Center;
+        void Fill()
+        {
+            chips.Children.Clear();
+            var list = Capsule.Apps(S, key);
+            if (list.Count == 0) chips.Children.Add(Plain(L.T("пусто")));
+            foreach (var exe in list) chips.Children.Add(Chip(exe, () => { Capsule.RemoveApp(S, key, exe); Fill(); Apply(); }));
+        }
+        add.Click += (_, _) =>
+        {
+            string exe = Capsule.LastWindowExe;
+            note.Visibility = Visibility.Visible;
+            if (string.IsNullOrEmpty(exe)) { note.Text = L.T("Окна ещё не было: откройте нужную программу, вернитесь сюда и нажмите снова."); return; }
+            if (Capsule.Apps(S, key).Contains(exe)) { note.Text = L.F("{0} уже в списке.", exe); return; }
+            if (!Capsule.AddApp(S, key, exe)) { note.Text = L.F("Список полон: не больше {0} программ.", Capsule.AppsMax); return; }
+            note.Text = L.F("Добавлено: {0}.", exe);
+            AppsChanged?.Invoke();
+            Apply();
+        };
+        AppsChanged += Fill;
+        Fill();
+        return Row(title, sub, add, extra);
+    }
+
+    /// <summary>Списки поменялись (программа могла переехать из одного в другой): обе строки перерисовываются.</summary>
+    private event Action AppsChanged;
+
+    private static Border Chip(string text, Action remove)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        var t = new TextBlock { Text = text, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+        t.SetResourceReference(TextBlock.ForegroundProperty, "Ink1");
+        row.Children.Add(t);
+        var x = new Button { Content = "×", Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(2, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center, ToolTip = L.T("Убрать") };
+        x.SetResourceReference(StyleProperty, "Link");
+        System.Windows.Automation.AutomationProperties.SetName(x, L.F("Убрать {0}", text));
+        x.Click += (_, _) => remove();
+        row.Children.Add(x);
+        var b = new Border { Child = row, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(10, 2, 8, 2), Margin = new Thickness(0, 0, 6, 6) };
+        b.SetResourceReference(Border.BorderBrushProperty, "Line");
+        b.SetResourceReference(Border.BackgroundProperty, "Track");
+        return b;
+    }
+
+    // ================================================================== выключить
+    /// <summary>«Выключить капсулу» прямо здесь (п. 42: люди не находили «Модули программы»).</summary>
+    private Border TurnOffCard()
+    {
+        var off = Bits.Button(L.T("Выключить капсулу"));
+        off.Margin = new Thickness(0);
+        off.VerticalAlignment = VerticalAlignment.Center;
+        off.Click += (_, _) =>
+        {
+            Capsule.TurnOff(S);
+            Build();
+        };
+        var card = Card(L.T("Выключить"),
+            Row(L.T("Выключить капсулу"), L.T("Уведомления снова пойдут в трей. Включить обратно — «Система» → «Модули программы» → «Капсула»."), off));
         card.Margin = new Thickness(0, 14, 0, 0);
         return card;
     }

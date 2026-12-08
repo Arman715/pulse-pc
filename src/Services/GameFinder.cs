@@ -207,6 +207,10 @@ public static class GameFinder
         return null;
     }
 
+    /// <summary>Игру Epic нужно узнавать по её папке: она стоит не в папке «Epic Games» (её GameDetector узнаёт сам).</summary>
+    internal static bool EpicNeedsIndex(string installDir) =>
+        !string.IsNullOrEmpty(installDir) && installDir.Replace('/', '\\').IndexOf(@"\Epic Games\", StringComparison.OrdinalIgnoreCase) < 0;
+
     /// <summary>Пересобрать список папок и файлов для узнавания (после поиска, находки по поведению, «Это не игра»).</summary>
     public static void Rebuild()
     {
@@ -215,7 +219,10 @@ public static class GameFinder
             var list = new List<IndexEntry>();
             foreach (var g in GameLibrary.Load())
             {
-                if (g.Source is "steam" or "epic" or "riot" or "astrum" or "custom" or "minecraft") continue;
+                if (g.Source is "steam" or "riot" or "astrum" or "custom" or "minecraft") continue;
+                // Epic: GameDetector узнаёт игру по папке «…\Epic Games\…». Игру, поставленную в другую папку
+                // (D:\Fortnite, D:\Games\…), он не узнавал — ни сессии, ни «капсула прячется в игре» (п. 35, 07.12.2026).
+                if (g.Source == "epic" && !EpicNeedsIndex(g.InstallDir)) continue;
                 if (g.Source == "behavior") { if (!string.IsNullOrEmpty(g.Target)) list.Add(new IndexEntry(null, g.Target, g.Title, 40L << 20)); continue; }
                 string dir = GameLibrary.Norm(g.InstallDir);
                 if (dir == null || !CustomGame.FolderUsable(dir) || IsRejected(dir)) continue;
@@ -1095,6 +1102,40 @@ public static class GameFinder
         Check("Avatar — игра (не Avast)", NotGameFound(Fg("Avatar Frontiers of Pandora", @"D:\Games\Avatar", "afop.exe")) == null);
         Check("Norton в названии игры не мешает целому слову", NotGameFound(Fg("Nortonville", @"D:\Games\Nortonville", "nv.exe")) == null);
         Check("Overwolf по процессу — не игра", NotGameReason(@"C:\Program Files (x86)\Overwolf\0.270.0.12\OverwolfBrowser.exe") != null);
+
+        // --- Epic (п. 35): описания без bIsApplication, с пробелами в пути, перенесённая игра, игра без описания
+        string epic = Path.Combine(Path.GetTempPath(), "PulsePC-epic-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string man = Path.Combine(epic, "Manifests"), dGames = Path.Combine(epic, "D", "Games");
+            Directory.CreateDirectory(man);
+            foreach (var g in new[] { "Fortnite", "Moved", "NoManifest", "Old" }) Directory.CreateDirectory(Path.Combine(dGames, g));
+            string J(string s) => s.Replace("\\", "\\\\");
+            File.WriteAllText(Path.Combine(man, "a.item"), $"{{\"DisplayName\":\"Fortnite\",\"AppName\":\"Fortnite\",\"InstallLocation\":\"  {J(Path.Combine(dGames, "Fortnite"))} \"}}");
+            File.WriteAllText(Path.Combine(man, "b.item"), $"{{\"DisplayName\":\"Moved Game\",\"AppName\":\"Moved\",\"bIsApplication\":true,\"InstallLocation\":\"C:\\\\Gone\\\\Moved\"}}");
+            File.WriteAllText(Path.Combine(man, "c.item"), $"{{\"DisplayName\":\"Some DLC\",\"AppName\":\"Dlc1\",\"MainGameAppName\":\"Fortnite\",\"bIsApplication\":true,\"InstallLocation\":\"{J(Path.Combine(dGames, "Fortnite"))}\"}}");
+            File.WriteAllText(Path.Combine(man, "d.item"), $"{{\"DisplayName\":\"Old\",\"AppName\":\"Old\",\"bIsApplication\":false,\"InstallLocation\":\"{J(Path.Combine(dGames, "Old"))}\"}}");
+            string dat = Path.Combine(epic, "LauncherInstalled.dat");
+            File.WriteAllText(dat, $"{{\"InstallationList\":[{{\"AppName\":\"Moved\",\"InstallLocation\":\"{J(Path.Combine(dGames, "Moved"))}\"}},"
+                + $"{{\"AppName\":\"NoManifest\",\"InstallLocation\":\"{J(Path.Combine(dGames, "NoManifest"))}\"}},{{\"AppName\":\"UE_5.3\",\"InstallLocation\":\"{J(dGames)}\"}}]}}");
+            var got = new List<GameEntry>();
+            var diag = new List<string>();
+            GameLibrary.AddEpic(got, new[] { man, Path.Combine(epic, "нет такой папки") }, dat, diag);
+            string titles = string.Join(", ", got.Select(g => g.Title).OrderBy(t => t));
+            Check($"Epic: без bIsApplication и с пробелами в пути — найдена ({titles})", got.Any(g => g.Title == "Fortnite" && GameLibrary.Norm(g.InstallDir) == GameLibrary.Norm(Path.Combine(dGames, "Fortnite"))));
+            Check("Epic: перенесённая игра — по LauncherInstalled.dat", got.Any(g => g.Title == "Moved Game" && GameLibrary.Norm(g.InstallDir) == GameLibrary.Norm(Path.Combine(dGames, "Moved"))));
+            Check("Epic: без описания — по LauncherInstalled.dat", got.Any(g => g.Title == "NoManifest"));
+            Check("Epic: дополнение, явное «не приложение» и Unreal Engine — не игры", got.Count == 3);
+            Check("Epic: в отчёте — число описаний и причины", diag.Any(l => l.Contains("4 files")) && diag.Any(l => l.Contains("add-on")) && diag.Any(l => l.Contains("no folder")));
+            Check("Epic: игру вне папки «Epic Games» узнаём по её папке, в «Epic Games» — нет",
+                EpicNeedsIndex(@"D:\Fortnite") && !EpicNeedsIndex(@"C:\Program Files\Epic Games\Fortnite") && !EpicNeedsIndex(""));
+            Check("Epic: дополнение движка из LauncherInstalled.dat — не игра, игра на D: — игра",
+                GameLibrary.NotEpicGame("SomePlugin", "SomePlugin_5.3", @"C:\Program Files\Epic Games\UE_5.3\Engine\Plugins\Marketplace\SomePlugin")
+                && !GameLibrary.NotEpicGame("Fortnite", "Fortnite", @"D:\Fortnite"));
+            lines.Add("Epic (подставные описания): " + titles);
+        }
+        catch (Exception ex) { fails.Add("Epic: " + ex.Message); }
+        finally { try { Directory.Delete(epic, true); } catch { } }
 
         // --- подставное дерево
         string tmp = Path.Combine(Path.GetTempPath(), "PulsePC-gf-test-" + Guid.NewGuid().ToString("N"));

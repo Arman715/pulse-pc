@@ -161,6 +161,34 @@
     $('#pad-kb').click();
   });
 
+  test('клавиатура: «стереть» с повтором останавливается отпусканием, даже если ряд перестроен под пальцем (1.6.1)', async function () {
+    check('клавиатура видна', !$('#scr-pad .full-kb').hidden);
+    var sh = key('Shift');
+    sh.dispatchEvent(new w.PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+    check('Shift залип', w.TouchpadScreen.state().shift === true);
+    var bk = key('Bksp'), c = mid(bk);
+    pe(bk, 'pointerdown', c.x, c.y, 7);
+    await sleep(700);
+    check('держат — повтор идёт', w.TouchpadScreen.state().repeat === true);
+    var nb = key('Bksp');
+    check('ряд перестроен под пальцем (Shift отпущен)', nb && nb !== bk && !bk.isConnected);
+    pe(nb, 'pointerup', c.x, c.y, 7);                  // «отпускание» приходит уже на новую клавишу
+    check('отпустили — повтор кончился', w.TouchpadScreen.state().repeat === false);
+    await sleep(100);
+    await ctl('inputs');
+    await sleep(400);
+    var g = await ctl('inputs');
+    check('после отпускания «стереть» больше не уходит', !g.list.some(function (x) { return /^key 0?8 /.test(x); }), g.list.join(','));
+    pe(key('Bksp'), 'pointerdown', c.x, c.y, 8);
+    await sleep(600);
+    // страница видна: повтор идёт дальше (во фрейме скрытой вкладки это событие закрыло бы экран — тогда не шлём)
+    if (w.document.visibilityState === 'visible') w.document.dispatchEvent(new w.Event('visibilitychange'));
+    check('повтор снова идёт', w.TouchpadScreen.state().repeat === true);
+    w.dispatchEvent(new w.Event('blur'));
+    check('окно потеряло фокус — повтор кончился', w.TouchpadScreen.state().repeat === false);
+    pe(key('Bksp'), 'pointerup', c.x, c.y, 8);
+  });
+
   test('тачпад горизонтально: справа кнопки, модификаторы и стрелки; клавиатура — поверх', async function () {
     size(844, 390);
     // Поворот приходит с отрисовкой: во фрейме скрытой вкладки — с задержкой.

@@ -536,7 +536,8 @@ public partial class MainWindow
                 else
                 {
                     bool hwi = Afterburner.CpuSource == "HWiNFO";
-                    SetRow(4, Afterburner.Lost ? L.F("{0} закрыт", hwi ? "HWiNFO" : "Afterburner") : "—", Afterburner.Lost ? Palette.Warn : null);
+                    // Не прочерк, а откуда взять (бот 09.12: «добавьте температуру процессора» — человек не видел пояснения под строками).
+                    SetRow(4, Afterburner.Lost ? L.F("{0} закрыт", hwi ? "HWiNFO" : "Afterburner") : L.T("нужен Afterburner"), Afterburner.Lost ? Palette.Warn : Palette.Ink3);
                     CompNote.Text = !Afterburner.Lost
                         ? L.T("Температуру процессора Windows не сообщает без стороннего драйвера. Запустите бесплатный MSI Afterburner (работает на любых ПК, не только MSI) или HWiNFO с включённой «Shared Memory Support» — и она появится здесь, в оверлее и в отчёте об игре.")
                         : hwi ? L.T("Температура пропала: HWiNFO закрыт или выключил общую память (в бесплатной версии — через 12 часов). Включите в его настройках «Shared Memory Support» — и она вернётся здесь и в оверлее.")

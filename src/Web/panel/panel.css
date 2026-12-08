@@ -131,8 +131,8 @@ svg.defs{position:absolute;width:0;height:0;overflow:hidden}
 
 @media (orientation:landscape){
   .top{display:none}
-  .rack{left:max(32px,calc(8px + var(--sl)));top:calc(8px + var(--st));bottom:calc(52px + var(--sb))}
-  .pages{left:max(32px,calc(8px + var(--sl)));bottom:calc(8px + var(--sb));height:34px}
+  .rack{left:32px;left:max(32px,calc(8px + var(--sl)));top:calc(8px + var(--st));bottom:calc(52px + var(--sb))}
+  .pages{left:32px;left:max(32px,calc(8px + var(--sl)));bottom:calc(8px + var(--sb));height:34px}
   .pages button{font-size:14.5px;border-radius:8px}
   .m{padding:8px 9px;gap:6px}
   .k-big .f72{font-size:56px}.k-big .f52,.k-xl .f52{font-size:44px}.k-xl .f104{font-size:84px}.k-xl .f42{font-size:34px}
@@ -761,3 +761,17 @@ body.pad-open .top,body.pad-open #app,body.tasks-open .top,body.tasks-open #app,
 .m.entry .nm{white-space:normal;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:1.1}
 .rack.cmp .m.entry .ic{width:26px;height:26px}
 .rack.tight .seg{font-size:13px}
+/* 1.6.1: сцены и звук OBS — все, лишнее прокруткой (tiles/obs.js); OBS не настроен — где настроить; пустая кнопка — «Добавить» */
+.segs.many{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity}
+.segs.many::-webkit-scrollbar,.obs-a.many::-webkit-scrollbar{display:none}
+.segs.many > .seg{flex:0 0 calc((100% - 15px) / 4);scroll-snap-align:start}
+.segs.g2.many{overflow-x:hidden;overflow-y:auto;grid-auto-rows:calc((100% - 10px) / 3);scroll-snap-type:y proximity}
+.lab.more{color:var(--bone3)}
+.seg small.where,.li.dim small.where{font:400 12px/1.25 var(--f);color:var(--bone3);white-space:normal;text-align:center;max-width:100%}
+.obs-a .li.dim{flex-direction:column;gap:3px}
+.obs-a.many{overflow-y:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.obs-a.many > .li{flex:0 0 calc((100% - 12px) / 4)}
+.obs-a.nar.many > .li{flex:0 0 calc((100% - 8px) / 3)}
+.m.empty{background:rgba(235,228,214,.04)!important;box-shadow:inset 0 0 0 1.5px rgba(235,228,214,.2)}
+.m.empty .ic{color:var(--bone2)}
+.m.empty .nm{color:var(--bone2)}

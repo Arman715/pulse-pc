@@ -67,11 +67,38 @@ public static class Capsule
     {
         if (Host != null) return;
         Host = h;
-        h.Ui(() =>
-        {
-            try { window = new CapsuleWindow(h); window.Start(); MonitorBrightness.Warm(); }
-            catch (Exception ex) { window = null; Log.Error("капсула: окно не создалось", ex); }
-        });
+        Modules.Changed += ModuleChanged;
+        h.Ui(Create);
+    }
+
+    private static void Create()
+    {
+        var h = Host;
+        if (h == null || window != null) return;
+        try { window = new CapsuleWindow(h); window.Start(); MonitorBrightness.Warm(); }
+        catch (Exception ex) { window = null; Log.Error("капсула: окно не создалось", ex); }
+    }
+
+    /// <summary>
+    /// Модуль «Капсула» переключили (кнопка «Выключить капсулу» в карточке или разделе, «Модули программы»): окно закрывается
+    /// или появляется сразу, без перезапуска. Капсула была выключена уже при запуске — включится после перезапуска, как раньше.
+    /// </summary>
+    private static void ModuleChanged(string id)
+    {
+        if (id != Modules.Capsule || Host == null) return;
+        bool on = Modules.On(Host.Settings, Modules.Capsule);
+        var d = System.Windows.Application.Current?.Dispatcher;
+        void Apply() { if (on) Create(); else Shutdown(); }
+        // Не из обработчика щелчка внутри самой капсулы: окно закрывается следующим шагом очереди.
+        if (d != null) d.BeginInvoke(Apply); else Apply();
+    }
+
+    /// <summary>«Выключить капсулу» (карточка, раздел): то же, что выключить модуль в «Модулях программы». Уведомления снова идут в трей.</summary>
+    public static void TurnOff(AppSettings s)
+    {
+        if (s == null) return;
+        Log.Info("капсула: выключена пользователем");
+        Modules.Set(s, Modules.Capsule, false);
     }
 
     /// <summary>Выход из программы: окно капсулы закрывается вместе с ней (иначе оно одно держало бы программу открытой).</summary>
@@ -157,6 +184,144 @@ public static class Capsule
     public static bool DoubleClick(AppSettings s) => s?.Get(KOpen) == "double";
     public static int NoteSeconds(AppSettings s) => s?.Get(KNoteSec) switch { "3" => 3, "10" => 10, _ => 6 };
     public static bool HideFullscreen(AppSettings s) => s?.GetBool(KFull, true) ?? true;
+
+    // ================================================================== где показывать, где прятать (свои списки программ)
+    /// <summary>«Всегда показывать над» и «Прятать в»: имена .exe через «|» (п. 44 обновления 1.6.1).</summary>
+    public const string KShowOver = "capsule.showover", KHideIn = "capsule.hidein";
+    public const int AppsMax = 30;
+
+    /// <summary>Имя программы для списка: только имя файла, строчными, с «.exe». Пусто — не программа.</summary>
+    internal static string ExeName(string name)
+    {
+        string n = (name ?? "").Trim().Trim('"');
+        if (n.Length == 0) return "";
+        try { n = Path.GetFileName(n); } catch { return ""; }
+        n = n.Trim().ToLowerInvariant();
+        if (n.Length == 0 || n.Contains('|')) return "";
+        return n.EndsWith(".exe", StringComparison.Ordinal) ? n : n + ".exe";
+    }
+
+    public static List<string> Apps(AppSettings s, string key) =>
+        (s?.Get(key) ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries).Select(ExeName).Where(x => x != "").Distinct().Take(AppsMax).ToList();
+
+    /// <summary>Добавить программу в список и сохранить. Из другого списка она уходит (одна программа — одно правило). false — нечего добавлять или уже есть.</summary>
+    public static bool AddApp(AppSettings s, string key, string exe)
+    {
+        if (!PutApp(s, key, exe)) return false;
+        s.Save();
+        return true;
+    }
+
+    public static void RemoveApp(AppSettings s, string key, string exe) { if (DropApp(s, key, exe)) s.Save(); }
+
+    /// <summary>То же, что AddApp, без сохранения в файл (проверки работают на своих настройках).</summary>
+    internal static bool PutApp(AppSettings s, string key, string exe)
+    {
+        string e = ExeName(exe);
+        if (s == null || e == "") return false;
+        var list = Apps(s, key);
+        if (list.Contains(e) || list.Count >= AppsMax) return false;
+        list.Add(e);
+        s.Set(key, string.Join("|", list));
+        string other = key == KShowOver ? KHideIn : KShowOver;
+        var o = Apps(s, other);
+        if (o.Remove(e)) s.Set(other, string.Join("|", o));
+        return true;
+    }
+
+    internal static bool DropApp(AppSettings s, string key, string exe)
+    {
+        if (s == null) return false;
+        var list = Apps(s, key);
+        if (!list.Remove(ExeName(exe))) return false;
+        s.Set(key, string.Join("|", list));
+        return true;
+    }
+
+    // ================================================================== «Играть»: скрытые игры (просьба Братішки, бот 07.12)
+    /// <summary>Игры, убранные из плиток «Играть»: названия через «|». Сессии и отчёты не трогаются — только плитки.</summary>
+    public const string KPlayHidden = "capsule.play.hidden";
+    public const int PlayHiddenMax = 50;
+
+    private static string GameKey(string game) => (game ?? "").Replace("|", " ").Trim();
+
+    public static List<string> PlayHidden(AppSettings s) =>
+        (s?.Get(KPlayHidden) ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries).Select(GameKey).Where(x => x != "")
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(PlayHiddenMax).ToList();
+
+    /// <summary>Скрыть игру из «Играть» (без сохранения в файл). false — пусто или уже скрыта. Список полон — уходит самая давняя запись.</summary>
+    internal static bool HidePlay(AppSettings s, string game)
+    {
+        string g = GameKey(game);
+        if (s == null || g == "") return false;
+        var list = PlayHidden(s);
+        if (list.Contains(g, StringComparer.OrdinalIgnoreCase)) return false;
+        while (list.Count >= PlayHiddenMax) list.RemoveAt(0);
+        list.Add(g);
+        s.Set(KPlayHidden, string.Join("|", list));
+        return true;
+    }
+
+    /// <summary>Вернуть игру в «Играть» (без сохранения в файл).</summary>
+    internal static bool ShowPlay(AppSettings s, string game)
+    {
+        if (s == null) return false;
+        var list = PlayHidden(s);
+        if (list.RemoveAll(x => string.Equals(x, GameKey(game), StringComparison.OrdinalIgnoreCase)) == 0) return false;
+        s.Set(KPlayHidden, string.Join("|", list));
+        return true;
+    }
+
+    /// <summary>
+    /// Прятать ли капсулу сейчас. Программа из «Всегда показывать над» впереди — видна (даже на весь экран и даже если это игра);
+    /// из «Прятать в» — спрятана, как в игре. Иначе — игра впереди или окно на весь экран на мониторе капсулы (если это включено).
+    /// </summary>
+    internal static bool HideNow(bool gameInFront, bool fullscreenHere, bool hideFullscreen, string exe, ICollection<string> showOver, ICollection<string> hideIn)
+    {
+        if (!string.IsNullOrEmpty(exe))
+        {
+            if (showOver != null && showOver.Contains(exe)) return false;
+            if (hideIn != null && hideIn.Contains(exe)) return true;
+        }
+        return gameInFront || hideFullscreen && fullscreenHere;
+    }
+
+    /// <summary>Окно (x1, y1, x2, y2) закрывает весь монитор (m1…m2) — на весь экран.</summary>
+    internal static bool Covers(int l, int t, int r, int b, int ml, int mt, int mr, int mb) => l <= ml && t <= mt && r >= mr && b >= mb;
+
+    /// <summary>
+    /// Окно впереди — на весь экран именно на мониторе капсулы: его монитор (fgMonitor) — монитор капсулы, и окно закрывает этот
+    /// монитор целиком. Окно на весь экран на другом мониторе капсулу не прячет (п. 6 обновления 1.6.1). Чистая функция (самопроверка).
+    /// </summary>
+    internal static bool FullscreenOnCapsuleMonitor(IntPtr fgMonitor, IntPtr capsuleMonitor, int l, int t, int r, int b, int ml, int mt, int mr, int mb) =>
+        fgMonitor != IntPtr.Zero && fgMonitor == capsuleMonitor && Covers(l, t, r, b, ml, mt, mr, mb);
+
+    /// <summary>Программа последнего окна впереди, кроме самого Пульс ПК (для «Добавить текущее окно»). null — ещё не было.</summary>
+    public static string LastWindowExe { get; internal set; }
+
+    /// <summary>
+    /// Части самой Windows (Проводник, Пуск, поиск, переключатель Alt+Tab, центр уведомлений) — не «текущее окно»: по пути к Пульс ПК
+    /// через Alt+Tab или Пуск они на миг оказываются впереди, и «Добавить текущее окно» добавило бы их вместо нужной программы.
+    /// </summary>
+    internal static bool ShellExe(string exe) => exe is "explorer.exe" or "searchhost.exe" or "searchapp.exe" or "startmenuexperiencehost.exe"
+        or "shellexperiencehost.exe" or "shellhost.exe" or "textinputhost.exe" or "lockapp.exe";
+
+    // ================================================================== музыка: выдвигаться ли на новую песню
+    /// <summary>«Выдвигать при новой песне»: on — на каждую, calm (по умолчанию) — из браузера не чаще раза в 10 минут, off — нет.</summary>
+    public const string KMusicPop = "capsule.musicpop";
+    internal static readonly TimeSpan BrowserPopEvery = TimeSpan.FromMinutes(10);
+    public static string MusicPop(AppSettings s) => s?.Get(KMusicPop) is "on" or "off" ? s.Get(KMusicPop) : "calm";
+
+    /// <summary>
+    /// Раскрыться ли на новую песню (п. 15: каждое новое видео Shorts выдвигало капсулу). Из плеера — как настроено;
+    /// из браузера в режиме «реже» — не чаще раза в 10 минут (lastBrowserPop — когда капсула последний раз раскрылась на браузер).
+    /// </summary>
+    internal static bool MusicPops(string mode, bool browser, DateTime now, DateTime lastBrowserPop) => mode switch
+    {
+        "off" => false,
+        "on" => true,
+        _ => !browser || now - lastBrowserPop >= BrowserPopEvery,
+    };
     public static bool Sum(AppSettings s, string key) => s?.GetBool(key, true) ?? true;
 
     /// <summary>
@@ -542,6 +707,48 @@ public static class Capsule
         {
             Now = keepNow; silentUntil = keepUntil; ResetHistory();
             lock (Gate) { notes.Clear(); notes.AddRange(keepNotes); }
+        }
+
+        // Где прятать (п. 6 и 44 обновления 1.6.1).
+        {
+            var show = new List<string> { "chrome.exe" }; var hide = new List<string> { "fortniteclient-win64-shipping.exe" };
+            // Монитор окна впереди и монитор капсулы — условные номера: решение то же, что у окна капсулы (FullscreenForeground).
+            IntPtr monA = new(101), monB = new(202);
+            bool hereFull = FullscreenOnCapsuleMonitor(monA, monA, 0, 0, 1920, 1080, 0, 0, 1920, 1080);
+            bool otherFull = FullscreenOnCapsuleMonitor(monB, monA, 1920, 0, 3840, 1080, 1920, 0, 3840, 1080);
+            bool hereWindowed = FullscreenOnCapsuleMonitor(monA, monA, 100, 100, 1200, 800, 0, 0, 1920, 1080);
+            Check("на весь экран на мониторе капсулы — прячется, на другом мониторе — нет",
+                hereFull && !otherFull && !hereWindowed && !FullscreenOnCapsuleMonitor(IntPtr.Zero, IntPtr.Zero, 0, 0, 1920, 1080, 0, 0, 1920, 1080)
+                && HideNow(false, hereFull, true, "vlc.exe", show, hide) && !HideNow(false, otherFull, true, "vlc.exe", show, hide));
+            Check("«Прятать над полноэкранными» выключено — окно на весь экран не прячет", !HideNow(false, true, false, "vlc.exe", show, hide));
+            Check("«Всегда показывать над»: браузер на весь экран — капсула видна", !HideNow(false, true, true, "chrome.exe", show, hide) && !HideNow(true, true, true, "chrome.exe", show, hide));
+            Check("«Прятать в»: программа впереди — прячется, как игра (даже в окне)", HideNow(false, false, false, "fortniteclient-win64-shipping.exe", show, hide));
+            Check("игра впереди — прячется всегда", HideNow(true, false, false, "game.exe", show, hide) && HideNow(true, false, false, null, show, hide));
+            Check("окно точно по монитору и больше — на весь экран, меньше — нет",
+                Covers(0, 0, 1920, 1080, 0, 0, 1920, 1080) && Covers(-8, -8, 1928, 1088, 0, 0, 1920, 1080) && !Covers(0, 0, 1920, 1040, 0, 0, 1920, 1080)
+                && !Covers(1920, 0, 3840, 1080, 0, 0, 1920, 1080));
+            Check("«текущее окно» — не Проводник, Пуск и поиск Windows", ShellExe("explorer.exe") && ShellExe("startmenuexperiencehost.exe") && !ShellExe("chrome.exe") && !ShellExe(null));
+            Check("имя программы: путь, кавычки, регистр, без .exe",
+                ExeName("C:\\Program Files\\Google\\Chrome.EXE") == "chrome.exe" && ExeName("\"winword\"") == "winword.exe" && ExeName("  ") == "" && ExeName("a|b") == "");
+            var a = new AppSettings();
+            bool added = PutApp(a, KShowOver, "Chrome.exe");
+            bool again = PutApp(a, KShowOver, "chrome");
+            Check("список: добавляется один раз", added && !again && Apps(a, KShowOver).SequenceEqual(new[] { "chrome.exe" }));
+            PutApp(a, KHideIn, "chrome.exe");
+            Check("одна программа — в одном списке: переезжает из «показывать» в «прятать»", Apps(a, KShowOver).Count == 0 && Apps(a, KHideIn).SequenceEqual(new[] { "chrome.exe" }));
+            DropApp(a, KHideIn, "CHROME.EXE");
+            Check("убрать из списка", Apps(a, KHideIn).Count == 0);
+            a.Set(KShowOver, "a.exe|A.EXE||b|" + string.Join("|", Enumerable.Range(0, 40).Select(i => "x" + i)));
+            Check("испорченный список: без повторов и пустых, не больше 30", Apps(a, KShowOver).Count == AppsMax && Apps(a, KShowOver).Take(2).SequenceEqual(new[] { "a.exe", "b.exe" }));
+        }
+
+        // Новая песня (п. 15): Shorts в браузере не выдвигают капсулу на каждое видео.
+        {
+            var t0 = new DateTime(2026, 1, 1, 12, 0, 0);
+            Check("по умолчанию — «реже»", MusicPop(new AppSettings()) == "calm");
+            Check("«реже»: плеер — на каждую песню", MusicPops("calm", false, t0, t0));
+            Check("«реже»: браузер — не чаще раза в 10 минут", MusicPops("calm", true, t0, DateTime.MinValue) && !MusicPops("calm", true, t0.AddMinutes(3), t0) && MusicPops("calm", true, t0.AddMinutes(10), t0));
+            Check("«на каждую» и «нет»", MusicPops("on", true, t0, t0) && !MusicPops("off", false, t0, DateTime.MinValue));
         }
 
         Check("размер в байтах по-человечески", Bytes(3436000000).Contains("3,2") || Bytes(3436000000).Contains("3.2"));

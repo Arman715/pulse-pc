@@ -1,0 +1,12 @@
+{
+  "Все недавние игры скрыты. Вернуть их можно в настройках капсулы: «Скрытые в «Играть»».": "All recent games are hidden. You can bring them back in the capsule settings: “Hidden in Play”.",
+  "Скрыть {0} из «Играть»": "Hide {0} from Play",
+  "Скрыть из «Играть»": "Hide from Play",
+  "Скрытые в «Играть»": "Hidden in Play",
+  "Игры, убранные крестиком с плитки во вкладке «Играть». × — вернуть игру. Сессии и отчёты остаются.": "Games removed with the cross on a Play tile. × brings a game back. Sessions and reports stay.",
+  "ставить ничего не нужно и сайт искать не надо: наведите камеру на QR-код в карточке «Wi-Fi · браузер» — панель откроется в Safari. Адрес панели даёт сам компьютер.": "nothing to install and no website to look for: point the camera at the QR code in the “Wi-Fi · browser” card and the panel opens in Safari. The panel address comes from the computer itself.",
+  "так же камерой на код или приложение: файл .apk из выпуска на GitHub (в Play Маркете его нет), см. «Где взять приложение».": "the camera and the code work too, or use the app: the .apk file from the GitHub release (it is not on Google Play), see “Where to get the app”.",
+  "Телефон и компьютер — в одной домашней сети (Wi-Fi); компьютер может быть подключён кабелем.": "The phone and the computer must be on the same home network (Wi-Fi); the computer can be connected by cable.",
+  "Как подключить телефон": "How to connect a phone",
+  "нужен Afterburner": "needs Afterburner"
+}

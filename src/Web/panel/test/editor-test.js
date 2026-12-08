@@ -92,7 +92,7 @@
       function v(k) { return w.getComputedStyle(w.document.documentElement).getPropertyValue('--' + k).trim().toUpperCase(); }
       check('тёмная бумага по умолчанию', v('base') === '#1C1B19' && v('ink1') === '#EEE9DF', v('base') + ' ' + v('ink1'));
       check('в браузере своя строка выбора телефона и «Повернуть»', !$('#dev-box').hidden && $('#rotate').offsetWidth > 0 && !w.document.documentElement.classList.contains('hosted'));
-      check('значки у строк плиток', $$('#lib .trow2 svg use').length === 17);
+      check('значки у строк плиток', $$('#lib .trow2 svg use').length === 19);
       w.Editor.theme({ base: '#F2EEE5', ink1: 'red', ink2: '#12345', accent: '#C23B22', bogus: '#000000' }, 'light');
       check('цвет темы применён', v('base') === '#F2EEE5' && v('accent') === '#C23B22', v('base') + ' ' + v('accent'));
       check('не-цвет и чужие имена — мимо', v('ink1') === '#EEE9DF' && v('ink2') === '#CBC4B7' && w.document.documentElement.style.getPropertyValue('--bogus') === '');
@@ -123,16 +123,19 @@
       frame.style.height = '760px';
       await until(function () { return w.innerHeight === 760; }, 3000, 'окно 760');
     } },
-    { name: 'список плиток: 4 группы, 17 строк, поиск', fn: async function () {
+    { name: 'список плиток: 4 группы, 19 строк (с «Клавишами» и «Выключить ПК»), поиск', fn: async function () {
       check('группы', $$('#lib .lbl').length === 4, $$('#lib .lbl').length);
-      check('строки', $$('#lib .trow2').length === 17, $$('#lib .trow2').length);
+      check('строки', $$('#lib .trow2').length === 19, $$('#lib .trow2').length);
       var f = $('#find');
       f.value = 'проц'; f.dispatchEvent(new w.Event('input'));
       check('поиск «проц» — процессор', $$('#lib .trow2').length === 1 && row('cpu'));
       f.value = 'диск'; f.dispatchEvent(new w.Event('input'));
       check('поиск «диск» — сеть, пинг, диски', $$('#lib .trow2').length === 1 && row('netdisk'));
       f.value = ''; f.dispatchEvent(new w.Event('input'));
-      check('поиск очищен', $$('#lib .trow2').length === 17);
+      f.value = 'выкл'; f.dispatchEvent(new w.Event('input'));
+      check('поиск «выкл» — «Выключить ПК» и таймер выключения', $$('#lib .trow2').length === 2 && row('pcOff') && row('timer'));
+      f.value = ''; f.dispatchEvent(new w.Event('input'));
+      check('поиск очищен', $$('#lib .trow2').length === 19);
     } },
     { name: 'страница: «+» добавляет пустую страницу и открывает её', fn: async function () {
       var n0 = E().layout.pages.length;
@@ -280,6 +283,64 @@
       check('убранная в горизонтальной пропала и в вертикальной', !tile(nw.id) && !pt(nw.id) && page().portrait.length === n0 && !same(), same());
       $('#rotate').click();
       await until(function () { return E().orient === 'p' && shown() && fw().innerWidth === 390; }, 4000, 'снова вертикально');
+    } },
+    { name: 'клавиши, значок, «Выключить ПК», пустая кнопка на телефоне — «Добавить» (1.6.1)', fn: async function () {
+      var last = E().layout.pages[E().layout.pages.length - 1].id;
+      $('#ptabs button[data-page="' + last + '"]').click();
+      await until(function () { return E().page === last && shown(); }, 4000, 'страница из теста «+»');
+      function add(k) {
+        var r0 = rev(), n0 = tiles().length;
+        pe(row(k), 'pointerdown', mid(row(k)).x, mid(row(k)).y);
+        pe(w, 'pointerup', mid(row(k)).x, mid(row(k)).y);
+        return until(function () { return rev() > r0 && shown() && tiles().length === n0 + 1 && E().sel && tile(E().sel); }, 4000, 'новая плитка ' + k)
+          .then(function () { return E().sel; });
+      }
+      var id = await add('keys');
+      check('новая «Клавиши»: без действия, значок клавиш', tile(id).do.kind === 'none' && tile(id).opt.icon === 'keys' && tile(id).opt.label === w.Editor.t('keys'), JSON.stringify(tile(id)));
+      check('у неё поле «Клавиши», а не «Программа»; значка, пока нет сочетания, нет', $('#tile-keys') && !$('#tile-program') && !$('#tile-icons'));
+      check('на телефоне — «настроить на ПК»', fw().document.querySelector('.m.empty[data-id="' + id + '"]'));
+      var r0 = rev();
+      $('#tile-keys').focus();
+      $('#tile-keys').dispatchEvent(new w.KeyboardEvent('keydown', { code: 'ShiftLeft', key: 'Shift', shiftKey: true, ctrlKey: true, bubbles: true, cancelable: true }));
+      check('одни модификаторы — не сохраняются', rev() === r0 && E().busy === false);
+      $('#tile-keys').dispatchEvent(new w.KeyboardEvent('keydown', { code: 'Slash', key: '/', ctrlKey: true, bubbles: true, cancelable: true }));
+      check('Ctrl + / — не сохраняется, и сказано почему', rev() === r0 && !$('#msg').hidden && $('#msg').textContent === w.Editor.t('keysUnsupported'), $('#msg').textContent);
+      $('#tile-keys').dispatchEvent(new w.KeyboardEvent('keydown', { code: 'KeyS', key: 'S', shiftKey: true, ctrlKey: true, bubbles: true, cancelable: true }));
+      await until(function () { return rev() > r0 && shown() && tile(id).do.kind === 'keys'; }, 4000, 'сочетание сохранено');
+      check('Ctrl + Shift + S', tile(id).do.keys.join() === 'ctrl,shift,s', JSON.stringify(tile(id).do));
+      await until(function () { return $('#tile-keys') && $('#tile-keys').value === 'Ctrl + Shift + S' && $('#tile-icons'); }, 2000, 'поле показывает сочетание, появился «Значок»');
+      r0 = rev();
+      $('#tile-keys-win').click();
+      await until(function () { return rev() > r0 && shown(); }, 4000, 'Win добавлен');
+      check('Win — галочкой, по порядку', tile(id).do.keys.join() === 'ctrl,shift,win,s', JSON.stringify(tile(id).do));
+      var m = fw().document.querySelector('.m[data-id="' + id + '"]');
+      check('на телефоне — кнопка с клавишами', m && !m.classList.contains('empty') && m.querySelectorAll('.kc span').length === 4, m && m.outerHTML.slice(0, 200));
+      r0 = rev();
+      $('#tile-icons button[data-icon="shot"]').click();
+      await until(function () { return rev() > r0 && shown(); }, 4000, 'значок');
+      check('значок — снимок', tile(id).opt.icon === 'shot' && $('#tile-icons button.on').getAttribute('data-icon') === 'shot');
+      check('у каждого значка — имя для экранного диктора и подсказка', $$('#tile-icons button').every(function (x) {
+        var n = x.getAttribute('aria-label'); return n && n.indexOf('ic_') !== 0 && x.title === n; }) && $('#tile-icons button[data-icon="shot"]').getAttribute('aria-label') === w.Editor.t('ic_shot'));
+      var off = await add('pcOff');
+      check('«Выключить ПК»: pc off, подпись, значок', tile(off).do.kind === 'pc' && tile(off).do.name === 'off' && tile(off).opt.label === w.Editor.t('pcOff') && tile(off).opt.icon === 'power', JSON.stringify(tile(off)));
+      check('касание — удержание 1 с', $$('#props .fld.ro')[0].textContent === w.Editor.t('tapHold'));
+      var b = await add('button');
+      check('пустая кнопка на телефоне — «Добавить»', fw().document.querySelector('.m.empty[data-id="' + b + '"]') && fw().document.querySelector('.m[data-id="' + b + '"] .nm').textContent === fw().Controls.t('add'));
+      check('у пустой — «Программа», значка нет (на телефоне она — «Добавить»)', $('#tile-program') && !$('#tile-icons'));
+    } },
+    { name: 'страница: «Убрать страницу» — сначала спрашивает, потом убирает и открывает соседнюю (1.6.1)', fn: async function () {
+      var pages = E().layout.pages, n0 = pages.length, last = pages[n0 - 1].id, prev = pages[n0 - 2].id;
+      $('#ptabs button[data-page="' + last + '"]').click();
+      await until(function () { return E().page === last && shown(); }, 4000, 'последняя страница');
+      var r0 = rev();
+      $('#pg-del').click();
+      await sleep(50);
+      check('сначала спрашивает', $('#pg-del').textContent === w.Editor.t('sure') && $('#pg-del').classList.contains('sure') && rev() === r0);
+      $('#pg-del').click();
+      await until(function () { return E().layout.pages.length === n0 - 1 && shown(); }, 4000, 'страница убрана');
+      check('открыта соседняя', E().page === prev, E().page + ' / ' + prev);
+      check('вкладок на одну меньше', $$('#ptabs button[data-page]').length === n0 - 1);
+      check('кнопка снова «Убрать страницу»', $('#pg-del').textContent === w.Editor.t('delPage'));
     } },
   ];
 

@@ -19,10 +19,13 @@ public partial class MainWindow
         BtnLang.Content = L.En ? "RU" : "EN";
         BtnLang.ToolTip = L.En ? "Язык: русский (программа перезапустится)" : "Language: English (the app will restart)";
         System.Windows.Automation.AutomationProperties.SetName(BtnLang, L.En ? "Switch language to Russian" : "Сменить язык на английский");
-        BtnTheme.Content = Theme.Dark ? "" : "";          // солнце / луна
-        BtnTheme.ToolTip = L.T("Тема и стиль оформления");
+        // Палитра, а не солнце/луна: стили искали и не находили (п. 42, «где менять внешку») — солнце читается как «только тема».
+        BtnTheme.Content = "";
+        BtnTheme.ToolTip = L.T("Оформление: стиль окна и светлая или тёмная тема");
         System.Windows.Automation.AutomationProperties.SetName(BtnTheme, (string)BtnTheme.ToolTip);
+        BtnFeedback.ToolTip = L.T("Сообщить о проблеме, предложить улучшение, оставить отзыв");
         UpdateRateBar();
+        InitStylesHint();
         if (TabBar.Parent is FrameworkElement title) title.SizeChanged += (_, _) => FitTitle();
         ContentRendered += (_, _) => FitTitle();
     }
@@ -109,14 +112,16 @@ public partial class MainWindow
         ShowTitlePopup(BtnFeedback, null, new[]
         {
             (L.T("Сообщить о проблеме…"), false, (Action)(() => OpenFeedback(Feedback.Kind.Problem))),
+            // п. 18: идею искали в «Предложить» у устройства — теперь отдельный понятный пункт.
+            (L.T("Предложить улучшение…"), false, (Action)(() => OpenFeedback(Feedback.Kind.Problem, idea: true))),
             (L.T("Оставить отзыв и оценку…"), false, (Action)(() => OpenFeedback(Feedback.Kind.Review))),
             (L.T("Поставить звезду на GitHub"), false, (Action)Feedback.OpenRepo),
         }, menu: true);
     }
 
-    private void OpenFeedback(Feedback.Kind kind)
+    private void OpenFeedback(Feedback.Kind kind, bool idea = false)
     {
-        var w = new FeedbackWindow(kind, this, admin, settings);
+        var w = new FeedbackWindow(kind, this, admin, settings, idea);
         if (kind == Feedback.Kind.Review) w.Closed += (_, _) => { Feedback.RatingDone(settings); UpdateRateBar(); };
         w.Show();
     }

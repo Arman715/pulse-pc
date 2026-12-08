@@ -95,7 +95,7 @@ public sealed class PhoneSuitePanel : UserControl, ISystemPanel
         };
 
         rights.SelectionChanged += FillPicker;
-        rights.WantConnect += () => tabs[2].IsChecked = true;
+        rights.WantConnect += header.NewPhone;            // «Подключить телефон»: страница выключена — предложить включить
         editor.WantConnect += () => tabs[2].IsChecked = true;
         editor.WantReopen += () => { reopened = true; UpdateEditor(); };
 

@@ -7,11 +7,14 @@
  *   значения ПК. Начать и остановить — только удержанием 1 с (ободок), отпущено раньше — ничего не уходит: obs.stream {on}.
  *   2×1 — ещё битрейт и потери кадров.
  * Запись (obs.rec): касание — obs.record {on}; идёт — таймер.
- * Сцены (obs.scenes): 3×1 — в ряд до 4, 2×2 — сеткой до 6; залитая — в эфире, в рамке — следующая (студийный режим):
+ * Сцены (obs.scenes): 3×1 — в ряд по 4, 2×2 — сеткой по 6; залитая — в эфире, в рамке — следующая (студийный режим):
  *   касание — obs.scene {name} (в студийном режиме первое касание делает сцену следующей, второе — отправляет в эфир).
- * Звук OBS (obs.audio): 3×2 — до 4 входов, 2×2 — 3; ползунок — канал obs:<ключ> (как громкость: set не чаще 50 мс,
- *   последнее — всегда), «без звука» — obs.mute {k, on}; под ползунком — уровень входа.
- * OBS не настроен или не отвечает — плитки приглушены, вместо подписи — причина. Права: PanelRight.Obs (Controls.allowed).
+ *   Сцен больше, чем помещается (1.6.1), — видны все: ряд листается вбок, сетка — вниз, подпись «ещё N — листайте»;
+ *   сцена в эфире прокручена в видимую часть.
+ * Звук OBS (obs.audio): 3×2 — по 4 входа, 2×2 — по 3, остальные — прокруткой вниз (1.6.1); ползунок — канал obs:<ключ>
+ *   (как громкость: set не чаще 50 мс, последнее — всегда), «без звука» — obs.mute {k, on}; под ползунком — уровень входа.
+ * OBS не настроен или не отвечает — плитки приглушены, вместо подписи — причина. OBS не настроен — касание любой плитки OBS
+ *   открывает лист «где настроить на ПК» (Controls.info), на сценах и звуке это написано сразу. Права: PanelRight.Obs (Controls.allowed).
  *
  * API — window.ObsTiles: t(key), missing(), state() — последнее 'obs' (для тестов), clock(ms) — «1:24:37».
  */
@@ -23,12 +26,16 @@
       rec: 'Запись', recOff: 'выключена', recPaused: 'пауза', scenes: 'Сцены OBS', next: 'рамка: следующая', audio: 'Звук в OBS',
       kbps: '{0} кбит/с', drop: 'потерь {0}', noObs: 'OBS не настроен', offline: 'OBS не отвечает', waiting: 'ждём OBS…',
       noScenes: 'нет сцен', noInputs: 'в OBS нет звука', mute: 'Без звука', obs: 'OBS', done: 'готово',
+      where: 'На ПК: Система → Телефон → Подключение → OBS', whereShort: 'настроить: ПК → Телефон → Подключение',
+      more: 'ещё {0} — листайте',
     },
     en: {
       start: 'Go live', live: 'Live', hold: 'hold 1 s', holding: 'keep holding…',
       rec: 'Recording', recOff: 'off', recPaused: 'paused', scenes: 'OBS scenes', next: 'frame: next', audio: 'OBS audio',
       kbps: '{0} kbps', drop: '{0} dropped', noObs: 'OBS not set up', offline: 'OBS not responding', waiting: 'OBS: waiting…',
       noScenes: 'no scenes', noInputs: 'no audio in OBS', mute: 'Mute', obs: 'OBS', done: 'done',
+      where: 'On the PC: System → Phone → Connection → OBS', whereShort: 'set up: PC → Phone → Connection',
+      more: '{0} more — scroll',
     },
   };
   function lang() { return window.App && App.lang === 'en' ? 'en' : 'ru'; }
@@ -50,6 +57,11 @@
   function setBase(kind, on, ms, paused) { base[kind] = on ? { ms: +ms || 0, at: Date.now(), run: !paused } : null; }
   function ready() { return !!(st && st.on); }
   function problem() { return !st ? t('waiting') : !st.conf ? t('noObs') : !st.on ? t('offline') : ''; }
+  function noConf() { return !!st && !st.conf; }
+  // OBS не настроен: касание плитки объясняет, где его настроить (в правке страницы касание забирает edit.js раньше).
+  function explain(el) {
+    el.addEventListener('click', function () { if (noConf() && Controls.info) Controls.info(t('noObs'), t('where')); });
+  }
   function can(tile) { return !K.readOnly() && Controls.allowed(tile); }
   function buzz() { try { if (navigator.vibrate) navigator.vibrate(12); } catch (e) { /* нет вибрации */ } }
 
@@ -60,7 +72,7 @@
     else if (!need && ticker) { clearInterval(ticker); ticker = 0; }
   }
 
-  function add(m) { live.push(m); m.el._obs = m; m.render(); syncTicker(); }
+  function add(m) { live.push(m); m.el._obs = m; explain(m.el); m.render(); syncTicker(); }
   function drop(el) {
     var m = el._obs;
     if (!m) return;
@@ -180,7 +192,7 @@
           lab.textContent = o ? t('live') + (s ? ', ' + t('drop', num(s.drop)) : '') : t('start');
           col.querySelector('.obs-win').hidden = !o;
         }
-        hint.textContent = m.note ? m.note.text : p || (o ? '' : t('hold'));
+        hint.textContent = m.note ? m.note.text : (noConf() && wide ? t('whereShort') : p) || (o ? '' : t('hold'));
       } else {
         lab.textContent = t('rec');
         hint.textContent = m.note ? m.note.text : p || (o ? (st.recPaused ? t('recPaused') : '') : t('recOff'));
@@ -205,23 +217,35 @@
     var bg = null;
     if (grid) { bg = document.createElement('img'); bg.className = 'shotbg'; bg.alt = ''; bg.hidden = true; el.appendChild(bg); }
     var segs = h('div', 'segs' + (grid ? ' g2' : '')), row = h('div', 'row j'), lab = h('span', 'lab', Tiles.label(tile)), nx = h('span', 'lab amber', t('next'));
+    var more = h('span', 'lab more');
     segs.setAttribute('role', 'group');
-    row.appendChild(lab); row.appendChild(nx);
+    row.appendChild(lab); row.appendChild(nx); row.appendChild(more);
     el.appendChild(segs); el.appendChild(row);
-    function list() {
-      var all = (st && st.scenes) || [], max = grid ? 6 : 4;
-      if (all.length <= max) return all.slice();
-      var l = all.slice(0, max);
-      if (st.scene && l.indexOf(st.scene) < 0) l[max - 1] = st.scene;
-      return l;
+    var max = grid ? 6 : 4;
+    // Все сцены: что не поместилось — прокруткой (раньше лишние просто не показывались).
+    function list() { return ((st && st.scenes) || []).slice(); }
+    // Сетка 2×2 с прокруткой: строка — треть высоты (как без прокрутки), чтобы следующая выглядывала снизу при листании.
+    function fitRows() {
+      if (!grid) return;
+      var hh = segs.clientHeight;
+      segs.style.gridAutoRows = segs.classList.contains('many') && hh > 0 ? Math.max(30, Math.floor((hh - 10) / 3)) + 'px' : '';
+    }
+    function showCurrent() {
+      var b = st && st.scene ? segs.querySelector('button.seg.on') : null;
+      if (!b || !segs.classList.contains('many')) return;
+      var br = b.getBoundingClientRect(), sr = segs.getBoundingClientRect();
+      if (grid) { if (br.top < sr.top || br.bottom > sr.bottom) segs.scrollTop += br.top - sr.top - 4; }
+      else if (br.left < sr.left || br.right > sr.right) segs.scrollLeft += br.left - sr.left - 4;
     }
     m.render = function () {
-      var p = problem(), l = ready() ? list() : [];
+      var p = problem(), l = ready() ? list() : [], many = l.length > max;
       el.classList.toggle('nobs', !!p);
-      var key = l.join('\n');
+      var key = l.length ? l.join('\n') : '\u0000' + p + (noConf() ? '!' : '');      // заглушка — тоже по причине
       if (key !== m.key) {
         m.key = key;
         segs.textContent = '';
+        segs.classList.toggle('many', many);
+        if (many) segs.setAttribute('data-noswipe', ''); else segs.removeAttribute('data-noswipe');
         l.forEach(function (name) {
           var b = h('button', 'seg');
           b.type = 'button';
@@ -236,7 +260,15 @@
           });
           segs.appendChild(b);
         });
-        if (!l.length) segs.appendChild(h('div', 'seg', p || t('noScenes')));
+        if (!l.length) {
+          var ph = h('div', 'seg col');
+          ph.appendChild(h('span', '', p || t('noScenes')));
+          if (noConf()) ph.appendChild(h('small', 'where', t('where')));
+          segs.appendChild(ph);
+        }
+        fitRows();
+        m.fresh = true;
+        if (many) requestAnimationFrame(function () { if (el._obs === m) { fitRows(); showCurrent(); } });
       }
       Array.prototype.forEach.call(segs.querySelectorAll('button.seg'), function (b) {
         var n = b.getAttribute('data-scene');
@@ -244,6 +276,9 @@
         b.setAttribute('aria-pressed', st && n === st.scene ? 'true' : 'false');
       });
       nx.hidden = !(st && st.studio);
+      more.textContent = many ? t('more', l.length - max) : '';
+      more.hidden = !many || !nx.hidden;
+      if (m.fresh || m.was !== (st && st.scene)) { m.fresh = false; m.was = st && st.scene; showCurrent(); }
       lab.textContent = m.note && m.note.cls === 'bad' ? m.note.text : Tiles.label(tile);
       lab.className = 'lab' + (m.note && m.note.cls === 'bad' ? ' bad' : '');
       if (bg) {
@@ -295,7 +330,12 @@
         });
         m.rows[it.k] = row;
       });
-      if (!items.length) lst.appendChild(h('div', 'li dim', problem() || t('noInputs')));
+      if (!items.length) {
+        var dim = h('div', 'li dim');
+        dim.appendChild(h('span', '', problem() || t('noInputs')));
+        if (noConf()) dim.appendChild(h('small', 'where', t('where')));
+        lst.appendChild(dim);
+      }
     }
     function paint(row) {
       row.li.classList.toggle('muted', !!row.mute);
@@ -303,7 +343,8 @@
       K.setIcon(row.mt.firstChild, row.mute ? 'i-mute' : 'i-spk');
     }
     m.render = function () {
-      var items = ready() && audio && audio.list ? audio.list.slice(0, n) : [];
+      var items = ready() && audio && audio.list ? audio.list.slice() : [], many = items.length > n;
+      lst.classList.toggle('many', many);
       el.classList.toggle('nobs', !!problem());
       var key = items.map(function (x) { return x.k + '\u0001' + x.name; }).join('\n') + '|' + (items.length ? '' : problem());
       if (key !== m.key) { m.key = key; m.stops.forEach(function (f) { try { f(); } catch (e) { /* снято */ } }); m.stops = []; build(items); }
@@ -313,7 +354,7 @@
         if (!row.sl.busy() && Date.now() > row.until) { row.v = +it.v || 0; row.show(row.v); }
         row.mute = !!it.mute; paint(row);
       });
-      lab.textContent = m.note && m.note.cls === 'bad' ? m.note.text : t('audio');
+      lab.textContent = m.note && m.note.cls === 'bad' ? m.note.text : t('audio') + (many ? ' · ' + t('more', items.length - n) : '');
       m.meters();
       lockBadge(m);
     };

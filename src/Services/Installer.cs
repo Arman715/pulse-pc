@@ -368,19 +368,318 @@ public static class Installer
     /// <summary>Цель для автозапуска из программы: та копия, что запущена сейчас (установленная или переносная).</summary>
     private static SetupTarget Running() => SetupTarget.Real(Path.GetDirectoryName(Environment.ProcessPath) ?? DefaultDir);
 
-    /// <summary>Включён ли автозапуск этой копии. Запускает schtasks — звать не из потока интерфейса.</summary>
-    public static bool AutostartOn() { try { return AutostartExists(Running()); } catch { return false; } }
+    /// <summary>
+    /// Включён ли автозапуск именно этой копии: задача есть, включена и запускает этот самый PulsePC.exe.
+    /// Раньше хватало того, что задача «PulsePC» есть, — и переключатель горел, даже когда задача запускала другую копию
+    /// или файл, которого уже нет (переносную версию распаковали в новую папку). Читает планировщик — звать не из потока интерфейса.
+    /// </summary>
+    public static bool AutostartOn() { try { return AutostartState().On; } catch { return false; } }
 
     /// <summary>Включить или выключить запуск вместе с Windows (та же задача, что ставит установщик). null — получилось, иначе причина.</summary>
     public static string SetAutostart(bool on)
     {
         try
         {
+            // Запуск прямо из архива: Проводник распаковывает программу во временную папку, а её чистят —
+            // задача при следующем входе не нашла бы файл.
+            if (on && InTemp(Environment.ProcessPath))
+                return L.T("программа запущена из временной папки (прямо из архива). Распакуйте архив в постоянную папку и включите автозапуск оттуда.");
             var t = Running();
+            // Папку переносной копии может изменить программа без прав администратора. В 1.6.0 автозапуск такой копии работал —
+            // не отнимаем (переносная версия распространяется официально), только пишем в журнал и предупреждаем в карточке.
+            if (on && !t.Test && UserCanReplace(t.Exe) is { } open)
+                Log.Info($"автозапуск включается для копии, которую может изменить программа без прав администратора: «{open}»");
             if (on) CreateAutostart(t); else DeleteAutostart(t);
             return null;
         }
         catch (Exception ex) { Log.Error("автозапуск из программы", ex); return Reason(ex); }
+    }
+
+    /// <summary>Состояние задачи автозапуска: есть ли, что запускает, когда запускалась и чем кончилась.</summary>
+    public sealed class AutostartInfo
+    {
+        public bool Exists, Enabled = true;
+        /// <summary>Что запускает задача (путь к программе), "" — не прочитано.</summary>
+        public string Command = "";
+        /// <summary>Задача запускает именно эту копию программы.</summary>
+        public bool PointsHere;
+        public bool CommandMissing;
+        public DateTime LastRun = DateTime.MinValue;
+        /// <summary>Итог последнего запуска (код планировщика), null — неизвестен.</summary>
+        public int? LastResult;
+        /// <summary>Ошибка чтения планировщика, "" — прочитано.</summary>
+        public string Error = "";
+        /// <summary>Для кого задача (Principal/UserId): при повышении прав чужой учётной записью задача ставилась ей, а не тому, кто входит.</summary>
+        public string User = "";
+        /// <summary>
+        /// Папка этой копии, которую можно изменить без прав администратора (переносная копия на рабочем столе, в «Загрузках»):
+        /// автозапуск работает, но карточка советует установить программу. null — папка закрыта (установленная копия).
+        /// </summary>
+        public string HereOpen;
+
+        public bool On => Exists && Enabled && PointsHere;
+
+        /// <summary>Последний запуск не удался (код, который не значит «успех», «ещё не запускалась» или «работает»).</summary>
+        public bool LastFailed => LastResult is int r && !ResultIsFine(r);
+    }
+
+    /// <summary>Прочитать задачу «PulsePC» у планировщика (только чтение). Звать не из потока интерфейса.</summary>
+    public static AutostartInfo AutostartState()
+    {
+        var info = new AutostartInfo();
+        var here = Running();
+        if (!here.Test) info.HereOpen = UserCanReplace(here.Exe);
+        string name = TaskName(here);
+        string xml = null;
+        bool comRead = false;
+        object svc = null, folder = null, task = null;
+        try
+        {
+            var type = Type.GetTypeFromProgID("Schedule.Service");
+            if (type != null)
+            {
+                svc = Activator.CreateInstance(type);
+                dynamic s = svc;
+                s.Connect();
+                folder = s.GetFolder("\\");
+                try { task = ((dynamic)folder).GetTask(name); }
+                catch (COMException ex) when (ex.HResult == unchecked((int)0x80070002)) { comRead = true; }     // задачи нет
+                if (task != null)
+                {
+                    dynamic t = task;
+                    info.Exists = true;
+                    info.Enabled = t.Enabled;
+                    try { DateTime last = t.LastRunTime; if (last.Year > 2000) info.LastRun = last; } catch { }
+                    try { info.LastResult = (int)t.LastTaskResult; } catch { }
+                    xml = t.Xml;
+                    comRead = true;
+                }
+            }
+        }
+        catch (Exception ex) { info.Error = ex.Message; }
+        finally
+        {
+            foreach (var o in new[] { task, folder, svc })
+                try { if (o != null && Marshal.IsComObject(o)) Marshal.FinalReleaseComObject(o); } catch { }
+        }
+        // Планировщик через COM не ответил — хотя бы описание задачи через schtasks.
+        if (!comRead)
+        {
+            var (code, output) = Shell.Run(SchTasks, $"/Query /TN \"{name}\" /XML", 15000);
+            if (code != 0) return info;
+            info.Exists = true;
+            info.Error = "";
+            xml = output;
+            info.Enabled = TaskEnabled(xml);
+        }
+        if (!info.Exists) return info;
+        info.Command = TaskCommand(xml) ?? "";
+        // Переключатель пишет в задачу Running().Exe («папка\PulsePC.exe»): сравниваем и с ним, иначе у файла
+        // с другим именем («PulsePC (1).exe») переключатель гас сразу после включения.
+        info.PointsHere = PointsHere(info.Command);
+        info.CommandMissing = info.Command != "" && !File.Exists(info.Command);
+        info.User = TaskXml(xml)?.Descendants().FirstOrDefault(e => e.Name.LocalName == "Principal")?.Elements().FirstOrDefault(e => e.Name.LocalName == "UserId")?.Value?.Trim() ?? "";
+        return info;
+    }
+
+    private static System.Xml.Linq.XDocument TaskXml(string xml)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return null;
+        try { return System.Xml.Linq.XDocument.Parse(xml.Trim().TrimStart('\uFEFF')); } catch { return null; }
+    }
+
+    /// <summary>Путь к программе из описания задачи (элемент Exec/Command), без кавычек и с раскрытыми переменными. null — нет.</summary>
+    internal static string TaskCommand(string xml)
+    {
+        string cmd = TaskXml(xml)?.Descendants().FirstOrDefault(e => e.Name.LocalName == "Command")?.Value;
+        if (string.IsNullOrWhiteSpace(cmd)) return null;
+        return Environment.ExpandEnvironmentVariables(cmd.Trim().Trim('"'));
+    }
+
+    /// <summary>Задача включена (Settings/Enabled не false).</summary>
+    internal static bool TaskEnabled(string xml)
+    {
+        var settings = TaskXml(xml)?.Descendants().FirstOrDefault(e => e.Name.LocalName == "Settings");
+        string v = settings?.Elements().FirstOrDefault(e => e.Name.LocalName == "Enabled")?.Value;
+        return !string.Equals(v?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Задача запускает эту копию: сам запущенный файл или «папка\PulsePC.exe», который пишет в задачу переключатель.</summary>
+    internal static bool PointsHere(string command) => SameFile(command, Environment.ProcessPath) || SameFile(command, Running().Exe);
+
+    /// <summary>Один и тот же файл (без учёта регистра, кавычек и вида пути).</summary>
+    internal static bool SameFile(string a, string b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
+        try { return string.Equals(Path.GetFullPath(a.Trim().Trim('"')), Path.GetFullPath(b.Trim().Trim('"')), StringComparison.OrdinalIgnoreCase); }
+        catch { return false; }
+    }
+
+    /// <summary>Файл лежит во временной папке (так бывает, если запустить программу прямо из архива).</summary>
+    internal static bool InTemp(string exe)
+    {
+        if (string.IsNullOrEmpty(exe)) return false;
+        try
+        {
+            string temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\') + "\\";
+            return Path.GetFullPath(exe).StartsWith(temp, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    // Права, с которыми файл программы можно подменить: запись в файл, создание файлов в папке (подложить библиотеку рядом),
+    // удаление и переименование (файла, папки или любой папки выше — путь задачи тогда вёл бы в новую папку), смена прав и владельца.
+    private const FileSystemRights GenericWrite = (FileSystemRights)0x40000000, GenericAll = (FileSystemRights)0x10000000;
+    private const FileSystemRights Takeover = FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership | GenericWrite | GenericAll;
+    internal const FileSystemRights FileUnsafe = FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.Delete | Takeover;
+    internal const FileSystemRights DirUnsafe = FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories | FileSystemRights.DeleteSubdirectoriesAndFiles
+                                                | FileSystemRights.Delete | Takeover;
+    internal const FileSystemRights AncestorUnsafe = FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.Delete | Takeover;
+    internal const FileSystemRights RootUnsafe = FileSystemRights.DeleteSubdirectoriesAndFiles | Takeover;
+
+    /// <summary>
+    /// Учётная запись с правами администратора и без них одна и та же — поэтому «свои» здесь только Администраторы, SYSTEM,
+    /// TrustedInstaller и «Владелец-создатель»/«Права владельца» (их права — права владельца, а он проверяется отдельно).
+    /// </summary>
+    internal static bool AdminSid(string sid) =>
+        sid is "S-1-5-32-544" or "S-1-5-18" or "S-1-3-0" or "S-1-3-4" or "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+    /// <summary>Разрешение (sid, права, только для наследования) даёт подменить объект без прав администратора. Чистая функция (самопроверка).</summary>
+    internal static bool UnsafeAce(string sid, FileSystemRights rights, bool inheritOnly, FileSystemRights dangerous) =>
+        !inheritOnly && !AdminSid(sid) && (rights & dangerous) != 0;
+
+    /// <summary>
+    /// Может ли программа без прав администратора подменить exe (сам файл, его папку или переименовать папку выше).
+    /// null — нельзя (папка установки: владелец «Администраторы», «Пользователи» — чтение и запуск); иначе — путь, который можно
+    /// изменить. Переносная копия на рабочем столе, в «Загрузках» или в D:\Games — такая. Права не прочитались — тоже «можно».
+    /// </summary>
+    internal static string UserCanReplace(string exe)
+    {
+        if (string.IsNullOrWhiteSpace(exe)) return "?";
+        string full;
+        try { full = Path.GetFullPath(exe); } catch { return exe; }
+        bool Bad(FileSystemSecurity sec, FileSystemRights dangerous)
+        {
+            if (sec.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner && !AdminSid(owner.Value)) return true;
+            foreach (FileSystemAccessRule r in sec.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+                if (r.AccessControlType == AccessControlType.Allow
+                    && UnsafeAce(r.IdentityReference.Value, r.FileSystemRights, r.PropagationFlags.HasFlag(PropagationFlags.InheritOnly), dangerous)) return true;
+            return false;
+        }
+        const AccessControlSections parts = AccessControlSections.Access | AccessControlSections.Owner;
+        try
+        {
+            var file = new FileInfo(full);
+            if (file.Exists && Bad(file.GetAccessControl(parts), FileUnsafe)) return full;
+            var dir = file.Directory;
+            if (dir == null || !dir.Exists) return file.DirectoryName ?? full;
+            if (Bad(dir.GetAccessControl(parts), DirUnsafe)) return dir.FullName;
+            for (var up = dir.Parent; up != null; up = up.Parent)
+                if (Bad(up.GetAccessControl(parts), up.Parent == null ? RootUnsafe : AncestorUnsafe)) return up.FullName;
+            return null;
+        }
+        catch (Exception ex) { Log.Info($"автозапуск: права «{full}» не прочитались ({ex.Message})"); return full; }
+    }
+
+    /// <summary>Код итога задачи не значит сбоя: успех, ещё не запускалась, работает сейчас, закрыта при выходе из Windows.</summary>
+    internal static bool ResultIsFine(int code) => code is 0 or 1 or 0x41300 or 0x41301 or 0x41303 or 0x41306 or 0x41325
+        || code == unchecked((int)0xC000013A) || code == unchecked((int)0x8007042B);
+
+    /// <summary>Итог последнего запуска задачи простыми словами (для карточки «Автозагрузки»).</summary>
+    internal static string ResultText(int code) => code switch
+    {
+        0 => L.T("запустилась без ошибок"),
+        0x41300 => L.T("готова к запуску"),
+        0x41301 => L.T("программа работает"),
+        0x41303 => L.T("ещё не запускалась"),
+        0x41306 => L.T("программу закрыли"),
+        0x41325 => L.T("запуск отложен Windows"),
+        1 => L.T("программа закрылась сама"),
+        unchecked((int)0xC000013A) or unchecked((int)0x8007042B) => L.T("программа закрыта при выходе из Windows"),
+        unchecked((int)0x800702E4) => L.T("Windows не дала запустить программу с правами администратора"),
+        unchecked((int)0x80070002) or unchecked((int)0x80070003) => L.T("файл программы не найден"),
+        unchecked((int)0x8007010B) => L.T("папка программы не найдена"),
+        unchecked((int)0x80070005) => L.T("нет доступа (антивирус или права)"),
+        unchecked((int)0x800710E0) => L.T("Windows отказалась запускать задачу"),
+        _ => L.F("код 0x{0}", code.ToString("X8")),
+    };
+
+    /// <summary>Строка для отчёта «Сообщить о проблеме» (по-английски, как остальные служебные строки отчёта).</summary>
+    public static string AutostartReport()
+    {
+        string exe = Environment.ProcessPath ?? "";
+        string copy = Portable.Enabled ? "portable" : LooksInstalledHere() ? "installed" : "unpacked";
+        bool now = Environment.GetCommandLineArgs().Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+        var a = AutostartState();
+        var sb = new StringBuilder($"Autostart: this copy {copy}{(InTemp(exe) ? " (in TEMP, run from archive)" : "")}; started now by autostart: {(now ? "yes" : "no")}; ");
+        if (!a.Exists) sb.Append(a.Error != "" ? "task: not read (" + a.Error + ")" : "task: none");
+        else
+        {
+            sb.Append($"task: yes, enabled: {(a.Enabled ? "yes" : "no")}, user: {(a.User == "" ? "?" : a.User)} (app runs as {Environment.UserDomainName}\\{Environment.UserName}), runs: {(a.Command == "" ? "?" : a.Command)}");
+            sb.Append(a.PointsHere ? " (this copy)" : a.CommandMissing ? " (FILE MISSING)" : " (another copy)");
+            sb.Append($"; last run: {(a.LastRun == DateTime.MinValue ? "never/unknown" : a.LastRun.ToString("yyyy-MM-dd HH:mm"))}");
+            if (a.LastResult is int r) sb.Append($", result 0x{r:X8}{(a.LastFailed ? " FAILED" : "")}");
+        }
+        return sb.ToString();
+    }
+
+    private static bool LooksInstalledHere()
+    {
+        try
+        {
+            string dir = Path.GetDirectoryName(Environment.ProcessPath ?? "") ?? "";
+            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            return dir.StartsWith(pf.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Проверка (--feature-test Installer): разбор задачи автозапуска на выдуманных описаниях, без записи в планировщик.</summary>
+    public static string SelfTest()
+    {
+        var fails = new List<string>();
+        var lines = new List<string>();
+        void Check(string what, bool ok) { lines.Add((ok ? "OK    " : "FAIL  ") + what); if (!ok) fails.Add(what); }
+
+        string Xml(string cmd, bool enabled = true) => "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">"
+            + "<Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>"
+            + $"<Settings><Enabled>{(enabled ? "true" : "false")}</Enabled></Settings><Actions Context=\"Author\"><Exec><Command>" + System.Security.SecurityElement.Escape(cmd)
+            + "</Command><Arguments>--minimized</Arguments></Exec></Actions></Task>";
+        Check("путь из задачи читается (с & и кавычками)", TaskCommand(Xml("\"C:\\Games & Tools\\Pulse PC\\PulsePC.exe\"")) == @"C:\Games & Tools\Pulse PC\PulsePC.exe");
+        Check("пустое описание — пути нет", TaskCommand("") == null && TaskCommand("<Task/>") == null && TaskCommand("не xml") == null);
+        Check("выключенная задача узнаётся по Settings/Enabled", TaskEnabled(Xml("a.exe")) && !TaskEnabled(Xml("a.exe", enabled: false)));
+        Check("тот же файл без учёта регистра", SameFile(@"C:\Program Files\Pulse PC\PulsePC.exe", @"c:\program files\pulse pc\PULSEPC.EXE"));
+        Check("задача на PulsePC.exe в папке этой копии — эта копия", PointsHere(Running().Exe) && PointsHere(Environment.ProcessPath) && !PointsHere(@"D:\Old\PulsePC.exe"));
+        Check("другая копия — не эта", !SameFile(@"D:\Old\PulsePC.exe", @"C:\Program Files\Pulse PC\PulsePC.exe") && !SameFile("", @"C:\a.exe"));
+        Check("задача на другую копию — переключатель выключен", !new AutostartInfo { Exists = true, Command = @"D:\Old\PulsePC.exe" }.On);
+        Check("задача на эту копию — включён", new AutostartInfo { Exists = true, PointsHere = true }.On);
+        Check("выключенная задача — выключен", !new AutostartInfo { Exists = true, PointsHere = true, Enabled = false }.On);
+        Check("временная папка узнаётся (запуск из архива)", InTemp(Path.Combine(Path.GetTempPath(), @"Temp1_PulsePC.zip\PulsePC.exe")) && !InTemp(@"C:\Program Files\Pulse PC\PulsePC.exe"));
+        Check("«нужны права администратора» — сбой", new AutostartInfo { LastResult = unchecked((int)0x800702E4) }.LastFailed);
+        Check("«работает» и «ещё не запускалась» — не сбой", !new AutostartInfo { LastResult = 0x41301 }.LastFailed && !new AutostartInfo { LastResult = 0x41303 }.LastFailed);
+        Check("код итога расшифровывается", ResultText(unchecked((int)0x80070002)).Length > 0 && ResultText(0x1234).Contains("00001234"));
+        // Автозапуск с наивысшими правами — только из папки, которую без прав администратора не изменить (п. ревизии 1.6.1).
+        const string users = "S-1-5-32-545", authUsers = "S-1-5-11", someone = "S-1-5-21-1-2-3-1001";
+        Check("права: «Пользователи» — чтение и запуск — безопасно, запись в файл или папку — нет",
+            !UnsafeAce(users, FileSystemRights.ReadAndExecute, false, FileUnsafe) && !UnsafeAce(users, FileSystemRights.ReadAndExecute, false, DirUnsafe)
+            && UnsafeAce(authUsers, FileSystemRights.Modify, false, FileUnsafe) && UnsafeAce(someone, FileSystemRights.FullControl, false, DirUnsafe)
+            && UnsafeAce(users, FileSystemRights.CreateFiles, false, DirUnsafe));
+        Check("права: администраторы, SYSTEM и «только для наследования» — не в счёт; папка выше — опасно удаление и смена прав",
+            !UnsafeAce("S-1-5-32-544", FileSystemRights.FullControl, false, DirUnsafe) && !UnsafeAce("S-1-5-18", FileSystemRights.FullControl, false, FileUnsafe)
+            && !UnsafeAce(authUsers, FileSystemRights.Modify, true, DirUnsafe)
+            && !UnsafeAce(users, FileSystemRights.CreateDirectories, false, AncestorUnsafe) && UnsafeAce(someone, FileSystemRights.Delete, false, AncestorUnsafe)
+            && !UnsafeAce(authUsers, FileSystemRights.Delete, false, RootUnsafe) && UnsafeAce(users, FileSystemRights.ChangePermissions, false, RootUnsafe));
+        string sysExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+        string tempExe = Path.Combine(Path.GetTempPath(), "PulsePC-acl-check-" + Guid.NewGuid().ToString("N") + ".exe");
+        try { File.WriteAllBytes(tempExe, Array.Empty<byte>()); } catch { }
+        string sysOpen = UserCanReplace(sysExe), tempOpen = UserCanReplace(tempExe);
+        try { File.Delete(tempExe); } catch { }
+        Check("права: файл Windows (System32) не подменить без прав администратора, файл во временной папке — можно",
+            sysOpen == null && tempOpen != null);
+        if (sysOpen != null) lines.Add("      System32 открыт: " + sysOpen);
+        lines.Add("      эта копия: " + (UserCanReplace(Running().Exe) ?? "папка закрыта от изменений"));
+        try { lines.Add(AutostartReport()); } catch (Exception ex) { lines.Add("отчёт об автозапуске: " + ex.Message); }
+        return (fails.Count == 0 ? "OK" : "FAIL: " + string.Join("; ", fails)) + "\n" + string.Join("\n", lines);
     }
 
     /// <summary>

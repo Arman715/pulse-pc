@@ -533,6 +533,26 @@ public partial class OverlayPanel : UserControl, ISystemPanel
 
     private static string Inv(int v) => v.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
+    /// <summary>
+    /// Монитор для оверлея (общая настройка, не вид игры): «где игра» или конкретный монитор. Строка видна, только если мониторов
+    /// больше одного (или выбран монитор, который сейчас отключён, — чтобы выбор можно было вернуть).
+    /// </summary>
+    private void BuildMonitors()
+    {
+        var mons = Overlay.Monitors();
+        string cur = options.Monitor ?? "";
+        bool missing = cur.Length > 0 && !mons.Any(m => string.Equals(m.Device, cur, StringComparison.OrdinalIgnoreCase));
+        MonitorRow.Visibility = mons.Count >= 2 || cur.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var items = new List<(string, string)> { ("", L.T("где игра")) };
+        items.AddRange(mons.Select(m => (m.Device, Overlay.MonitorTitle(m))));
+        if (missing) items.Add((cur, L.T("выбранный (сейчас не подключён)")));
+        string selected = mons.FirstOrDefault(m => string.Equals(m.Device, cur, StringComparison.OrdinalIgnoreCase)).Device ?? cur;
+        Choices(MonitorChoices, "OvMonitor", items.ToArray(), selected, t => options.Monitor = t);
+        MonitorNote.Text = missing
+            ? L.T("Выбранный монитор сейчас не подключён — оверлей стоит на мониторе игры.")
+            : L.T("Если поверх игры на весь экран оверлей не виден, поставьте его на другой монитор. Точка и сдвиг — те же.");
+    }
+
     private void BuildChoices()
     {
         bool was = loading;
@@ -540,6 +560,7 @@ public partial class OverlayPanel : UserControl, ISystemPanel
         try
         {
             Choices(AnchorChoices, "OvAnchor", new[] { ("screen", L.T("к экрану")), ("window", L.T("к окну игры")) }, options.AnchorWindow ? "window" : "screen", t => options.AnchorWindow = t == "window");
+            BuildMonitors();
             Choices(LayoutChoices, "OvLayout", new[] { ("row", L.T("строкой")), ("column", L.T("столбиком")), ("compact", L.T("компактно")) }, look.Layout, t => look.Layout = t);
             Choices(SizeChoices, "OvSize", new[] { ("s", "S"), ("m", "M"), ("l", "L"), ("xl", "XL") }, look.Size, t => look.Size = t);
             Choices(ColorChoices, "OvColors", new[] { ("alarm", L.T("только тревога")), ("traffic", L.T("светофор")), ("none", L.T("без цвета")) }, look.Colors, t => look.Colors = t);

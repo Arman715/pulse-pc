@@ -77,8 +77,16 @@ internal static class CapsuleCard
         root.Children.Add(pages);
         var hk = Capsule.Hotkey(h.Settings);
         var foot = k.Text((hk.IsEmpty ? "" : L.F("{0} — открыть и закрыть. ", hk.Text)) + L.T("Esc или щелчок мимо — закрыть. Капсулу можно перетащить вдоль края экрана."), 11.5, k.Ink3B);
-        foot.Margin = new Thickness(4, 14, 0, 0);
-        root.Children.Add(foot);
+        foot.TextWrapping = TextWrapping.Wrap;
+        foot.VerticalAlignment = VerticalAlignment.Center;
+        var footRow = new Grid { Margin = new Thickness(4, 14, 0, 0) };
+        footRow.ColumnDefinitions.Add(new ColumnDefinition());
+        footRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        footRow.Children.Add(foot);
+        var off = TurnOff(h, w);
+        Grid.SetColumn(off, 1);
+        footRow.Children.Add(off);
+        root.Children.Add(footRow);
 
         var box = new Border
         {
@@ -90,6 +98,30 @@ internal static class CapsuleCard
         TextElement.SetForeground(box, k.Ink1B);
         Select(Capsule.Tab(h.Settings));
         return box;
+    }
+
+    /// <summary>
+    /// «Выключить капсулу» внизу карточки (п. 42: люди не находили «Модули программы»). Сначала спрашивает «Точно?»;
+    /// «Да» — модуль выключается, капсула закрывается сразу, уведомления снова идут в трей.
+    /// </summary>
+    private static FrameworkElement TurnOff(PanelHost h, CapsuleWindow w)
+    {
+        var k = K;
+        var slot = new ContentControl { Focusable = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+        void Ask()
+        {
+            var row = CardParts.Row();
+            var q = k.Text(L.T("Выключить капсулу? Вернуть — «Модули программы»."), 12, k.Ink2B);
+            q.Margin = new Thickness(0, 0, 10, 0);
+            row.Children.Add(q);
+            row.Children.Add(k.Pill(L.T("Выключить"), () => { w.CloseCard(); Capsule.TurnOff(h.Settings); }, true, 28, 12));
+            row.Children.Add(CardParts.Spacer(6));
+            row.Children.Add(k.Pill(L.T("Нет"), First, false, 28, 12));
+            slot.Content = row;
+        }
+        void First() => slot.Content = k.Pill(L.T("Выключить капсулу"), Ask, false, 28, 12);
+        First();
+        return slot;
     }
 
     /// <summary>Карточка закрылась: опрос останавливается, поток звука и каталог программ отпускаются.</summary>
@@ -483,6 +515,14 @@ internal static class CapsuleCard
             var recent = TabPlay.Recent(list, 3);
             Check("«Играть»: три игры, самая свежая сессия у Deadlock, порядок по дате", recent.Select(x => x.Game).SequenceEqual(new[] { "Deadlock", "PUBG", "REMATCH" }) && recent[0].AvgFps == 144);
             Check("«Играть»: пустой список и null — пусто", TabPlay.Recent(new List<GameSession>(), 3).Count == 0 && TabPlay.Recent(null, 3).Count == 0);
+            {
+                var hs = new AppSettings();
+                bool put = Capsule.HidePlay(hs, "deadlock") && !Capsule.HidePlay(hs, "DEADLOCK") && !Capsule.HidePlay(hs, " ") && Capsule.HidePlay(hs, "A|B");
+                var without = TabPlay.Recent(list, 3, Capsule.PlayHidden(hs));
+                bool back = Capsule.ShowPlay(hs, "Deadlock") && !Capsule.ShowPlay(hs, "Deadlock") && TabPlay.Recent(list, 3, Capsule.PlayHidden(hs))[0].Game == "Deadlock";
+                Check("«Играть»: скрытая игра уходит без учёта регистра, на её место — следующая; «вернуть» её показывает",
+                      put && without.Select(x => x.Game).SequenceEqual(new[] { "PUBG", "REMATCH", "Old" }) && back && Capsule.PlayHidden(hs).SequenceEqual(new[] { "A B" }));
+            }
             Check("«Играть»: подписи «сегодня / вчера / 5 дней»", ProgramUsage.Ago(recent[0].End, now) == L.T("сегодня") && ProgramUsage.Ago(recent[1].End, now) == L.T("вчера") && ProgramUsage.Ago(recent[2].End, now).Contains('5'));
             Check("«Играть»: FPS и худший 1 %", TabPlay.FpsLine(recent[0]) == L.F("FPS {0} · 1 % {1}", 144, 97) && TabPlay.FpsLine(S("x", now, null, null)) == "");
             string dir = Path.Combine(Path.GetTempPath(), "pulsepc-play-" + Guid.NewGuid().ToString("N")[..8]);

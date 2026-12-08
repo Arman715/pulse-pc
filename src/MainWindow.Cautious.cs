@@ -12,7 +12,7 @@ namespace PulsePC;
 /// </summary>
 public partial class MainWindow
 {
-    private StackPanel cautiousMark;
+    private Border cautiousMark;
     private TextBlock cautiousText;
     private Button cautiousButton;
     private bool cautiousHooked;
@@ -31,13 +31,14 @@ public partial class MainWindow
         if (cautiousMark == null)
         {
             if (!show || SessWhen.Parent is not Panel parent) return;
-            cautiousMark = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var inner = new StackPanel();
+            cautiousMark = new Border { Margin = new Thickness(0, 6, 0, 0), Child = inner };
             cautiousText = new TextBlock { Style = (Style)FindResource("Caption"), TextWrapping = TextWrapping.Wrap };
-            cautiousMark.Children.Add(cautiousText);
-            // Ссылка — сразу под своей строкой, слева: так видно, к чему она относится.
+            inner.Children.Add(cautiousText);
+            // Кнопка — сразу под своей строкой, слева: так видно, к чему она относится.
             cautiousButton = new Button { Style = (Style)FindResource("Link"), Margin = new Thickness(0, 2, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
             cautiousButton.Click += (_, _) => CautiousButton_Click();
-            cautiousMark.Children.Add(cautiousButton);
+            inner.Children.Add(cautiousButton);
             int after = behaviorMark != null && parent.Children.Contains(behaviorMark) ? parent.Children.IndexOf(behaviorMark) : parent.Children.IndexOf(SessWhen);
             parent.Children.Insert(after + 1, cautiousMark);
         }
@@ -48,9 +49,45 @@ public partial class MainWindow
         if (s.FramesFrom is DateTime from && s.Cautious == false)
             cautiousText.Text = (L.F("FPS записан с {0} — с того момента, как вы разрешили полную запись.", from.ToString("HH:mm", L.Culture)) + " " + cautiousText.Text).Trim();
         cautiousText.ToolTip = CautiousMode.Explain;
-        cautiousText.SetResourceReference(TextBlock.ForegroundProperty, was.Cautious ? "Ink2" : "Ink3");
         cautiousButton.Content = now.Cautious ? L.T("Записывать полностью") : L.T("Включить осторожный режим для этой игры");
         cautiousButton.Tag = now.Cautious;
+        StyleCautiousMark(banner: was.Cautious, realButton: was.Cautious && now.Cautious);
+    }
+
+    /// <summary>
+    /// FPS в этой сессии не записывался (осторожный режим) — заметная плашка: рамка и фон «внимание», текст обычного размера и
+    /// настоящая кнопка «Записывать полностью» (жалоба 05.12: «надпись очень маленькая», прочерки FPS принимали за поломку).
+    /// Остальные случаи (сессия записана полностью) — по-прежнему тихая строка со ссылкой.
+    /// </summary>
+    private void StyleCautiousMark(bool banner, bool realButton)
+    {
+        if (banner)
+        {
+            cautiousMark.SetResourceReference(Border.BackgroundProperty, "WarnTint");
+            cautiousMark.SetResourceReference(Border.BorderBrushProperty, "Warn");
+            cautiousMark.SetResourceReference(Border.CornerRadiusProperty, "CardCorner");
+            cautiousMark.BorderThickness = new Thickness(1);
+            cautiousMark.Padding = new Thickness(14, 10, 14, 10);
+            cautiousMark.Margin = new Thickness(0, 10, 0, 4);
+            cautiousText.Style = (Style)FindResource("Body");
+            cautiousText.FontWeight = FontWeights.SemiBold;
+            cautiousText.SetResourceReference(TextBlock.ForegroundProperty, "Ink1");
+        }
+        else
+        {
+            cautiousMark.ClearValue(Border.BackgroundProperty);
+            cautiousMark.ClearValue(Border.BorderBrushProperty);
+            cautiousMark.ClearValue(Border.CornerRadiusProperty);
+            cautiousMark.BorderThickness = new Thickness(0);
+            cautiousMark.Padding = new Thickness(0);
+            cautiousMark.Margin = new Thickness(0, 6, 0, 0);
+            cautiousText.Style = (Style)FindResource("Caption");
+            cautiousText.ClearValue(TextBlock.FontWeightProperty);
+            cautiousText.SetResourceReference(TextBlock.ForegroundProperty, "Ink3");
+        }
+        // Обычная кнопка (стиль по умолчанию) — только для «Записывать полностью» на плашке; иначе ссылка, как раньше.
+        if (realButton) { cautiousButton.ClearValue(StyleProperty); cautiousButton.Margin = new Thickness(0, 8, 0, 0); }
+        else { cautiousButton.Style = (Style)FindResource("Link"); cautiousButton.Margin = new Thickness(0, 2, 0, 0); }
     }
 
     /// <summary>Строка отметки: как была записана сессия и что будет со следующей игры.</summary>

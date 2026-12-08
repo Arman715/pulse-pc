@@ -284,3 +284,49 @@
   applyLang();
   Link.connect();
 })();
+/* Старые Chrome (до 84 — Android 4.4 и часть 5.x): flex не понимает gap, и плитки и кнопки идут вплотную (п. 2 обновления 1.6.1).
+ * Там, и только там, отступ ставится полем у второго и следующих видимых детей flex-контейнера — если своего поля у ребёнка нет
+ * (margin-left:auto и прочие свои поля не трогаются). Новые браузеры сюда не заходят. */
+(function () {
+  'use strict';
+  function flexGapWorks() {
+    var d = document.createElement('div');
+    d.style.cssText = 'display:flex;flex-direction:column;row-gap:1px;position:absolute;visibility:hidden';
+    d.appendChild(document.createElement('div')); d.appendChild(document.createElement('div'));
+    document.body.appendChild(d);
+    var ok = d.scrollHeight === 1;
+    d.parentNode.removeChild(d);
+    return ok;
+  }
+  function fix() {
+    var all = document.body.getElementsByTagName('*');
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i], cs = getComputedStyle(el);
+      if (cs.display !== 'flex' && cs.display !== 'inline-flex') continue;
+      var dir = cs.flexDirection, col = dir.indexOf('column') === 0, rev = dir.indexOf('reverse') > 0;
+      var g = parseFloat(col ? cs.rowGap : cs.columnGap);
+      if (!(g > 0)) continue;
+      var side = col ? (rev ? 'marginBottom' : 'marginTop') : (rev ? 'marginRight' : 'marginLeft'), first = true;
+      for (var c = el.firstElementChild; c; c = c.nextElementSibling) {
+        var ccs = getComputedStyle(c);
+        if (ccs.display === 'none' || ccs.position === 'absolute' || ccs.position === 'fixed') continue;
+        if (first) { first = false; continue; }
+        if (c.getAttribute('data-gap') === side) continue;
+        if (parseFloat(ccs[side]) !== 0 || c.style[side]) continue;
+        c.style[side] = g + 'px';
+        c.setAttribute('data-gap', side);
+      }
+    }
+  }
+  function start() {
+    if (flexGapWorks()) return;
+    document.documentElement.className += ' nogap';
+    var pending = 0;
+    fix();
+    new MutationObserver(function () {
+      if (pending) return;
+      pending = setTimeout(function () { pending = 0; fix(); }, 1500);
+    }).observe(document.body, { childList: true, subtree: true });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+})();

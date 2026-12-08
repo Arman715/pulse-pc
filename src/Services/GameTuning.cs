@@ -437,6 +437,12 @@ public static class GameTuning
         t.Changes = t.Changes.GroupBy(c => c.Section + "|" + c.Key).Select(g => g.First()).ToList();
     }
 
+    /// <summary>Игра с видом сверху (Dota 2, Dota Underlords): советы «про дальних противников» к ней не подходят.</summary>
+    internal static bool TopDownGame(string game) => (game ?? "").Contains("Dota", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Спокойная игра без быстрых действий (Dota Underlords — автобаттлер): советы про задержку ей не нужны.</summary>
+    internal static bool CalmGame(string game) => (game ?? "").Contains("Underlords", StringComparison.OrdinalIgnoreCase);
+
     private static void RecommendSource(GameTune t, string text, bool cpu, bool gpu)
     {
         var kv = KvValues(text);
@@ -448,10 +454,13 @@ public static class GameTuning
         static bool On(string v) => v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase);
         static int N(string v) => int.TryParse(v, out int n) ? n : 0;
 
-        Set("setting.mat_vsync", On, "0", L.T("Вертикальная синхронизация"), L.T("вкл."), L.T("выкл."), WhyVsync);
-        if (IsNvidia) Set("setting.r_low_latency", v => v == "0", "1", "NVIDIA Reflex", L.T("выкл."), L.T("вкл."), L.T("Убирает очередь кадров между процессором и видеокартой: задержка от мыши до экрана заметно ниже."));
+        // Dota 2 и Dota Underlords — вид сверху: «дальних противников», которых размывает глубина резкости, там нет (п. 9, 02.12.2026).
+        // Underlords — автобаттлер без быстрых действий: задержка от мыши ничего не решает, синхронизацию и Reflex не трогаем.
+        bool topDown = TopDownGame(t.Game), calm = CalmGame(t.Game);
+        if (!calm) Set("setting.mat_vsync", On, "0", L.T("Вертикальная синхронизация"), L.T("вкл."), L.T("выкл."), WhyVsync);
+        if (IsNvidia && !calm) Set("setting.r_low_latency", v => v == "0", "1", "NVIDIA Reflex", L.T("выкл."), L.T("вкл."), L.T("Убирает очередь кадров между процессором и видеокартой: задержка от мыши до экрана заметно ниже."));
         Set("setting.r_citadel_motion_blur", v => N(v) > 0, "0", L.T("Размытие в движении"), L.T("вкл."), L.T("выкл."), WhyBlur);
-        Set("setting.r_depth_of_field", On, "false", L.T("Глубина резкости"), L.T("вкл."), L.T("выкл."), L.T("Размывает всё, что не в фокусе камеры, — дальних противников видно хуже."));
+        if (!topDown) Set("setting.r_depth_of_field", On, "false", L.T("Глубина резкости"), L.T("вкл."), L.T("выкл."), L.T("Размывает всё, что не в фокусе камеры, — дальних противников видно хуже."));
         if (cpu || gpu)
             Set("setting.r_citadel_shadow_quality", v => N(v) > 2, "2", L.T("Тени"), null, "2", L.T("Тени — тяжёлая настройка и для процессора, и для видеокарты; разница с максимальными почти незаметна."));
         if (gpu)

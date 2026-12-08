@@ -125,6 +125,8 @@ internal sealed class TabDevices : ICapsuleTab
 
     // яркость: читается один раз за открытие вкладки (в фоне), дальше — кэш; значение ползунка пишется и в него
     private readonly Dictionary<string, MonitorBrightness.Item> bright = new();
+    /// <summary>Когда последний раз двигали ползунок яркости: свежее чтение в это время не перерисовывает строки (ползунок не пропадает из-под мыши).</summary>
+    private DateTime brightTouched = DateTime.MinValue;
     private readonly Dictionary<string, string> hdrNote = new();
     /// <summary>Выбранное значение HDR, пока Windows его применяет: показывается вместо прочитанного.</summary>
     private readonly Dictionary<string, bool> hdrHold = new();
@@ -174,6 +176,7 @@ internal sealed class TabDevices : ICapsuleTab
     private void LoadBrightness(int again = 1)
     {
         var d = monList.Dispatcher;
+        var readStart = DateTime.UtcNow;
         Task.Run(() => { try { return BrightnessSource(); } catch (Exception ex) { Log.Info("капсула: яркость — " + ex.Message); return null; } })
             .ContinueWith(t => d.BeginInvoke(() =>
             {
@@ -184,8 +187,17 @@ internal sealed class TabDevices : ICapsuleTab
                     if (again > 0) Task.Delay(3000).ContinueWith(_ => d.BeginInvoke(() => { if (built) LoadBrightness(again - 1); }));
                     return;
                 }
-                lock (bright) { bright.Clear(); foreach (var i in t.Result) bright[i.Key] = i; }
-                if (lastScreens != null && rateBusy == 0 && hdrBusy == 0) ShowScreens(lastScreens);
+                // Новое значение дописывается к известному, а не заменяет всё: монитор, который сейчас не ответил, ползунок не теряет.
+                // Если ползунок двигали во время чтения или 2 с назад, прочитанное значение его не перебивает (чтение с молчащим
+                // монитором длится дольше 2 с и могло начаться до движения); строки перерисовываются, только если что-то изменилось.
+                bool touched = brightTouched >= readStart || DateTime.UtcNow - brightTouched < TimeSpan.FromSeconds(2), changed = false;
+                lock (bright)
+                    foreach (var i in t.Result)
+                    {
+                        if (bright.TryGetValue(i.Key, out var old) && (touched || old == i)) continue;
+                        bright[i.Key] = i; changed = true;
+                    }
+                if (changed && lastScreens != null && rateBusy == 0 && hdrBusy == 0) ShowScreens(lastScreens);
             }));
     }
 
@@ -320,6 +332,7 @@ internal sealed class TabDevices : ICapsuleTab
         var slider = K.Slider(MonitorBrightness.ToPercent(it), pct =>
         {
             int raw = MonitorBrightness.FromPercent(it, pct);
+            brightTouched = DateTime.UtcNow;
             lock (bright) bright[key] = it with { Current = raw };
             BrightnessWrite(key, raw);
             num.Dispatcher.BeginInvoke(() => num.Text = pct.ToString(L.Culture) + " %");

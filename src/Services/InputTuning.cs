@@ -47,6 +47,8 @@ public static class InputTuning
         host = panelHost;
         // Игра могла закончиться, пока очередь GameHooks дошла до обработчика: тогда перехват не ставится.
         GameHooks.Started += (_, _) => ApplyBlocked();
+        // Игра перешла в новый процесс (лаунчер → игра): перехват Win — по окну нового процесса.
+        GameHooks.PidChanged += _ => ApplyBlocked();
         GameHooks.Ended += StopHook;
         AppDomain.CurrentDomain.ProcessExit += (_, _) => StopHook();
         if (GameHooks.InGame) Task.Run(ApplyBlocked);

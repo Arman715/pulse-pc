@@ -11,7 +11,9 @@
  * закрытие, скрытие страницы, обрыв — всё отпускается и input.stop. Patch «input» {on:false, reason} — ПК закончил сеанс.
  * Подписка, пока открыт, — пустая (Grid.screen([])): показатели не нужны.
  *
- * API — window.TouchpadScreen: open(), close(), isOpen(), t(key), missing(); для тестов — state() {on, reason, held, kb, fn, en, mods}.
+ * Автоповтор Bksp и стрелок (0,42 с, потом раз в 70 мс) кончается отпусканием пальца где угодно, скрытием страницы и закрытием.
+ *
+ * API — window.TouchpadScreen: open(), close(), isOpen(), t(key), missing(); для тестов — state() {on, reason, held, kb, fn, en, mods, repeat}.
  */
 (function () {
   'use strict';
@@ -182,7 +184,11 @@
     return l;
   }
   function anyMod() { return mods.ctrl || mods.alt || mods.win; }
-  function unlatch() { mods.ctrl = mods.alt = mods.win = false; shift = false; renderKeys(); }
+  // Клавиатура перестраивается, только если что-то было зажато: иначе каждая клавиша пересоздавала бы ряды под пальцем.
+  function unlatch() {
+    if (!mods.ctrl && !mods.alt && !mods.win && !shift) return;
+    mods.ctrl = mods.alt = mods.win = false; shift = false; renderKeys();
+  }
   function key(name) {
     var l = modList(true);
     var m = { k: name };
@@ -205,21 +211,46 @@
     if (name === 'win') winUsed = false;
     renderKeys();
   }
+  // Автоповтор (Bksp, стрелки): один на экран. Останавливается отпусканием пальца где угодно (pointerup/cancel и touchend
+  // на окне — клавиша могла быть перестроена под пальцем и своё «отпускание» не получить), уходом пальца с клавиши,
+  // скрытием страницы, потерей фокуса, закрытием экрана и обрывом сеанса. Раньше Bksp после перестройки ряда повторялся
+  // без конца (жалоба 1.6.0: «стереть» залипает).
+  var rep = null, REP_WAIT = 420, REP_MS = 70;
+  function repStop() {
+    if (!rep) return;
+    clearTimeout(rep.t); clearInterval(rep.i);
+    rep = null;
+  }
+  function repStart(e, fnc) {
+    repStop();
+    var r = { id: e.pointerId, i: 0, t: 0 };
+    r.t = setTimeout(function () {
+      if (rep !== r) return;
+      // скрытие страницы останавливает повтор событием visibilitychange (ниже и close)
+      r.i = setInterval(function () { if (rep === r && on && opened) fnc(); else repStop(); }, REP_MS);
+    }, REP_WAIT);
+    rep = r;
+  }
+  function repEnd(e) { if (rep && (!e || e.pointerId === undefined || rep.id === undefined || e.pointerId === rep.id)) repStop(); }
+  window.addEventListener('pointerup', repEnd, true);
+  window.addEventListener('pointercancel', repEnd, true);
+  window.addEventListener('touchend', function () { repStop(); }, true);
+  window.addEventListener('touchcancel', function () { repStop(); }, true);
+  window.addEventListener('blur', function () { repStop(); });
+  window.addEventListener('pagehide', function () { repStop(); });
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState !== 'visible') repStop(); });
   function k(cls, label, fnc, sym, repeat) {
     var x = h('button', 'k' + (cls ? ' ' + cls : ''), sym ? null : label);
     x.type = 'button';
     if (sym) { x.appendChild(icon(sym)); x.setAttribute('aria-label', label); }
-    var rt = 0, ri = 0;
-    function stop() { clearTimeout(rt); clearInterval(ri); rt = ri = 0; }
     x.addEventListener('pointerdown', function (e) {
       e.preventDefault();
       if (!on) return;
       fnc();
-      if (repeat) rt = setTimeout(function () { ri = setInterval(function () { if (on) fnc(); else stop(); }, 70); }, 420);
+      if (repeat) repStart(e, fnc);
     });
-    x.addEventListener('pointerup', stop);
-    x.addEventListener('pointercancel', stop);
-    x.addEventListener('pointerleave', stop);
+    // палец (мышь) ушёл с клавиши — повтор кончился; клавиша, пересозданная под пальцем, — не своя: её уход не считается
+    x.addEventListener('pointerleave', function (e) { if (rep && rep.id === e.pointerId) repStop(); });
     x.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     return x;
   }
@@ -434,6 +465,7 @@
 
   function close(fromHistory) {
     if (!opened) return;
+    repStop();
     releaseAll();
     unlatch();
     if (on) Link.cmd('input.stop', {}).catch(function () { /* связи нет — ПК отпустит сам */ });
@@ -490,6 +522,6 @@
       var a = Object.keys(S.ru), b = Object.keys(S.en);
       return a.filter(function (x) { return b.indexOf(x) < 0; }).concat(b.filter(function (x) { return a.indexOf(x) < 0; }));
     },
-    state: function () { return { on: on, reason: reason, note: note, held: Object.keys(held), kb: kb, kbLand: kbLand, fn: fn, en: en, shift: shift, mods: modList(false) }; },
+    state: function () { return { on: on, reason: reason, note: note, held: Object.keys(held), kb: kb, kbLand: kbLand, fn: fn, en: en, shift: shift, mods: modList(false), repeat: !!rep }; },
   };
 })();

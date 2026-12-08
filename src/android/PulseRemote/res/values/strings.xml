@@ -13,11 +13,13 @@
     <string name="btn_open">Открыть пульт</string>
 
     <string name="bad_link">Непонятная ссылка</string>
+    <string name="link_damaged">Ссылка повреждена: отпечаток сертификата в ней не читается (часть ссылки после # обрезана). Скопируйте ссылку из раздела «Телефон» целиком или наведите камеру на код.</string>
     <string name="dlg_other_title">Другой компьютер?</string>
     <string name="dlg_cert_title">Сертификат компьютера</string>
     <string name="dlg_other_msg">Ссылка ведёт к другому компьютеру: %1$s. Подключить его вместо прежнего? Ключ этого телефона для прежнего компьютера будет стёрт.</string>
     <string name="dlg_otherfp_msg">Ссылка меняет сертификат компьютера на %1$s (был %2$s). Так бывает после переустановки Пульс ПК — или если ссылку подсунули. Сверьте с отпечатком в «Пульс ПК» → «Телефон» → «Подключение». Ключ телефона будет стёрт, разрешить управление нужно будет заново.</string>
     <string name="dlg_newfp_msg">Ссылка включает шифрование с сертификатом %1$s. Сверьте с отпечатком в «Пульс ПК» → «Телефон» → «Подключение». Управление нужно будет разрешить на компьютере заново.</string>
+    <string name="dlg_check_fp">Отпечаток в ссылке: %1$s. Сверьте его с отпечатком в «Пульс ПК» → «Система» → «Телефон» → «Подключение». Совпадает — пульт будет работать с шифрованием. Не совпадает — нажмите «Нет».</string>
 
     <string name="trust_title">Доверять этому компьютеру?</string>
     <string name="trust_msg">По кабелю отвечает компьютер с отпечатком\n\n%1$s\n\nСверьте с отпечатком в «Пульс ПК» → «Система» → «Телефон» → «Подключение» (рядом с кодом «Для приложения»). Совпадает — дальше пульт по кабелю и по Wi-Fi работает только с шифрованием. Не совпадает или не видно — нажмите «Нет».</string>
@@ -38,17 +40,27 @@
 
     <string name="setup_title">Подключить\nкомпьютер</string>
     <string name="setup_text">На компьютере откройте «Пульс ПК» → «Система» → «Телефон» и наведите камеру на код «Для приложения на Android». Или скопируйте адрес пульта и вставьте сюда.</string>
-    <string name="setup_hint">http://192.168.1.5:8765/ключ/r</string>
-    <string name="setup_error">Нужен адрес пульта из раздела «Телефон»: http://адрес:порт/ключ/r в домашней сети.</string>
-    <string name="setup_foot">Работает только в домашней сети. Подключение каждый раз подтверждается на компьютере. Вставленный адрес работает без шифрования; для шифрования и файлов используйте код «Для приложения».</string>
+    <string name="setup_hint">pulsepc://192.168.1.5:8765/ключ/r#fp=…</string>
+    <string name="setup_error">Нужна ссылка из раздела «Телефон»: pulsepc://адрес:порт/ключ/r#fp=… или http://адрес:порт/ключ/r в домашней сети.</string>
+    <string name="setup_foot">Работает только в домашней сети. Подключение каждый раз подтверждается на компьютере. Адрес http://… работает без шифрования. Для шифрования и файлов наведите камеру на код «Для приложения» или вставьте ссылку из него целиком (pulsepc://…#fp=…).</string>
 
     <string name="pick_files">Файлы для компьютера</string>
     <string name="file_default">файл</string>
-    <string name="saved_downloads">Сохранено в «Загрузки»: %1$s</string>
-    <string name="saved_app_folder">Сохранено в папку приложения (Android/data/ru.pulsepc.remote/files/Download): %1$s</string>
+    <string name="saved_title">Файл сохранён</string>
+    <string name="saved_where">Где искать в проводнике телефона:\n\n%1$s</string>
+    <string name="folder_downloads">Загрузки</string>
+    <string name="where_app_folder">Android/data/ru.pulsepc.remote/files/Download/%1$s</string>
+    <string name="btn_open_file">Открыть</string>
+    <string name="btn_done">Готово</string>
+    <string name="open_failed">На телефоне нет программы, которая открывает такие файлы.</string>
     <string name="save_failed">Не скачалось: %1$s</string>
     <string name="err_response">ответ %1$d</string>
     <string name="err_no_space">нет места для файла</string>
     <string name="err_no_dir">нет папки</string>
     <string name="err_no_name">нет свободного имени</string>
+    <string name="err_short">файл пришёл не целиком, попробуйте ещё раз</string>
+    <string name="err_pending">телефон не дал закончить запись файла</string>
+    <string name="err_timeout">компьютер перестал отвечать</string>
+    <string name="err_cert">сертификат компьютера не совпал</string>
+    <string name="err_connection">связь с компьютером прервалась, попробуйте ещё раз</string>
 </resources>

@@ -560,7 +560,7 @@ public class LoadChart : FrameworkElement
                 if (Levels[k] == 1.0 && Unit.Length > 0)
                     dc.DrawText(t, new Point(r.Left + 4, Math.Max(0, r.Top - 1)));
                 else
-                    dc.DrawText(t, new Point(r.Left - 5 - t.Width, Math.Clamp(y, -2, h - t.Height)));
+                    dc.DrawText(t, new Point(r.Left - 5 - t.Width, Math.Clamp(y, -2, Math.Max(-2, h - t.Height))));
             }
         }
 

@@ -16,6 +16,10 @@
  * Каждая правка — одна команда layout.op {device, rev, op}; правки идут по одной. «stale» — раскладка из отказа, сообщение
  * «Раскладка обновилась», очередь сбрасывается. Прочие отказы — текстом в шапке.
  * «Добавить свою программу…» — мост WPF window.chrome.webview.postMessage({t:'addApp'}); в браузере — «доступно в программе».
+ * 1.6.1: «Убрать страницу» под названием страницы (page.remove, второе нажатие подтверждает; после — соседняя страница);
+ *   в списке «Клавиши» (сочетание ловится с клавиатуры ПК, Win — галочкой) и «Выключить ПК» (удержание 1 с на телефоне);
+ *   у настроенной кнопки без программы — «Значок» (opt.icon, те же имена, что у плитки телефона).
+ *   У «Цепочки» — «Шаги» (do = {kind:'macro', steps}, до 8; клавиши, программа, сайт, звук, OBS, Пульс; порядок — вверх/вниз).
  *
  * API для тестов — window.Editor: state() → {device, page, orient, sel, layout, devices, status, busy}; cellPoint(x, y) — середина
  *   клетки видимой страницы в координатах окна; pause(on) — не принимать patch раскладки (проверка «stale»); t(key); missing();
@@ -57,6 +61,26 @@
       keyMissing: 'Нет ключа редактора',
       tiles: 'Плитки', dragHint: 'перетащите на телефон', addPageShort: 'страница',
       landAutoHost: 'Те же плитки, места — по вертикальной. Поправить — «горизонтально» над редактором.',
+      delPage: 'Убрать страницу', pcOff: 'Выключить ПК', keys: 'Клавиши', keysHint: 'Нажмите сочетание клавиш',
+      keysWin: 'вместе с Win', keysNeed: 'Нужна обычная клавиша, не только Ctrl, Alt, Shift', keysMax: 'Не больше 4 клавиш',
+      icon: 'Значок', tapKeys: 'Нажать {0}', tapEmpty: 'Пока ничего: выберите программу',
+      keysUnsupported: 'Эту клавишу назначить нельзя: подойдут буквы, цифры, F1–F24, стрелки, Space, Enter, Esc, Tab и цифровой блок',
+      ic_keys: 'Клавиатура', ic_power: 'Питание', ic_moon: 'Сон', ic_lock: 'Замок', ic_timer: 'Таймер', ic_globe: 'Сайт', ic_live: 'Эфир',
+      ic_rec: 'Запись', ic_replay: 'Повтор', ic_shot: 'Снимок экрана', ic_mic: 'Микрофон', ic_spk: 'Звук', ic_gear: 'Настройки',
+      ic_monitor: 'Монитор', ic_folder: 'Папка', ic_pad: 'Тачпад', ic_files: 'Загрузка файла', ic_pulse: 'Пульс',
+      steps: 'Шаги', stepAdd: 'Добавить шаг', stepUp: 'Выше', stepDown: 'Ниже', stepDel: 'Убрать шаг',
+      stepsNone: 'Шагов пока нет — добавьте первый ниже.', stepsMax: 'В цепочке не больше {0} шагов',
+      stepsNote: 'Шаги идут по очереди, между ними 0,6 с. Выключение, сон и папки в цепочку не ставятся.',
+      skSite: 'Сайт', skSound: 'Звук', skPulse: 'Пульс', pickProgram: 'Выбрать программу…', urlHint: 'https://…', urlAdd: 'Добавить',
+      urlBad: 'Адрес сайта — http:// или https://, до 300 знаков',
+      stKeys: 'Клавиши {0}', stApp: 'Программа {0}', stUrl: 'Сайт {0}', stSound: 'Звук: {0}', stObs: 'OBS: {0}', stPulse: 'Пульс: {0}', stNone: 'Пустой шаг',
+      snd_mic: 'выключить или включить микрофон', snd_mute: 'выключить или включить звук', snd_volup: 'громче', snd_voldown: 'тише',
+      snd_output: 'следующее устройство вывода', snd_play: 'пауза или продолжить', snd_next: 'следующий трек', snd_prev: 'предыдущий трек',
+      snd_appvol: 'громкость «{0}» {1} %',
+      obs_stream: 'начать или остановить эфир', obs_record: 'начать или остановить запись', obs_clip: 'сохранить клип', obs_scene: 'сцена «{0}»',
+      pl_overlay: 'оверлей', pl_record: 'запись FPS', pl_beforegame: 'перед игрой', pl_freemem: 'освободить память', pl_powermax: 'питание: максимум',
+      tapChain: 'Выполнит {0} по очереди', tapChainEmpty: 'Пока ничего: добавьте шаги', step1: 'шаг', step2: 'шага', step5: 'шагов',
+      chainFound: 'Программы цепочки есть на компьютере', chainMissing: 'Одной из программ цепочки нет на компьютере — уберите этот шаг',
     },
     en: {
       title: 'Pulse PC — phone layout', phone: 'Phone', phoneView: 'Phone view', findTile: 'Find a tile',
@@ -91,6 +115,26 @@
       keyMissing: 'No editor key',
       tiles: 'Tiles', dragHint: 'drag onto the phone', addPageShort: 'page',
       landAutoHost: 'Same tiles, placed after portrait. To adjust — «landscape» above the editor.',
+      delPage: 'Remove page', pcOff: 'Turn off PC', keys: 'Keys', keysHint: 'Press a key combination',
+      keysWin: 'together with Win', keysNeed: 'Needs a regular key, not only Ctrl, Alt, Shift', keysMax: 'At most 4 keys',
+      icon: 'Icon', tapKeys: 'Press {0}', tapEmpty: 'Nothing yet: pick a program',
+      keysUnsupported: "This key can't be assigned: use letters, digits, F1–F24, arrows, Space, Enter, Esc, Tab or the numeric keypad",
+      ic_keys: 'Keyboard', ic_power: 'Power', ic_moon: 'Sleep', ic_lock: 'Lock', ic_timer: 'Timer', ic_globe: 'Website', ic_live: 'Live',
+      ic_rec: 'Recording', ic_replay: 'Replay', ic_shot: 'Screenshot', ic_mic: 'Microphone', ic_spk: 'Sound', ic_gear: 'Settings',
+      ic_monitor: 'Monitor', ic_folder: 'Folder', ic_pad: 'Touchpad', ic_files: 'File download', ic_pulse: 'Pulse',
+      steps: 'Steps', stepAdd: 'Add a step', stepUp: 'Up', stepDown: 'Down', stepDel: 'Remove step',
+      stepsNone: 'No steps yet — add the first one below.', stepsMax: 'A chain holds at most {0} steps',
+      stepsNote: 'Steps run in order, 0.6 s apart. Shutdown, sleep and folders cannot go into a chain.',
+      skSite: 'Website', skSound: 'Sound', skPulse: 'Pulse', pickProgram: 'Pick a program…', urlHint: 'https://…', urlAdd: 'Add',
+      urlBad: 'Website address — http:// or https://, up to 300 characters',
+      stKeys: 'Keys {0}', stApp: 'Program {0}', stUrl: 'Website {0}', stSound: 'Sound: {0}', stObs: 'OBS: {0}', stPulse: 'Pulse: {0}', stNone: 'Empty step',
+      snd_mic: 'mute or unmute the microphone', snd_mute: 'mute or unmute sound', snd_volup: 'louder', snd_voldown: 'quieter',
+      snd_output: 'next output device', snd_play: 'pause or resume', snd_next: 'next track', snd_prev: 'previous track',
+      snd_appvol: 'volume of «{0}» {1} %',
+      obs_stream: 'start or stop the stream', obs_record: 'start or stop recording', obs_clip: 'save a clip', obs_scene: 'scene «{0}»',
+      pl_overlay: 'overlay', pl_record: 'FPS recording', pl_beforegame: 'before the game', pl_freemem: 'free memory', pl_powermax: 'power: maximum',
+      tapChain: 'Runs {0} in order', tapChainEmpty: 'Nothing yet: add steps', step1: 'step', step2: 'steps', step5: 'steps',
+      chainFound: 'The chain programs are on the PC', chainMissing: 'One of the chain programs is gone from the PC — remove that step',
     },
   };
   var lang = 'ru';
@@ -117,7 +161,8 @@
   };
   var LIB = [
     { g: 'gPc', items: [{ k: 'fps', types: ['fps'] }, { k: 'gpu', types: ['gpu'] }, { k: 'cpu', types: ['cpu'] }, { k: 'ram', types: ['ram'] }, { k: 'netdisk', types: ['net', 'disk'] }] },
-    { g: 'gCtl', items: [{ k: 'button', types: ['button'] }, { k: 'chain', types: ['button'] }, { k: 'timer', types: ['button'] }, { k: 'folder', types: ['folder'] }] },
+    { g: 'gCtl', items: [{ k: 'button', types: ['button'] }, { k: 'keys', types: ['button'] }, { k: 'chain', types: ['button'] }, { k: 'timer', types: ['button'] },
+      { k: 'pcOff', types: ['button'] }, { k: 'folder', types: ['folder'] }] },
     { g: 'gSnd', items: [{ k: 'vol', types: ['vol'] }, { k: 'mic', types: ['mic'] }, { k: 'output', types: ['output'] }] },
     { g: 'gMore', items: [{ k: 'now', types: ['now'] }, { k: 'tasks', types: ['tasks'] }, { k: 'obs', types: ['obs.live', 'obs.rec', 'obs.scenes', 'obs.audio'] },
       { k: 'clockw', types: ['clock', 'weather'] }, { k: 'padfiles', types: ['touchpad', 'files'] }] },
@@ -125,10 +170,55 @@
   // Значки строк списка и карточки «Выбранная плитка» (символы index.html).
   var ICON = {
     fps: 'i-fps', gpu: 'i-gpu', cpu: 'i-cpu', ram: 'i-ram', netdisk: 'i-net', net: 'i-net', disk: 'i-disk',
-    button: 'i-btn', chain: 'i-chain', timer: 'i-timer', folder: 'i-folder', vol: 'i-spk', mic: 'i-mic', output: 'i-head',
+    button: 'i-btn', keys: 'i-kbd', pcOff: 'i-power', chain: 'i-chain', timer: 'i-timer', folder: 'i-folder', vol: 'i-spk', mic: 'i-mic', output: 'i-head',
     now: 'i-note', tasks: 'i-tasks', obs: 'i-live', 'obs.live': 'i-live', 'obs.rec': 'i-rec', 'obs.scenes': 'i-scenes', 'obs.audio': 'i-spk',
     clockw: 'i-clock', clock: 'i-clock', weather: 'i-sun', padfiles: 'i-pad', touchpad: 'i-pad', files: 'i-files',
   };
+  // «Значок» у кнопки (не у кнопки-программы: у неё значок программы): имя opt.icon → символ. Те же имена понимает
+  // плитка телефона (tiles/controls.js: SYM). «Цепочку» здесь не выбрать: по этому значку редактор узнаёт цепочку.
+  var BTN_ICONS = [['keys', 'i-kbd'], ['power', 'i-power'], ['moon', 'i-moon'], ['lock', 'i-lock'], ['timer', 'i-timer'], ['globe', 'i-globe'],
+    ['live', 'i-live'], ['rec', 'i-rec'], ['replay', 'i-replay'], ['shot', 'i-shot'], ['mic', 'i-mic'], ['spk', 'i-spk'], ['gear', 'i-gear'],
+    ['monitor', 'i-monitor'], ['folder', 'i-folder'], ['pad', 'i-pad'], ['files', 'i-files'], ['pulse', 'i-mark']];
+  var BTN_SYM = { broom: 'i-mark', kbd: 'i-kbd', url: 'i-globe', sleep: 'i-moon', off: 'i-power', clip: 'i-replay', sound: 'i-spk', chain: 'i-chain', macro: 'i-chain' };
+  BTN_ICONS.forEach(function (x) { BTN_SYM[x[0]] = x[1]; });
+  // Клавиши: KeyboardEvent.code → обозначение программы (Remote.KeyCodes; регистр не важен).
+  var CODE_KEY = { Space: 'space', Tab: 'tab', Escape: 'esc', Enter: 'enter', NumpadEnter: 'enter', Home: 'home', End: 'end', PageUp: 'pgup',
+    PageDown: 'pgdn', Insert: 'ins', Delete: 'del', ArrowLeft: 'left', ArrowUp: 'up', ArrowRight: 'right', ArrowDown: 'down', PrintScreen: 'prtscr',
+    Pause: 'pause', NumpadMultiply: 'nummul', NumpadAdd: 'numadd', NumpadSubtract: 'numsub', NumpadDivide: 'numdiv' };
+  var MODS = ['ctrl', 'alt', 'shift', 'win'];
+  var KEY_NAME = { ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift', win: 'Win', esc: 'Esc', enter: 'Enter', space: 'Space', tab: 'Tab', del: 'Del', ins: 'Ins',
+    pgup: 'PgUp', pgdn: 'PgDn', prtscr: 'PrtScr', left: '←', up: '↑', right: '→', down: '↓', nummul: 'Num *', numadd: 'Num +', numsub: 'Num −', numdiv: 'Num /' };
+  function keyFromCode(code) {
+    var c = String(code || ''), m;
+    if ((m = /^Key([A-Z])$/.exec(c))) return m[1].toLowerCase();
+    if ((m = /^Digit([0-9])$/.exec(c))) return m[1];
+    if ((m = /^F([0-9]{1,2})$/.exec(c)) && +m[1] >= 1 && +m[1] <= 24) return 'f' + m[1];
+    if ((m = /^Numpad([0-9])$/.exec(c))) return 'num' + m[1];
+    return CODE_KEY[c] || '';
+  }
+  function keyName(k) {
+    k = String(k || '').toLowerCase();
+    if (KEY_NAME[k]) return KEY_NAME[k];
+    if (/^num[0-9]$/.test(k)) return 'Num ' + k.slice(3);
+    return k.length === 1 ? k.toUpperCase() : k.charAt(0).toUpperCase() + k.slice(1);
+  }
+  function keysText(keys) { return (keys || []).map(keyName).join(' + '); }
+  // Сочетание из нажатия: модификаторы по порядку Ctrl, Alt, Shift, Win, потом обычная клавиша. '' — только модификаторы.
+  // Нажата сама клавиша-модификатор (Ctrl, Alt, Shift, Win) — сочетание ещё набирается.
+  function isModKey(e) {
+    return /^(Control|Alt|Shift|Meta|OS|AltGraph)/.test(String(e.key || '')) || /^(Control|Alt|Shift|Meta|OS)(Left|Right)$/.test(String(e.code || ''));
+  }
+  function comboOf(e, win) {
+    var main = keyFromCode(e.code);
+    if (!main) return null;
+    var l = [];
+    if (e.ctrlKey) l.push('ctrl');
+    if (e.altKey) l.push('alt');
+    if (e.shiftKey) l.push('shift');
+    if (e.metaKey || win) l.push('win');
+    l.push(main);
+    return l;
+  }
   var FAMILY = {};          // вид → виды того же семейства (для «Вид»)
   LIB.forEach(function (g) { g.items.forEach(function (it) { if (it.types.length > 1) it.types.forEach(function (ty) { FAMILY[ty] = it.types; }); }); });
   var ROWS = { p: 6, l: 12 }, GAP = 6, MOVE = 4, MSG_MS = 4000, SURE_MS = 3000, WAIT_MS = 600, ACK_MS = 8000;
@@ -228,7 +318,7 @@
   // ───── состояние ─────
   var ws = null, status = 'connecting', fatal = '', attempt = 0, retryT = 0, nextId = 1, pend = {};
   var devices = [], dev = '', layout = null, pageId = '', orient = 'p', sel = '';
-  var queue = [], busy = false, msgT = 0, names = {}, frameReady = false, sureT = 0, sure = false;
+  var queue = [], busy = false, msgT = 0, names = {}, frameReady = false, sureT = 0, sure = false, pageSure = false, pageSureT = 0;
   var ui = {}, paused = false;
 
   // ───── связь ─────
@@ -324,8 +414,11 @@
   }
   function setLayout(l) {
     if (!l || !Array.isArray(l.pages)) return;
+    var at = -1;
+    if (layout) layout.pages.forEach(function (p, k) { if (p.id === pageId) at = k; });
     layout = l;
-    if (!pageOf(pageId)) pageId = l.pages.length ? l.pages[0].id : '';
+    // Открытой страницы больше нет (её убрали здесь или с телефона) — соседняя: та, что встала на её место, или последняя.
+    if (!pageOf(pageId)) { pageId = l.pages.length ? l.pages[Math.max(0, Math.min(at, l.pages.length - 1))].id : ''; pageSure = false; }
     if (sel && !tileOf(sel)) sel = '';
     render();
   }
@@ -411,6 +504,8 @@
     var o = { id: '', type: type, x: 0, y: 0, w: 1, h: 1, opt: {} };
     if (item.k === 'button') { o.do = { kind: 'none' }; o.opt.label = t('button'); }
     else if (item.k === 'chain') { o.do = { kind: 'none' }; o.opt.label = t('chain'); o.opt.icon = 'chain'; }
+    else if (item.k === 'keys') { o.do = { kind: 'none' }; o.opt.label = t('keys'); o.opt.icon = 'keys'; }
+    else if (item.k === 'pcOff') { o.do = { kind: 'pc', name: 'off' }; o.opt.label = t('pcOff'); o.opt.icon = 'power'; }
     else if (item.k === 'timer') { o.do = { kind: 'pc', name: 'timer', minutes: 60 }; o.opt.label = t('timer'); o.opt.icon = 'timer'; }
     else if (item.k === 'folder') {
       var other = layout.pages.filter(function (p) { return p.id !== pageId; })[0];
@@ -712,7 +807,7 @@
     layout.pages.forEach(function (p, k) {
       var b = btn(p.id === pageId ? 'on' : '', p.title || String(k + 1));
       b.setAttribute('data-page', p.id);
-      b.addEventListener('click', function () { if (pageId !== p.id) { pageId = p.id; select(''); render(); } });
+      b.addEventListener('click', function () { if (pageId !== p.id) { pageId = p.id; pageSure = false; select(''); render(); } });
       ui.ptabs.appendChild(b);
     });
     var add = btn('add');
@@ -732,9 +827,25 @@
     (function pick() {
       if (!layout || Date.now() - t0 > 3000) return;
       var nw = layout.pages.filter(function (p) { return ids.indexOf(p.id) < 0; })[0];
-      if (nw) { pageId = nw.id; select(''); render(); return; }
+      if (nw) { pageId = nw.id; pageSure = false; select(''); render(); return; }
       setTimeout(pick, 30);
     })();
+  }
+  // «Убрать страницу»: первое нажатие — «Точно убрать?» на 3 с, второе — page.remove. Отказ программы (последняя страница,
+  // страницу открывает кнопка-папка) — текстом в шапке, как есть. После удаления открыта соседняя (setLayout).
+  function askRemovePage() {
+    if (!layout || !curPage()) return;
+    if (!pageSure) {
+      pageSure = true;
+      clearTimeout(pageSureT);
+      pageSureT = setTimeout(function () { pageSure = false; renderSide(); }, SURE_MS);
+      renderSide();
+      return;
+    }
+    pageSure = false; clearTimeout(pageSureT);
+    var id = pageId;
+    op(function () { return pageOf(id) ? { op: 'page.remove', page: id } : null; });
+    renderSide();
   }
   function pageUpdate(change) {
     var id = pageId;
@@ -756,15 +867,22 @@
     var used = 0;
     tilesOf(p).forEach(function (x) { used += x.w * x.h; });
     ui.pgGrid.textContent = t('gridText', cols() + ' × ' + rows(), used, cols() * rows());
+    ui.pgDelT.textContent = pageSure ? t('sure') : t('delPage');
+    ui.pgDel.title = t('delPage');
+    ui.pgDel.classList.toggle('sure', pageSure);
   }
 
   // ───── свойства выбранной плитки ─────
+  // Кнопка-клавиши: действие keys или новая из списка (ещё без сочетания: пустое действие и значок «клавиши»).
+  function isKeysBtn(tl) { var d = tl.do || {}; return tl.type === 'button' && (d.kind === 'keys' || (d.kind === 'none' && !!tl.opt && tl.opt.icon === 'keys')); }
   function titleOf(tl) {
     if (tl.type === 'vol') return (tl.opt && tl.opt.target && tl.opt.target !== 'system') ? t('volApp') : t('volSys');
     if (tl.type === 'button') {
       var d = tl.do || {};
       if (d.kind === 'macro' || (tl.opt && tl.opt.icon === 'chain')) return t('chain');
       if (d.kind === 'pc' && d.name === 'timer') return t('timer');
+      if (d.kind === 'pc' && d.name === 'off') return t('pcOff');
+      if (isKeysBtn(tl)) return t('keys');
     }
     if (tl.type === 'folder') return t('folder');
     return t(tl.type);
@@ -774,6 +892,9 @@
       var d = tl.do || {};
       if (d.kind === 'macro' || (tl.opt && tl.opt.icon === 'chain')) return 'i-chain';
       if (d.kind === 'pc' && d.name === 'timer') return 'i-timer';
+      if (d.kind === 'pc' && d.name === 'off') return 'i-power';
+      if (d.kind !== 'app' && tl.opt && BTN_SYM[tl.opt.icon]) return BTN_SYM[tl.opt.icon];
+      if (d.kind === 'keys') return 'i-kbd';
       return 'i-btn';
     }
     return ICON[tl.type] || 'i-btn';
@@ -788,8 +909,11 @@
     var d = tl.do || {};
     switch (tl.type) {
       case 'button':
+        if (isChainBtn(tl)) { var n = stepsOf(d).length; return n ? t('tapChain', stepsN(n)) : t('tapChainEmpty'); }
         if (isHold(d)) return t('tapHold');
         if (d.kind === 'app') return t('tapApp');
+        if (d.kind === 'keys' && d.keys && d.keys.length) return t('tapKeys', keysText(d.keys));
+        if (d.kind === 'none' && !(tl.opt && tl.opt.icon === 'chain')) return isKeysBtn(tl) ? t('keysHint') : t('tapEmpty');
         return d.kind === 'none' ? t('tapNone') : t('tapAct');
       case 'folder': var p = pageOf(d.page); return t('tapFolder', p ? p.title : '');
       case 'vol': return tl.w === 1 && tl.h === 1 ? t('tapMute') : t('tapSlider');
@@ -841,8 +965,15 @@
 
     // Программа: кнопка (программа или пустая) и громкость (система или программа по имени)
     var d = tl.do || {};
-    var isProgBtn = tl.type === 'button' && (d.kind === 'app' || (d.kind === 'none' && !(tl.opt && tl.opt.icon === 'chain')));
+    var isProgBtn = tl.type === 'button' && !isKeysBtn(tl) && (d.kind === 'app' || (d.kind === 'none' && !(tl.opt && tl.opt.icon === 'chain')));
     if (isProgBtn || tl.type === 'vol') box.appendChild(programProp(tl));
+    // Клавиши — у кнопки-клавиш; значок — у настроенной кнопки без программы (у кнопки-программы — значок самой программы).
+    // У пустой кнопки значка нет: на телефоне она — «Добавить», а у новых «Клавиш» и «Цепочки» значок и есть их вид
+    // (смена значка превратила бы их в обычную пустую кнопку, и поле «Клавиши» пропало бы). У цепочки вместо значка — «Шаги»:
+    // её значок всегда «цепочка» (по нему редактор узнаёт цепочку, когда шагов не осталось).
+    if (isKeysBtn(tl)) box.appendChild(keysProp(tl));
+    if (isChainBtn(tl)) box.appendChild(stepsProp(tl));
+    else if (tl.type === 'button' && d.kind !== 'app' && (d.kind !== 'none' || (tl.opt && tl.opt.live))) box.appendChild(iconProp(tl));
 
     // Размер
     var ps = prop(t('size')), sg = h('div', 'seg2');
@@ -882,11 +1013,12 @@
     pg.appendChild(h('div', 'fld ro', isHold(d) || tl.type === 'obs.live' ? t('longHold') : t('longEdit')));
     box.appendChild(pg);
 
-    // Проверка — у кнопки-программы
-    if (tl.type === 'button' && d.kind === 'app') {
+    // Проверка — у кнопки-программы и у цепочки с программами (missing программа ставит и за пропавшую программу в шаге)
+    var chainApps = isChainBtn(tl) && stepsOf(d).some(function (s) { return s.kind === 'app'; });
+    if ((tl.type === 'button' && d.kind === 'app') || chainApps) {
       var rr = h('div', 'rrow'), rx = h('div', 'tx');
       rx.appendChild(h('div', 't1', t('check')));
-      rx.appendChild(h('div', 't2' + (tl.missing ? ' bad' : ''), tl.missing ? t('missing') : t('found')));
+      rx.appendChild(h('div', 't2' + (tl.missing ? ' bad' : ''), chainApps ? (tl.missing ? t('chainMissing') : t('chainFound')) : tl.missing ? t('missing') : t('found')));
       rr.appendChild(rx);
       box.appendChild(rr);
     }
@@ -900,6 +1032,282 @@
     wrap.appendChild(del);
     box.appendChild(wrap);
     box.appendChild(live);
+  }
+  // Клавиши: поле ловит нажатие на клавиатуре ПК (Ctrl, Alt, Shift — с ним вместе); Win перехватывает Windows, поэтому
+  // он — отдельной галочкой. Сочетание уходит сразу: действие keys {keys}. Проверку (до 4 клавиш, есть обычная) делает и программа.
+  function keysProp(tl) {
+    var p = prop(t('keys')), d = tl.do || {};
+    var f = keysField(d.kind === 'keys' && d.keys ? d.keys.slice() : [], 'tile-keys', function (keys) {
+      updateTile(tl.id, function (o) { o.do = { kind: 'keys', keys: keys }; if (!o.opt.icon) o.opt.icon = 'keys'; });
+    });
+    p.appendChild(f.inp);
+    p.appendChild(f.win);
+    return p;
+  }
+  // Поле сочетания (у «Клавиш» и у шага цепочки): id — поля, id + '-win' — галочки Win; done(keys) получает сочетание,
+  // уже проверенное так же, как в программе (есть обычная клавиша, всего не больше 4).
+  function keysField(cur, id, done) {
+    var inp = h('input', 'fld keys');
+    inp.id = id;
+    inp.readOnly = true; inp.autocomplete = 'off'; inp.spellcheck = false;
+    inp.value = keysText(cur);
+    inp.placeholder = t('keysHint');
+    inp.setAttribute('aria-label', t('keys'));
+    var win = h('label', 'chk'), cb = h('input');
+    cb.type = 'checkbox'; cb.id = id + '-win';
+    cb.checked = cur.indexOf('win') >= 0;
+    win.appendChild(cb); win.appendChild(h('span', '', t('keysWin')));
+    function save(keys) {
+      var main = keys.filter(function (k) { return MODS.indexOf(k) < 0; });
+      if (!main.length) { msg(t('keysNeed'), true); return; }
+      if (keys.length > 4) { msg(t('keysMax'), true); return; }
+      done(keys);
+    }
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.shiftKey) return;           // Tab — уйти с поля, как везде
+      e.preventDefault();
+      var combo = comboOf(e, cb.checked);
+      if (!combo && !isModKey(e)) {                                                   // клавиша, которую назначить нельзя (/, -, Backspace…)
+        msg(t('keysUnsupported'), true);
+        inp.value = keysText(cur);
+        return;
+      }
+      if (!combo) {                                                                   // пока зажаты только Ctrl, Alt, Shift
+        var l = [];
+        if (e.ctrlKey) l.push('ctrl'); if (e.altKey) l.push('alt'); if (e.shiftKey) l.push('shift'); if (cb.checked) l.push('win');
+        inp.value = l.length ? keysText(l) + ' + …' : keysText(cur);
+        return;
+      }
+      inp.value = keysText(combo);
+      cur = combo;
+      save(combo);
+      inp.blur();
+    });
+    inp.addEventListener('keyup', function () { if (document.activeElement === inp) inp.value = keysText(cur); });
+    inp.addEventListener('blur', function () { setTimeout(renderProps, 0); });
+    cb.addEventListener('change', function () {
+      cb.blur();                                                                      // иначе свойства не обновятся (поле в фокусе)
+      if (!cur.length) return;                                                        // сочетания ещё нет — Win добавится к нему
+      var rest = cur.filter(function (k) { return MODS.indexOf(k) < 0; });
+      var l = MODS.filter(function (k) { return k === 'win' ? cb.checked : cur.indexOf(k) >= 0; }).concat(rest);
+      cur = l;
+      save(l);
+    });
+    return { inp: inp, win: win };
+  }
+
+  // ───── цепочка: шаги по очереди ─────
+  // Кнопка-цепочка: do = {kind:'macro', steps:[…]}; без шагов — {kind:'none'} со значком «цепочка» (как новая из списка).
+  // Ограничения — как у программы (Remote.CheckDo с top:false): от 1 до 8 шагов; в шаге нельзя pc (выключение, сон, замок,
+  // таймер), folder и вложенную цепочку; остальное — те же проверки, что у кнопки (клавиши, программа из списка, сайт http/https
+  // до 300 знаков, звук, OBS, функции Пульса). Программа выполняет шаги с паузой 600 мс (RemoteActions.Run).
+  var MAX_STEPS = 8;
+  var STEP_KINDS = [['keys', 'keys'], ['app', 'program'], ['url', 'skSite'], ['sound', 'skSound'], ['obs', 'obs'], ['pulse', 'skPulse']];
+  // Имена действий без дополнительных полей (Remote.SoundNames без appvol, ObsNames без scene, PulseNames).
+  var STEP_NAMES = {
+    sound: ['mic', 'mute', 'volup', 'voldown', 'output', 'play', 'next', 'prev'],
+    obs: ['stream', 'record', 'clip'],
+    pulse: ['overlay', 'beforegame', 'freemem', 'powermax', 'record'],
+  };
+  var STEP_PFX = { sound: 'snd_', obs: 'obs_', pulse: 'pl_' };
+  var STEP_ICON = { keys: 'i-kbd', url: 'i-globe', sound: 'i-spk', obs: 'i-live', pulse: 'i-mark', app: 'i-monitor' };
+  // Открытый выбор «Добавить шаг»: у какой плитки, какой вид и недописанный адрес — переживает перерисовку свойств.
+  var chainAdd = { id: '', kind: '', url: '' };
+  var namesAsked = false;
+  function isChainBtn(tl) { var d = tl.do || {}; return tl.type === 'button' && (d.kind === 'macro' || (!!tl.opt && tl.opt.icon === 'chain')); }
+  function stepsOf(d) { return d && d.kind === 'macro' && Array.isArray(d.steps) ? clone(d.steps) : []; }
+  // «3 шага», «5 шагов», «1 step».
+  function stepsN(n) {
+    if (lang === 'en') return n + ' ' + (n === 1 ? t('step1') : t('step5'));
+    var a = n % 10, b = n % 100;
+    return n + ' ' + (a === 1 && b !== 11 ? t('step1') : a >= 2 && a <= 4 && (b < 12 || b > 14) ? t('step2') : t('step5'));
+  }
+  function has(k) { return S.ru[k] !== undefined; }
+  function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
+  function urlShort(u) {
+    try {
+      var x = new URL(u), s = x.host.replace(/^www\./, '') + (x.pathname === '/' ? '' : x.pathname);
+      return s.length > 40 ? s.slice(0, 39) + '…' : s;
+    } catch (e) { return String(u || ''); }
+  }
+  // Адрес шага: без схемы — https://; null — не подходит (та же проверка, что Remote.CheckDo: абсолютный http/https, до 300).
+  function stepUrl(v) {
+    v = String(v || '').trim();
+    if (!v) return null;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(v)) v = 'https://' + v;
+    if (v.length > 300) return null;
+    try { var x = new URL(v); return (x.protocol === 'http:' || x.protocol === 'https:') && x.hostname ? v : null; } catch (e) { return null; }
+  }
+  function stepText(s) {
+    s = s || {};
+    var nm = function (pfx) { return has(pfx + s.name) ? t(pfx + s.name) : String(s.name || ''); };
+    switch (s.kind) {
+      case 'keys': return t('stKeys', keysText(s.keys));
+      case 'app': return t('stApp', names[s.app] || s.app || '');
+      case 'url': return t('stUrl', urlShort(s.url));
+      case 'sound': return t('stSound', s.name === 'appvol' ? t('snd_appvol', s.app || '', s.level || 0) : nm('snd_'));
+      case 'obs': return t('stObs', s.name === 'scene' ? t('obs_scene', s.scene || '') : nm('obs_'));
+      case 'pulse': return t('stPulse', nm('pl_'));
+      case 'none': return t('stNone');
+      default: return String(s.kind || '?');
+    }
+  }
+  // Шаги уходят одной правкой tile.update; список берётся из плитки в момент отправки (правки идут по очереди).
+  function setSteps(o, steps) {
+    if (steps.length) { o.do = { kind: 'macro', steps: steps }; if (!o.opt.icon) o.opt.icon = 'chain'; }
+    else { o.do = { kind: 'none' }; o.opt.icon = 'chain'; }
+  }
+  function editSteps(id, fn) { updateTile(id, function (o) { var l = stepsOf(o.do); fn(l); setSteps(o, l); }); }
+  function addStep(id, step) {
+    var tl = tileOf(id);
+    if (tl && stepsOf(tl.do).length >= MAX_STEPS) { msg(t('stepsMax', MAX_STEPS), true); return; }
+    chainAdd = { id: id, kind: '', url: '' };
+    editSteps(id, function (l) { if (l.length < MAX_STEPS) l.push(step); });
+    renderProps();
+  }
+  // snap — шаг, каким он был при отрисовке: второй щелчок по уже сдвинутому списку (двойной щелчок по корзине) ничего не делает.
+  function sameStep(l, i, snap) { return i >= 0 && i < l.length && (snap === undefined || JSON.stringify(l[i]) === snap); }
+  function moveStep(id, i, dir, snap) {
+    editSteps(id, function (l) { var j = i + dir; if (sameStep(l, i, snap) && j >= 0 && j < l.length) { var x = l[i]; l[i] = l[j]; l[j] = x; } });
+  }
+  function dropStep(id, i, snap) { editSteps(id, function (l) { if (sameStep(l, i, snap)) l.splice(i, 1); }); }
+  function pickStep(id) { return function (item) { addStep(id, { kind: 'app', app: item.id }); }; }
+  // Имена программ в шагах: первая страница списка программ (остальные узнаются, когда их выбирают здесь же).
+  function askNames() {
+    if (namesAsked) return;
+    namesAsked = true;
+    cmd('apps', { q: '', group: '', skip: 0 }).then(function (v) {
+      ((v && v.items) || []).forEach(function (it) { names[it.id] = it.name; });
+      renderProps();
+    }, function () { namesAsked = false; });
+  }
+  function stepsProp(tl) {
+    var p = prop(t('steps')), id = tl.id, steps = stepsOf(tl.do);
+    p.id = 'tile-steps';
+    if (steps.some(function (s) { return s.kind === 'app' && !names[s.app]; })) askNames();
+    if (!steps.length) p.appendChild(h('p', 'note', t('stepsNone')));
+    else {
+      var list = h('ol', 'steps');
+      steps.forEach(function (s, i) {
+        var li = h('li', 'step'), txt = stepText(s), snap = JSON.stringify(s);
+        li.setAttribute('data-step', String(i));
+        li.title = txt;
+        li.appendChild(h('span', 'n', String(i + 1)));
+        li.appendChild(s.kind === 'app' && s.app ? appImg(s.app) : icon(s.kind === 'sound' && s.name === 'mic' ? 'i-mic' : STEP_ICON[s.kind] || 'i-btn'));
+        li.appendChild(h('span', 'tx', txt));
+        [['up', 'i-chev', 'stepUp', -1], ['down', 'i-chev', 'stepDown', 1], ['x', 'i-trash', 'stepDel', 0]].forEach(function (a) {
+          var b = btn(a[0]);
+          b.setAttribute('aria-label', t(a[2]));
+          b.title = t(a[2]);
+          b.appendChild(icon(a[1]));
+          b.disabled = (a[3] < 0 && i === 0) || (a[3] > 0 && i === steps.length - 1);
+          b.addEventListener('click', function () {
+            var row = li.querySelectorAll('button');
+            for (var k = 0; k < row.length; k++) row[k].disabled = true;      // до перерисовки строка больше не нажимается
+            if (a[3]) moveStep(id, i, a[3], snap); else dropStep(id, i, snap);
+          });
+          li.appendChild(b);
+        });
+        list.appendChild(li);
+      });
+      p.appendChild(list);
+    }
+    p.appendChild(h('p', 'note', t('stepsNote')));
+    if (steps.length >= MAX_STEPS) { p.appendChild(h('p', 'note ink', t('stepsMax', MAX_STEPS))); return p; }
+
+    // Добавить шаг: вид, потом его поле
+    var kind = chainAdd.id === id ? chainAdd.kind : '', add = h('div', 'sadd');
+    add.appendChild(h('span', 'lbl', t('stepAdd')));
+    var kinds = h('div', 'skinds');
+    kinds.setAttribute('role', 'group');
+    kinds.setAttribute('aria-label', t('stepAdd'));
+    STEP_KINDS.forEach(function (k) {
+      var b = btn(k[0] === kind ? 'on' : '', t(k[1]));
+      b.id = 'step-kind-' + k[0];
+      b.setAttribute('aria-pressed', k[0] === kind ? 'true' : 'false');
+      b.addEventListener('click', function () {
+        closePick();
+        chainAdd = { id: id, kind: k[0] === kind ? '' : k[0], url: '' };
+        renderProps();
+        // сразу к делу: сочетание ловится без лишнего щелчка, список программ открыт
+        if (chainAdd.kind === 'keys') { var ki = $('step-keys'); if (ki) ki.focus(); }
+        else if (chainAdd.kind === 'app') { var pb = $('step-app'), cur = tileOf(id); if (pb && cur) openPick(pb.parentNode, cur, pickStep(id)); }
+      });
+      kinds.appendChild(b);
+    });
+    add.appendChild(kinds);
+
+    if (kind === 'keys') {
+      var kf = keysField([], 'step-keys', function (keys) { addStep(id, { kind: 'keys', keys: keys }); });
+      add.appendChild(kf.inp);
+      add.appendChild(kf.win);
+    } else if (kind === 'app') {
+      var pw = h('div', 'pickw'), pf = btn('fld pick');
+      pf.id = 'step-app';
+      pf.appendChild(icon('i-monitor'));
+      pf.appendChild(h('span', 'nm', t('pickProgram')));
+      pf.appendChild(icon('i-chev', 'chev'));
+      pf.addEventListener('click', function () { if (pickOpen) closePick(); else openPick(pw, tl, pickStep(id)); });
+      pw.appendChild(pf);
+      add.appendChild(pw);
+    } else if (kind === 'url') {
+      var row = h('div', 'row'), ui2 = h('input', 'fld'), ub = btn('pbtn', t('urlAdd'));
+      ui2.id = 'step-url'; ui2.type = 'text'; ui2.inputMode = 'url';
+      ui2.maxLength = 300; ui2.autocomplete = 'off'; ui2.spellcheck = false;
+      ui2.placeholder = t('urlHint');
+      ui2.value = chainAdd.url || '';
+      ui2.setAttribute('aria-label', t('skSite'));
+      ub.id = 'step-url-add';
+      var addUrl = function () {
+        var u = stepUrl(ui2.value);
+        if (!u) { msg(t('urlBad'), true); ui2.focus(); return; }
+        ui2.blur();
+        addStep(id, { kind: 'url', url: u });
+      };
+      ui2.addEventListener('input', function () { chainAdd.url = ui2.value; });
+      ui2.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') addUrl();
+        else if (e.key === 'Escape') { chainAdd = { id: id, kind: '', url: '' }; ui2.blur(); }
+      });
+      // уход с поля — свойства догоняют раскладку; на «Добавить» — нет: иначе кнопка пропадёт до щелчка
+      ui2.addEventListener('blur', function (e) { if (e.relatedTarget !== ub) setTimeout(renderProps, 0); });
+      ub.addEventListener('click', addUrl);
+      row.appendChild(ui2);
+      row.appendChild(ub);
+      add.appendChild(row);
+    } else if (STEP_NAMES[kind]) {
+      var ob = h('div', 'optbox');
+      STEP_NAMES[kind].forEach(function (nm) {
+        var o = btn('opt');
+        o.setAttribute('data-step-name', nm);
+        o.appendChild(icon(kind === 'sound' && nm === 'mic' ? 'i-mic' : STEP_ICON[kind]));
+        o.appendChild(h('span', '', cap(t(STEP_PFX[kind] + nm))));
+        o.addEventListener('click', function () { addStep(id, { kind: kind, name: nm }); });
+        ob.appendChild(o);
+      });
+      add.appendChild(ob);
+    }
+    p.appendChild(add);
+    return p;
+  }
+  // Значок кнопки: opt.icon из списка BTN_ICONS (его же понимает плитка телефона).
+  function iconProp(tl) {
+    var p = prop(t('icon')), g = h('div', 'icons'), now = (tl.opt && tl.opt.icon) || '';
+    g.id = 'tile-icons';
+    g.setAttribute('role', 'group');
+    g.setAttribute('aria-label', t('icon'));
+    BTN_ICONS.forEach(function (x) {
+      var b = btn(x[0] === now ? 'on' : '');
+      b.setAttribute('data-icon', x[0]);
+      b.setAttribute('aria-pressed', x[0] === now ? 'true' : 'false');
+      b.setAttribute('aria-label', t('ic_' + x[0]));
+      b.title = t('ic_' + x[0]);
+      b.appendChild(icon(x[1]));
+      b.addEventListener('click', function () { if (x[0] !== now) updateTile(tl.id, function (o) { o.opt.icon = x[0]; }); });
+      g.appendChild(b);
+    });
+    p.appendChild(g);
+    return p;
   }
   function sizeFor(type, tl) {
     var ss = sizesOf(type);
@@ -955,6 +1363,7 @@
       if (f.dev !== dev || f.page !== pageId) return;
       var nm = typeof m.name === 'string' && m.name ? m.name : (names[m.id] || m.id);
       names[m.id] = nm;
+      if (f.step) { addStep(f.id, { kind: 'app', app: m.id }); return; }        // программа для шага цепочки
       updateTile(f.id, function (o) {
         var was = o.do && o.do.kind === 'app' ? names[o.do.app] : '';
         o.do = { kind: 'app', app: m.id };
@@ -963,7 +1372,8 @@
     });
   })();
   function closePick() { pickOpen = false; if (pickEl && pickEl.parentNode) pickEl.parentNode.removeChild(pickEl); pickEl = null; }
-  function openPick(holder, tl) {
+  // onPick — выбор для шага цепочки: программа уходит в него, а не в саму плитку.
+  function openPick(holder, tl, onPick) {
     closePick();
     pickOpen = true;
     var dd = h('div', 'drop'), fl = h('label', 'fld'), q = h('input'), opts = h('div', 'opts'), add = btn('opt add'), hint = h('p', 'note', t('inApp'));
@@ -980,16 +1390,17 @@
     hint.id = 'pick-hint';
     add.addEventListener('click', function () {
       var wv = window.chrome && window.chrome.webview;
-      if (wv && typeof wv.postMessage === 'function') { addFor = isVol ? null : { id: id, dev: dev, page: pageId }; wv.postMessage({ t: 'addApp' }); closePick(); }
+      if (wv && typeof wv.postMessage === 'function') { addFor = isVol ? null : { id: id, dev: dev, page: pageId, step: !!onPick }; wv.postMessage({ t: 'addApp' }); closePick(); }
       else hint.hidden = false;
     });
     dd.appendChild(add);
     dd.appendChild(hint);
     holder.appendChild(dd);
     pickEl = dd;
-    var id = tl.id, isVol = tl.type === 'vol';
+    var id = tl.id, isVol = !onPick && tl.type === 'vol';
     function choose2(item) {
       closePick();
+      if (onPick) { if (item) { names[item.id] = item.name; onPick(item); } return; }
       if (isVol) {
         updateTile(id, function (o) { o.opt.target = item ? item.name : 'system'; });
         return;
@@ -1018,7 +1429,7 @@
         }
         items.forEach(function (it) {
           names[it.id] = it.name;
-          var cur = isVol ? (tl.opt && tl.opt.target) === it.name : (tl.do && tl.do.app === it.id);
+          var cur = onPick ? false : isVol ? (tl.opt && tl.opt.target) === it.name : (tl.do && tl.do.app === it.id);
           var o = btn('opt' + (cur ? ' cur' : ''));
           o.setAttribute('data-app', it.id);
           o.appendChild(it.icon ? appImg(it.id) : icon('i-monitor'));
@@ -1039,7 +1450,7 @@
     q.focus();
   }
   document.addEventListener('pointerdown', function (e) {
-    if (pickEl && !pickEl.contains(e.target) && !(e.target.closest && e.target.closest('#tile-program'))) closePick();
+    if (pickEl && !pickEl.contains(e.target) && !(e.target.closest && e.target.closest('#tile-program, #step-app'))) closePick();
   });
 
   // ───── сборка ─────
@@ -1049,6 +1460,7 @@
     ui.empty = $('empty'); ui.emptyLbl = $('empty-lbl'); ui.emptyTxt = $('empty-txt'); ui.retry = $('empty-retry');
     ui.side = document.querySelector('.side');
     ui.pgTitle = $('pg-title'); ui.pgGame = $('pg-game'); ui.pgLand = $('pg-land'); ui.pgAuto = $('pg-auto'); ui.pgGrid = $('pg-grid');
+    ui.pgDel = $('pg-del'); ui.pgDelT = $('pg-del-t');
 
     ui.dev.addEventListener('change', function () { choose(ui.dev.value, false); });
     ui.find.addEventListener('input', renderLib);
@@ -1060,6 +1472,7 @@
     ui.pgGame.addEventListener('blur', saveGame);
     [ui.pgTitle, ui.pgGame].forEach(function (inp) { inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') inp.blur(); }); });
     ui.pgAuto.addEventListener('click', function () { pageUpdate(function (d) { d.landscapeAuto = true; }); });
+    ui.pgDel.addEventListener('click', askRemovePage);
 
     ui.hit.addEventListener('pointerdown', function (e) {
       var c = cellAt(e.clientX, e.clientY), tl = c && c.inside ? tileAt(c.x, c.y) : null;

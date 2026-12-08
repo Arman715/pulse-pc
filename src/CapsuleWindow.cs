@@ -45,7 +45,13 @@ public sealed class CapsuleWindow : Window
     private Point dragStart;
     private double dragLeft;
     private readonly HashSet<string> seen = new();
-    private DateTime popUntil;
+    private DateTime popUntil, browserPopAt = DateTime.MinValue;
+    private bool pollAgain;
+    private int fgPid;
+    private string fgExe;
+    // Свои списки программ, разобранные из настроек: разбираются заново, только когда строка настройки поменялась (не каждую секунду).
+    private string showOverRaw, hideInRaw;
+    private List<string> showOver, hideIn;
 
     public CapsuleWindow(PanelHost host)
     {
@@ -92,8 +98,20 @@ public sealed class CapsuleWindow : Window
         Restyle();
         Show();
         timer.Start();
+        PanelMedia.Changed += MediaChanged;
         Tick();
     }
+
+    /// <summary>
+    /// Плеер сам сообщил о перемене (пауза, игра, другой трек, другой плеер — событие GSMTC): перечитать сразу, а не ждать опроса.
+    /// Раньше состояние браузера обновлялось только опросом, и видео на паузе капсула ещё долго показывала как «играет».
+    /// Событие приходит из чужого потока; идущий опрос не дублируется — после него будет ещё один.
+    /// </summary>
+    private void MediaChanged() => Dispatcher.BeginInvoke(() =>
+    {
+        if (wasHidden || !Capsule.ShowMusic(host.Settings)) return;     // спрятана — ничего не опрашивает
+        if (pollingMusic) pollAgain = true; else PollMusic();
+    });
 
     /// <summary>Размер и цвета из настроек (стиль может смениться — цвета берутся заново).</summary>
     public void Restyle()
@@ -125,7 +143,14 @@ public sealed class CapsuleWindow : Window
         tick++;
         // Прячется, когда впереди игра или окно на весь монитор. Игра запущена, но свёрнута или впереди браузер (Alt+Tab) —
         // капсула видна: раньше она пропадала перед любым окном, пока игра работала в фоне.
-        bool hide = GameInFront() || (Capsule.HideFullscreen(host.Settings) && FullscreenForeground());
+        // Окно на весь экран прячет капсулу, только если оно на мониторе капсулы (п. 6 обновления 1.6.1). Свои списки —
+        // «Всегда показывать над» и «Прятать в» — сильнее этих правил.
+        string exe = ForegroundExe();
+        var st = host.Settings;
+        // Игра впереди — окно на весь экран уже ничего не решает (HideNow смотрит на него только без игры): не проверяется.
+        bool game = GameInFront(), hideFull = Capsule.HideFullscreen(st);
+        bool hide = Capsule.HideNow(game, !game && hideFull && FullscreenForeground(), hideFull,
+            exe, CachedApps(Capsule.KShowOver, ref showOverRaw, ref showOver), CachedApps(Capsule.KHideIn, ref hideInRaw, ref hideIn));
         if (hide)
         {
             if (IsVisible) { CloseCard(true); Hide(); }
@@ -163,6 +188,9 @@ public sealed class CapsuleWindow : Window
                 pollingMusic = false;
                 music = s;
                 if (s != null && s.Title != coverOf) { coverOf = s.Title; cover = Picture(art, 128); }
+                if (Exiting) return;                     // капсулу выключили, пока шёл опрос
+                if (pollAgain) { pollAgain = false; PollMusic(); }
+                else if (!wasHidden) Refresh();          // состояние плеера сразу на язычке; спрятана — не рисуется, как раньше
             });
         });
     }
@@ -208,7 +236,18 @@ public sealed class CapsuleWindow : Window
             lanes.Add(("steam:" + s.Name, (s.Done >> 22).ToString(), () => SteamView(s), () => look.Bar(s.Done / (double)s.Total, miniW - 30, 3)));
         if (music is { Status: 4 }) lanes.Add(("music", music.Title + "|" + (cover != null), MusicView, EqMini));
         foreach (var l in lanes)
-            if (seen.Add(l.Key == "music" ? "music:" + music?.Title : l.Key)) popUntil = now.AddSeconds(4);   // новое дело или трек — раскрыться на 4 с
+        {
+            if (!seen.Add(l.Key == "music" ? "music:" + music?.Title : l.Key)) continue;
+            // Новое дело — раскрыться на 4 с. Новый трек — по настройке «Выдвигать при новой песне»: из браузера (Shorts, YouTube)
+            // по умолчанию не чаще раза в 10 минут (п. 15 обновления 1.6.1).
+            if (l.Key == "music")
+            {
+                bool browser = PanelMedia.IsBrowser(music?.App);
+                if (!Capsule.MusicPops(Capsule.MusicPop(host.Settings), browser, now, browserPopAt)) continue;
+                if (browser) browserPopAt = now;
+            }
+            popUntil = now.AddSeconds(4);
+        }
 
         bool open = hover || notePops || now < popUntil;
         string key, sig; Func<UIElement> make;
@@ -771,7 +810,10 @@ public sealed class CapsuleWindow : Window
         return pid != 0 && pid == GameHooks.Pid && !IsIconic(fg);
     }
 
-    /// <summary>Окно на переднем плане закрывает весь свой монитор (игра в окне без рамки, видео на весь экран).</summary>
+    /// <summary>
+    /// Окно на переднем плане закрывает весь монитор капсулы (игра в окне без рамки, видео на весь экран). Окно на весь экран
+    /// на другом мониторе капсулу не прячет (п. 6 обновления 1.6.1: раньше прятало на всех мониторах).
+    /// </summary>
     private bool FullscreenForeground()
     {
         var fg = GetForegroundWindow();
@@ -780,9 +822,67 @@ public sealed class CapsuleWindow : Window
         GetClassName(fg, cls, cls.Capacity);
         if (cls.ToString() is "WorkerW" or "Progman" or "Shell_TrayWnd") return false;
         if (!GetWindowRect(fg, out var r)) return false;
+        var mon = MonitorFromWindow(fg, 2);
+        var capsuleMon = CapsuleMonitor();
+        if (mon != capsuleMon) return false;
         var mi = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        if (!GetMonitorInfo(MonitorFromWindow(fg, 2), ref mi)) return false;
-        return r.Left <= mi.Monitor.Left && r.Top <= mi.Monitor.Top && r.Right >= mi.Monitor.Right && r.Bottom >= mi.Monitor.Bottom;
+        if (!GetMonitorInfo(mon, ref mi)) return false;
+        return Capsule.FullscreenOnCapsuleMonitor(mon, capsuleMon, r.Left, r.Top, r.Right, r.Bottom, mi.Monitor.Left, mi.Monitor.Top, mi.Monitor.Right, mi.Monitor.Bottom);
+    }
+
+    /// <summary>Монитор капсулы — тот же выбор, что в <see cref="TargetScreen"/>: с мышью (если она переходит за мышью) или основной.</summary>
+    private IntPtr CapsuleMonitor()
+    {
+        const uint DefaultToPrimary = 1, DefaultToNearest = 2;
+        if (Capsule.Follow(host.Settings) && GetCursorPos(out var p)) return MonitorFromPoint(p, DefaultToNearest);
+        return MonitorFromPoint(new WinPoint(), DefaultToPrimary);      // (0, 0) всегда на основном мониторе
+    }
+
+    /// <summary>
+    /// Программа окна впереди (имя .exe строчными) — для своих списков; заодно запоминается последнее окно не Пульс ПК
+    /// (для «Добавить текущее окно» в разделе). Имя читается только при смене процесса впереди.
+    /// </summary>
+    private string ForegroundExe()
+    {
+        var fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return null;
+        GetWindowThreadProcessId(fg, out int pid);
+        if (pid == 0) return null;
+        if (pid != fgPid)
+        {
+            fgPid = pid;
+            fgExe = ProcessExe(pid);
+            if (pid != Environment.ProcessId && !string.IsNullOrEmpty(fgExe))
+            {
+                var cls = new StringBuilder(64);
+                GetClassName(fg, cls, cls.Capacity);
+                if (cls.ToString() is not ("WorkerW" or "Progman" or "Shell_TrayWnd") && !Capsule.ShellExe(fgExe)) Capsule.LastWindowExe = fgExe;
+            }
+        }
+        return fgExe;
+    }
+
+    /// <summary>Список программ из настройки key — тот же, что <see cref="Capsule.Apps"/>; разбирается заново, только если строка настройки сменилась.</summary>
+    private List<string> CachedApps(string key, ref string raw, ref List<string> list)
+    {
+        string now = host.Settings?.Get(key) ?? "";
+        if (list == null || !string.Equals(now, raw, StringComparison.Ordinal)) { raw = now; list = Capsule.Apps(host.Settings, key); }
+        return list;
+    }
+
+    private static string ProcessExe(int pid)
+    {
+        const uint QueryLimited = 0x1000;
+        IntPtr h = OpenProcess(QueryLimited, false, pid);
+        if (h == IntPtr.Zero) return null;
+        try
+        {
+            var sb = new StringBuilder(1024);
+            int len = sb.Capacity;
+            return QueryFullProcessImageName(h, 0, sb, ref len) ? Capsule.ExeName(sb.ToString(0, len)) : null;
+        }
+        catch { return null; }
+        finally { CloseHandle(h); }
     }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -794,6 +894,7 @@ public sealed class CapsuleWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        PanelMedia.Changed -= MediaChanged;
         Capsule.Lost(this);
         timer.Stop();
         leave.Stop();
@@ -815,6 +916,7 @@ public sealed class CapsuleWindow : Window
     private const long WsExTopmost = 0x8, WsExToolWindow = 0x80, WsExAppWindow = 0x40000, WsExNoActivate = 0x08000000;
 
     [StructLayout(LayoutKind.Sequential)] private struct WinRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct WinPoint { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo { public int Size; public WinRect Monitor, Work; public uint Flags; }
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
@@ -828,4 +930,9 @@ public sealed class CapsuleWindow : Window
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out WinRect r);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(WinPoint pt, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out WinPoint pt);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
 }

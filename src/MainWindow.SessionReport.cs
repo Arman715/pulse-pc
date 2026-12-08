@@ -306,6 +306,33 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// Полоса отметок и её подписи — под графиком кадров (как раньше) или, если его нет, под графиком нагрузки: ось времени у них
+    /// общая, поэтому отметки встают на те же места. Элементы переносятся между панелями, в разметке они остаются в блоке кадров.
+    /// </summary>
+    private void PlaceEventStrip(bool underFps)
+    {
+        if (SessChart.Parent is not Panel loadPanel) return;
+        Panel target = underFps ? SessFpsChartBlock : loadPanel;
+        if (ReferenceEquals(SessEventStrip.Parent, target)) return;
+        (SessEventStrip.Parent as Panel)?.Children.Remove(SessEventStrip);
+        (SessEventLegend.Parent as Panel)?.Children.Remove(SessEventLegend);
+        if (underFps)
+        {
+            // В блоке кадров они стояли последними: подпись графика, график, полоса, подписи.
+            SessFpsChartBlock.Children.Add(SessEventStrip);
+            SessFpsChartBlock.Children.Add(SessEventLegend);
+        }
+        else
+        {
+            // Сразу под графиком нагрузки — полоса, под подписями нагрузки — подписи отметок.
+            int at = loadPanel.Children.IndexOf(SessChart);
+            loadPanel.Children.Insert(at + 1, SessEventStrip);
+            int legendAt = Math.Min(at + 3, loadPanel.Children.Count);
+            loadPanel.Children.Insert(legendAt, SessEventLegend);
+        }
+    }
+
     private void ShowEvents(GameSession s)
     {
         // Скачки пинга — только там, где игра и правда обменивалась данными с сервером: в одиночной игре они ни на что не влияют.
@@ -315,8 +342,12 @@ public partial class MainWindow
         events = events.Where(e => e.Kind != "culprit" || (!SessionCulprits.PartOfSystem(e.Name) && !Minimized(e))).ToList();
         double total = Math.Max(1, (s.End - s.Start).TotalSeconds);
         double U(DateTime t) => Math.Clamp((t - s.Start).TotalSeconds / total, 0, 1);
-        bool strip = events.Count > 0 && SessFpsChartBlock.Visibility == Visibility.Visible;
-        bool dipsLeg = s.AvgFps > 0 && s.Dips is { Count: > 0 } && SessFpsChartBlock.Visibility == Visibility.Visible;
+        // Графика кадров нет (осторожный режим, FPS не записывался) — отметки рисуются под графиком нагрузки: раньше они были только
+        // в списке «Отметки на графиках», а на графиках их не было (п. 25 списка 1.6.1).
+        bool fpsChart = SessFpsChartBlock.Visibility == Visibility.Visible;
+        PlaceEventStrip(fpsChart);
+        bool strip = events.Count > 0;
+        bool dipsLeg = s.AvgFps > 0 && s.Dips is { Count: > 0 } && fpsChart;
         SessEventStrip.Visibility = strip ? Visibility.Visible : Visibility.Collapsed;
         SessEventLegend.Visibility = strip || dipsLeg ? Visibility.Visible : Visibility.Collapsed;
         SessEventStrip.SetItems(events.Select(e => new EventStrip.Item
