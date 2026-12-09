@@ -304,6 +304,18 @@ internal static partial class VendorBattery
             Read = (p, pid) => Razer(p, pid),
         },
 
+        // ───────── JBL Quantum 950 ─────────
+        // Приёмник 0ECB:2127 (Q950 и Q950X), протокол «HIDV3» из JBL QuantumENGINE: запрос — feature-отчёт 88 в коллекцию FF12,
+        // ответ — входной отчёт 86 той же коллекции. Только GET (команда 1): функция 35 — гарнитура на связи (бит 7), 0D — заряд
+        // (биты 0–6 — проценты, бит 7 — заряжается). Выключенную гарнитуру приёмник помнит с последним зарядом — поэтому сначала связь.
+        // Проверено 09.12.2026: 20 % и 100 % — как в QuantumENGINE; выключена — связь 00.
+        new Protocol
+        {
+            Id = "jbl-q950", Brand = "JBL", Vid = 0x0ECB, Page = 0xFF12, InLen = 64, FeatLen = 64,
+            Models = Ms(Headset, "Quantum 950", 0x2127), Tested = true,
+            Read = (p, _) => JblQ950(p),
+        },
+
         // ───────── Logitech G435 ─────────
         // Старый приёмник 0ACB: чтение — только через служебный режим приёмника (звук и микрофон пропадают на ~0,4 с). Поэтому вне игры —
         // только в тишине, в игре — лишь пока она загружается, и не чаще раза в 20 минут.
@@ -1412,6 +1424,48 @@ internal static partial class VendorBattery
         return Reading.Pct(state == 2 ? 100 : Math.Min(100, level * 10 + 5), state == 1, approx: true);
     }
 
+    // ───────── JBL HIDV3 ─────────
+
+    internal const ushort JblLink = 0x35, JblBattery = 0x0D;
+
+    /// <summary>GET функции: 88 | DD00 (напрямую) | команда 0001 | пакет 1 из 1 | длина 2 | номер функции (всё little-endian).</summary>
+    internal static byte[] JblGet(ushort feature) => new byte[] { 0x88, 0x00, 0xDD, 0x01, 0x00, 0x01, 0x00, 0x02, 0x00, (byte)feature, (byte)(feature >> 8) };
+
+    /// <summary>
+    /// Байт значения функции из ответа: 86 | DD00 | 0001 | 1 пакет | длина | состояние (2 байта, бит 15 — ошибка) | функция, длина, данные…
+    /// null — это не ответ на GET этой функции или устройство ответило ошибкой.
+    /// </summary>
+    internal static int? JblValue(byte[] r, ushort feature)
+    {
+        if (!Has(r, (0, 0x86), (1, 0x00), (2, 0xDD), (3, 0x01), (4, 0x00), (5, 0x01)) || r.Length < 11) return null;
+        if ((r[10] & 0x80) != 0) return null;
+        int end = Math.Min(r.Length, 9 + Le16(r, 7));
+        for (int pos = 11; pos + 4 <= end;)
+        {
+            int fid = Le16(r, pos), len = Le16(r, pos + 2);
+            pos += 4;
+            if (fid == feature && len >= 1 && pos < end) return r[pos];
+            pos += len;
+        }
+        return null;
+    }
+
+    /// <summary>Байт функции 0D → заряд: биты 0–6 — проценты, бит 7 — заряжается.</summary>
+    internal static Reading JblBatteryReading(int b) => Reading.Pct(b & 0x7F, (b & 0x80) != 0);
+
+    private static Reading JblQ950(Port p)
+    {
+        int? Get(ushort feature)
+        {
+            p.Flush();
+            if (!p.SetFeature(JblGet(feature))) return null;
+            return JblValue(p.Receive(x => JblValue(x, feature) != null, 800), feature);
+        }
+        var link = Get(JblLink);
+        if (link is not int l || (l & 0x80) == 0) return Reading.NoAnswer;   // гарнитура выключена или вне связи
+        return Get(JblBattery) is int b ? JblBatteryReading(b) : Reading.NoAnswer;
+    }
+
     // ───────── Razer: feature-отчёт 90 байт ─────────
 
     private static readonly Dictionary<int, byte> razerTxn = new();
@@ -1732,6 +1786,22 @@ internal static partial class VendorBattery
         yield return ("Razer: запрос 90 байт, класс 07, контрольная сумма", q.Length == 91 && q[7] == 0x07 && q[8] == 0x80 && q[89] == (0x02 ^ 0x07 ^ 0x80));
         yield return ("Razer: ответ 128 из 255, состояние «готово»", RazerReply(reply, 0x1F, 0x80) is { Status: 0x02, Value: 128 });
         yield return ("Razer: ответ на чужой запрос не принимается", RazerReply(reply, 0x3F, 0x80) == null);
+        {
+            // JBL Quantum 950 — настоящие ответы приёмника 0ECB:2127 (09.12.2026).
+            byte[] R(string hex) => hex.Split('-').Select(h => Convert.ToByte(h, 16)).ToArray();
+            var bat20 = R("86-00-DD-01-00-01-00-07-00-00-00-0D-00-01-00-14-00-00");
+            var linkOn = R("86-00-DD-01-00-01-00-07-00-00-00-35-00-01-00-80-00-00");
+            var linkOff = R("86-00-DD-01-00-01-00-07-00-00-00-35-00-01-00-00-00-00");
+            var notify = R("86-00-DD-01-00-01-00-08-00-00-00-00-00-02-00-87-0F-00");
+            yield return ("JBL: запрос GET функции 0D — 88 00 DD 01 00 01 00 02 00 0D 00",
+                          JblGet(0x0D).SequenceEqual(R("88-00-DD-01-00-01-00-02-00-0D-00")));
+            yield return ("JBL: заряд 0x14 → 20 %, не заряжается; 0xE4 → 100 %, заряжается",
+                          JblValue(bat20, 0x0D) == 0x14 && JblBatteryReading(0x14) is { Percent: 20, Charging: false } && JblBatteryReading(0xE4) is { Percent: 100, Charging: true });
+            yield return ("JBL: связь 80 — на связи, 00 — выключена; ответ другой функции — не наш",
+                          JblValue(linkOn, 0x35) == 0x80 && JblValue(linkOff, 0x35) == 0x00 && JblValue(bat20, 0x35) == null && JblValue(notify, 0x0D) == null);
+            var err = (byte[])bat20.Clone(); err[10] = 0x80;
+            yield return ("JBL: ответ с ошибкой (бит 15 состояния) — не заряд", JblValue(err, 0x0D) == null);
+        }
         {
             // Приёмник HyperSpeed с мышью (0x1F) и клавиатурой (0x9F) — замеры 09.12.2026: мышь 230, клавиатура 253 из 255.
             (Reading Main, Reading? Second) Slots(int mouse, int kbd, bool seen = false, bool known = false, int anyLow = -1)
