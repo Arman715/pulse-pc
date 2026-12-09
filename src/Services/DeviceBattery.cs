@@ -457,6 +457,7 @@ public static class DeviceBattery
             bool wireless = LooksWireless(product) || g.Any(d => d.Bluetooth);
             if (LightingName(product) && !mouse && !keyboard) continue;   // контроллер подсветки — ни заряда, ни «Предложить»
             if (BuiltInTouchpad(product, cols, wireless)) continue;       // тачпад ноутбука (I2C) — батареи у него нет
+            if (WiredKeyboard(product, keyboard, wireless)) continue;     // клавиатура ноутбука или проводная — батареи нет
             var kind = KindFromName(product);
             if (kind == DeviceKind.Other) kind = mouse && keyboard ? DeviceKind.Other : KindFromCollections(cols, product);
             bool candidate = wireless ? kind != DeviceKind.Other || mouse || keyboard || pad || phone
@@ -475,6 +476,14 @@ public static class DeviceBattery
     internal static bool BuiltInTouchpad(string product, IEnumerable<(ushort UsagePage, ushort Usage)> cols, bool wireless) =>
         (product ?? "").Contains("HIDI2C", StringComparison.OrdinalIgnoreCase)
         || (!wireless && cols.Any(c => c.UsagePage == 0x0D && c.Usage == 0x05));
+
+    /// <summary>
+    /// Клавиатура без признаков беспроводной (09.12.2026): по названию «клавиатура» и с коллекцией клавиатуры, не Bluetooth и без «wireless /
+    /// 2.4 / receiver» в названии — встроенная клавиатура ноутбука (1044:7A3A «USB-HID Keyboard») или проводная. Батареи нет — в
+    /// «Заряд не читается» она не нужна. Приёмник беспроводной клавиатуры называет себя иначе и остаётся.
+    /// </summary>
+    internal static bool WiredKeyboard(string product, bool keyboardCollection, bool wireless) =>
+        keyboardCollection && !wireless && KindFromName(product) == DeviceKind.Keyboard;
 
     /// <summary>VID:PID записи о марке («hid:03F0:028E», «hid-bt:…») или из Hw; null — не известен.</summary>
     public static string HwOf(DeviceCharge d)
@@ -599,7 +608,8 @@ public static class DeviceBattery
         if (Regex.IsMatch(n, @"headset|headphone|earbud|buds|airpods|наушник|гарнитур|hands-free|\bcloud\b|arctis|kraken|barracuda|nari|virtuoso|\bwh-|\bwf-"))
             return DeviceKind.Headset;
         if (Regex.IsMatch(n, @"mouse|мыш|pulsefire|deathadder|viper|basilisk|superlight|g502|g305|g703|g903|rival|aerox")) return DeviceKind.Mouse;
-        if (Regex.IsMatch(n, @"keyboard|клавиатур|alloy|huntsman|apex|k\d{2,3}\b")) return DeviceKind.Keyboard;
+        // Клавиатуры Razer называют себя коротко («DSV2 Pro» — DeathStalker V2 Pro) и показывают коллекцию мыши: без названия они «мышь».
+        if (Regex.IsMatch(n, @"keyboard|клавиатур|alloy|huntsman|apex|k\d{2,3}\b|deathstalker|\bdsv\d|blackwidow|\bbwv\d|ornata|cynosa")) return DeviceKind.Keyboard;
         if (LightingName(n)) return DeviceKind.Other;
         if (Regex.IsMatch(n, @"controller|gamepad|геймпад|джойстик|joystick|xbox|dualsense|dualshock|8bitdo|pro controller")) return DeviceKind.Gamepad;
         return DeviceKind.Other;
@@ -1709,6 +1719,13 @@ public static class DeviceBattery
               unk.Any(u => u.Hw == "1D57:FB61" && u.Kind == DeviceKind.Mouse) && unk.Any(u => u.Hw == "3434:0D10" && u.Kind == DeviceKind.Mouse)
               && unk.Any(u => u.Hw == "0C45:8009" && u.Kind == DeviceKind.Other)
               && !unk.Any(u => u.Hw is "258A:0049" or "03F0:028E" or "2F96:0100" or "1462:7D98"));
+        var laptopKbd = PickUnknown(new List<HidIface> { H(0x1044, 0x7A3A, 1, 6, "USB-HID Keyboard"), H(0x1044, 0x7A3A, 1, 2, "USB-HID Keyboard"), H(0x1044, 0x7A3A, 0xFF00, 1, "USB-HID Keyboard"),
+                                                         H(0x3151, 0x4002, 1, 6, "2.4G Wireless Keyboard"), H(0x3151, 0x4002, 0xFF00, 1, "2.4G Wireless Keyboard") }, new List<DeviceCharge>());
+        Check("клавиатура ноутбука (1044:7A3A, проводная) — не в «Заряд не читается»; приёмник беспроводной клавиатуры — да",
+              !laptopKbd.Any(u => u.Hw == "1044:7A3A") && laptopKbd.Any(u => u.Hw == "3151:4002"));
+        Check("Razer «DSV2 Pro» с коллекцией мыши — клавиатура; Basilisk — мышь",
+              KindFromCollections(new[] { ((ushort)1, (ushort)2), ((ushort)1, (ushort)6) }, "DSV2 Pro") == DeviceKind.Keyboard
+              && KindFromName("Razer DeathStalker V2 Pro") == DeviceKind.Keyboard && KindFromName("Razer Basilisk V3 Pro") == DeviceKind.Mouse);
         Check("тачпад ноутбука (HIDI2C, 04F3:3091) — не в «Заряд не читается»; беспроводной тачпад — да",
               !unk.Any(u => u.Hw is "04F3:3091" or "06CB:CE26") && unk.Any(u => u.Hw == "05AC:0265"));
         // Lunacy (отчёт из бота): приёмник мыши с кодом 3554:F53C — «Мышь Lunacy» с пояснением, даже без признаков беспроводного.
