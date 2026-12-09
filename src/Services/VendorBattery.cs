@@ -289,6 +289,7 @@ internal static partial class VendorBattery
     {
         quiet ??= AudioQuiet.IsQuiet;
         var res = new List<DeviceCharge>();
+        var seconds = new List<(Reading Value, string Key, string Hw)>();
         var done = new HashSet<string>();          // одно подключение — один протокол
         var unsupported = new HashSet<string>();   // VID:PID, у которых заряда нет (проводная модель): другие интерфейсы не спрашиваются
         foreach (var proto in Protocols)
@@ -355,6 +356,12 @@ internal static partial class VendorBattery
                     log?.Add($"{proto.Id} {hw}: {(reading.Percent is int p ? p + " %" + (reading.Charging == true ? ", заряжается" : "") : reading.Unsupported ? "заряда нет (проводная модель)" : reading.Asleep ? "не ответило" : "заряд не прочитан")}" +
                              (problem != null && reading.Percent == null ? $" ({problem})" : ""));
                 }
+                // Второе устройство на приёмнике Razer HyperSpeed (клавиатура рядом с мышью) — своей строкой.
+                if (proto.Id == "razer" && !skip)
+                {
+                    log?.Add($"razer {hw}: {LastSecondProbe}");
+                    if (TakeRazerSecond(iface.Pid) is Reading second) seconds.Add((second, key + ":2", hw));
+                }
                 if (reading.Unsupported) { unsupported.Add(hw); continue; }
 
                 if (reading.Percent != null)
@@ -394,7 +401,51 @@ internal static partial class VendorBattery
                     res.Add(Make(default, L.T("Устройство ответило, но заряд в ответе не указан.") + (proto.Tested ? "" : " " + UntestedSilent)));
             }
         }
-        return res;
+        return Tidy(res, seconds.Select(x => RazerSecondEntry(x.Value, x.Key, x.Hw)).ToList());
+    }
+
+    /// <summary>Название клавиатуры Razer, прочитанной по проводу или своим приёмником: так же называется она на чужом приёмнике.</summary>
+    private static string razerKeyboardName;
+
+    /// <summary>
+    /// Строка второго места приёмника Razer: заряд; не ответило — последний заряд полчаса, потом «не ответило». Название — то,
+    /// под которым клавиатура уже была видна по проводу (приёмник называет только себя, то есть мышь).
+    /// </summary>
+    private static DeviceCharge RazerSecondEntry(Reading r, string key, string hw)
+    {
+        string name = razerKeyboardName ?? DeviceBattery.FriendlyName(DeviceKind.Keyboard, "", "Razer");
+        DeviceCharge Make(Reading v, string note) => new()
+        {
+            Key = key, Name = name, Kind = DeviceKind.Keyboard, Percent = v.Percent, Charging = v.Percent != null ? v.Charging : null,
+            Source = L.F("протокол {0}", "Razer"), Hw = hw, Untested = true, Note = note,
+        };
+        if (r.Percent != null)
+        {
+            lock (lastGood) lastGood[key] = new Last(r, DateTime.Now);
+            return Make(r, UntestedNote);
+        }
+        Last last;
+        lock (lastGood) lastGood.TryGetValue(key, out last);
+        if (last != null && (DateTime.Now - last.At).TotalMinutes <= KeepAsleepMinutes)
+            return Make(last.Value, L.F("Устройство сейчас не отвечает (спит или выключено) — показан заряд {0} мин назад.", Math.Max(1, (int)(DateTime.Now - last.At).TotalMinutes)));
+        return Make(default, L.T("Устройство не ответило — наверное, спит или выключено. Включите его — заряд появится при следующем опросе."));
+    }
+
+    /// <summary>
+    /// Одно устройство — одна строка (09.12.2026). Мышь Razer по проводу и её же приёмник («не ответила»): остаётся строка с зарядом.
+    /// Клавиатура по проводу или своим приёмником и она же на месте 2 приёмника мыши: остаётся первая. Чистая функция, кроме
+    /// запоминания названия клавиатуры Razer.
+    /// </summary>
+    internal static List<DeviceCharge> Tidy(List<DeviceCharge> res, List<DeviceCharge> seconds)
+    {
+        var kbd = res.FirstOrDefault(d => d.Known && d.Kind == DeviceKind.Keyboard && d.Hw.StartsWith("1532:", StringComparison.Ordinal));
+        if (kbd != null)
+        {
+            razerKeyboardName = kbd.Name;
+            seconds.Clear();
+        }
+        var all = res.Concat(seconds).ToList();
+        return all.Where(d => d.Known || !all.Any(k => k.Known && k.Name == d.Name && k.Hw.Length >= 5 && d.Hw.Length >= 5 && k.Hw[..5] == d.Hw[..5])).ToList();
     }
 
     /// <summary>Заряд по напряжению не падает быстрее этого (проценты в час): гарнитуры и мыши садятся за много часов.</summary>

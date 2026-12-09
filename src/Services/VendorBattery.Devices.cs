@@ -1414,7 +1414,6 @@ internal static partial class VendorBattery
 
     // ───────── Razer: feature-отчёт 90 байт ─────────
 
-    private static readonly byte[] RazerTransactions = { 0x1F, 0x3F, 0xFF, 0x08, 0x9F };
     private static readonly Dictionary<int, byte> razerTxn = new();
 
     internal static byte[] RazerRequest(byte txn, byte cmd)
@@ -1440,38 +1439,107 @@ internal static partial class VendorBattery
 
     private static (int Status, int Value) RazerAsk(Port p, byte txn, byte cmd, int pid = 0)
     {
-        for (int attempt = 0; attempt < 8; attempt++)
+        // Synapse шлёт в тот же feature-отчёт кадры подсветки по многу раз в секунду: наш ответ виден недолго. Поэтому после
+        // отправки отчёт читается часто (раз в 3 мс) до 150 мс, а не одним чтением через паузу; и до 4 отправок.
+        for (int attempt = 0; attempt < 4; attempt++)
         {
             if (!p.SetFeature(RazerRequest(txn, cmd))) return (0xFF, 0);
-            Thread.Sleep(attempt == 0 ? RazerWait(pid) : 40);
-            for (int read = 0; read < 4; read++)
+            Thread.Sleep(attempt == 0 ? Math.Min(RazerWait(pid), 60) : 10);
+            // Второе место приёмника (клавиатура) отвечает через радио дольше — до 400 мс.
+            long until = Environment.TickCount64 + (RazerWait(pid) > 60 || (txn & 0x80) != 0 ? 500 : 150);
+            while (Environment.TickCount64 < until)
             {
                 var rep = RazerReply(p.GetFeature(0x00), txn, cmd);
-                if (rep == null) break;                    // ответ на чужой запрос (Synapse) — отправить снова
-                if (rep.Value.Status == 0x01) { Thread.Sleep(20); continue; }       // занято — перечитать
-                return rep.Value;
+                if (rep is { Status: not 0x01 } r) return r;  // 0x01 — занято, чужой ответ — null: читать дальше
+                Thread.Sleep(3);
             }
         }
         return (0xFF, 0);                                  // ответа так и не прочитали — это не «спит»
     }
 
+    /// <summary>
+    /// Второе место приёмника HyperSpeed (проверено на Basilisk V3 Pro + DeathStalker V2 Pro): один приёмник держит мышь
+    /// и клавиатуру, старший бит номера запроса выбирает устройство — 0x1F мышь, 0x9F клавиатура. Без проводной модели и без
+    /// приёмника с одним устройством (там 0x9F отвечает тем же устройством) второе место не показывается.
+    /// </summary>
+    internal const byte RazerSecondTxn = 0x9F;
+    /// <summary>Номера запросов к первому месту (старший бит снят) и к устройству, которое отвечает только на номер со старшим битом.</summary>
+    private static readonly byte[] RazerLowTxns = { 0x1F, 0x3F, 0x08 }, RazerHighTxns = { 0xFF, 0x9F };
+    /// <summary>У этого приёмника (PID) второе место уже было отдельным устройством.</summary>
+    private static readonly HashSet<int> razerSecondSeen = new();
+    /// <summary>Показание второго места после последнего опроса (забирает <see cref="TakeRazerSecond"/>).</summary>
+    private static readonly Dictionary<int, Reading> razerSecond = new();
+
+    /// <summary>Что ответило второе место при последнем опросе (журнал самопроверки).</summary>
+    internal static string LastSecondProbe { get; private set; } = "";
+
+    internal static Reading? TakeRazerSecond(int pid)
+    {
+        lock (razerTxn) { if (!razerSecond.Remove(pid, out var r)) return null; return r; }
+    }
+
     private static Reading Razer(Port p, int pid)
     {
-        byte[] order;
-        lock (razerTxn) order = razerTxn.TryGetValue(pid, out var known) ? new[] { known }.Concat(RazerTransactions.Where(t => t != known)).ToArray() : RazerTransactions;
-        bool asleep = false;
-        foreach (byte txn in order)
+        bool knownPid, secondSeen;
+        lock (razerTxn) { knownPid = razerTxn.TryGetValue(pid, out _); secondSeen = razerSecondSeen.Contains(pid); razerSecond.Remove(pid); }
+        var res = RazerSlots((txn, cmd) => RazerAsk(p, txn, cmd, pid), knownPid, secondSeen, out byte usedTxn, out bool second);
+        lock (razerTxn)
         {
-            var (status, value) = RazerAsk(p, txn, 0x80, pid);
-            if (status == 0x02)
-            {
-                lock (razerTxn) razerTxn[pid] = txn;
-                var (cs, cv) = RazerAsk(p, txn, 0x84, pid);
-                return Reading.Pct((value * 100 + 127) / 255, cs == 0x02 ? cv == 1 : null);
-            }
-            if (status == 0x04) asleep = true;
+            if (res.Main.Percent != null) razerTxn[pid] = usedTxn;
+            if (second) razerSecondSeen.Add(pid);
+            if (res.Second is Reading s) razerSecond[pid] = s;
         }
-        return asleep ? Reading.NoAnswer : Reading.None;         // все ответили «не поддерживается» — проводная модель
+        return res.Main;
+    }
+
+    /// <summary>
+    /// Заряд Razer по местам приёмника (чистая функция; ask — запрос класса 07). Первое место — номерами без старшего бита: первый
+    /// ответ «готово» — заряд, «не на связи» (04) — устройство спит, и тогда номера со старшим битом его не заменяют (иначе мышью
+    /// показывалась бы клавиатура со второго места, жалоба 09.12.2026). Номерами со старшим битом спрашивается только устройство,
+    /// которое на первые не ответило вовсе. Ни одного ответа (Synapse занимает тот же отчёт кадрами подсветки) — «не ответило»,
+    /// если заряд у этой модели уже читался, а не «проводная модель»: иначе мышь пропадала из списка.
+    /// </summary>
+    internal static (Reading Main, Reading? Second) RazerSlots(Func<byte, byte, (int Status, int Value)> ask, bool knownPid, bool secondSeen, out byte usedTxn, out bool second)
+    {
+        usedTxn = 0; second = false;
+        Reading Read(byte txn, int value)
+        {
+            var (cs, cv) = ask(txn, 0x84);
+            return Reading.Pct((value * 100 + 127) / 255, cs == 0x02 ? cv == 1 : null);
+        }
+        int lowStatus = 0xFF, lowValue = 0;
+        byte lowTxn = 0;
+        foreach (byte t in RazerLowTxns)
+        {
+            var (st, v) = ask(t, 0x80);
+            if (st is 0x02 or 0x04) { lowStatus = st; lowValue = v; lowTxn = t; break; }
+            if (st != 0xFF) lowStatus = lowStatus == 0xFF ? st : lowStatus;      // «не поддерживается» — пробуем дальше
+        }
+        Reading main;
+        if (lowStatus == 0x02) { main = Read(lowTxn, lowValue); usedTxn = lowTxn; }
+        else if (lowStatus == 0x04) main = Reading.NoAnswer;
+        else
+        {
+            bool any = false, asleep = false;
+            foreach (byte t in RazerHighTxns)
+            {
+                var (st, v) = ask(t, 0x80);
+                if (st == 0x02) { usedTxn = t; return (Read(t, v), null); }
+                any |= st != 0xFF; asleep |= st == 0x04;
+            }
+            // Все ответили «не поддерживается» — проводная модель; ответа не прочитали вовсе — «не ответило», если заряд уже читался.
+            return (asleep || (!any && knownPid) ? Reading.NoAnswer : Reading.None, null);
+        }
+        // Второе место: только у приёмника, который ответил на первое место.
+        var (s2, v2) = ask(RazerSecondTxn, 0x80);
+        LastSecondProbe = $"второе место: состояние {s2:X2}, значение {v2} (первое {lowStatus:X2}, {lowValue})";
+        if (s2 == 0x02 && (secondSeen || lowStatus == 0x04 || Math.Abs(v2 - lowValue) >= 3))
+        {
+            second = true;
+            return (main, Read(RazerSecondTxn, v2));
+        }
+        if (secondSeen && s2 is 0x04 or 0xFF) return (main, Reading.NoAnswer);   // спит или ответ перебил Synapse — последний заряд
+        return (main, null);
     }
 
     // ───────── Logitech G435 ─────────
@@ -1664,6 +1732,31 @@ internal static partial class VendorBattery
         yield return ("Razer: запрос 90 байт, класс 07, контрольная сумма", q.Length == 91 && q[7] == 0x07 && q[8] == 0x80 && q[89] == (0x02 ^ 0x07 ^ 0x80));
         yield return ("Razer: ответ 128 из 255, состояние «готово»", RazerReply(reply, 0x1F, 0x80) is { Status: 0x02, Value: 128 });
         yield return ("Razer: ответ на чужой запрос не принимается", RazerReply(reply, 0x3F, 0x80) == null);
+        {
+            // Приёмник HyperSpeed с мышью (0x1F) и клавиатурой (0x9F) — замеры 09.12.2026: мышь 230, клавиатура 253 из 255.
+            (Reading Main, Reading? Second) Slots(int mouse, int kbd, bool seen = false, bool known = false, int anyLow = -1)
+                => RazerSlots((t, c) => anyLow >= 0 ? (anyLow, 0) : c == 0x84 ? (0x02, 0) : (t & 0x80) == 0 ? (mouse < 0 ? (0x04, 0) : (0x02, mouse))
+                                                                  : kbd < 0 ? (0x04, 0) : (0x02, kbd), known, seen, out _, out _);
+            var both = Slots(230, 253);
+            yield return ("Razer HyperSpeed: мышь 90 % и клавиатура 99 % на одном приёмнике", both.Main.Percent == 90 && both.Second?.Percent == 99);
+            var off = Slots(-1, 253);
+            yield return ("Razer HyperSpeed: мышь выключена — «не ответила», клавиатура не выдаётся за мышь", off.Main.Asleep && off.Second?.Percent == 99);
+            yield return ("Razer: одно устройство отвечает на оба номера одним зарядом — второго устройства нет", Slots(230, 230).Second == null && Slots(230, 231).Second == null);
+            yield return ("Razer: второе место уже было — показывается и при равном заряде, спит — «не ответило»",
+                          Slots(230, 230, seen: true).Second?.Percent == 90 && Slots(230, -1, seen: true).Second is { Asleep: true });
+            yield return ("Razer: ответа нет вовсе (Synapse занял отчёт) — «не ответило», если заряд уже читался; иначе — без заряда",
+                          Slots(0, 0, known: true, anyLow: 0xFF).Main.Asleep && !Slots(0, 0, anyLow: 0xFF).Main.Asleep && Slots(0, 0, anyLow: 0xFF).Main.Unsupported);
+            var tidy = Tidy(new List<DeviceCharge>
+            {
+                new() { Key = "hid:1532:00AA", Name = "Мышь Razer Basilisk V3 Pro", Kind = DeviceKind.Mouse, Percent = 87, Hw = "1532:00AA" },
+                new() { Key = "hid:1532:00AB", Name = "Мышь Razer Basilisk V3 Pro", Kind = DeviceKind.Mouse, Hw = "1532:00AB" },
+                new() { Key = "hid:1532:0292", Name = "Клавиатура Razer DSV2 Pro", Kind = DeviceKind.Keyboard, Percent = 100, Hw = "1532:0292" },
+            }, new List<DeviceCharge> { new() { Key = "hid:1532:00AB:2", Name = "Клавиатура Razer", Kind = DeviceKind.Keyboard, Percent = 99, Hw = "1532:00AB" } });
+            yield return ("Razer: мышь по проводу и её приёмник, клавиатура по проводу и на приёмнике мыши — по одной строке",
+                          tidy.Count == 2 && tidy.All(d => d.Known) && tidy.Any(d => d.Hw == "1532:00AA") && tidy.Any(d => d.Hw == "1532:0292"));
+            yield return ("Razer: «не поддерживается» на первом месте — спрашиваются номера со старшим битом (старые модели)",
+                          RazerSlots((t, c) => (t & 0x80) == 0 ? (0x05, 0) : (0x02, 255), false, false, out byte used, out _).Main.Percent == 100 && used == 0xFF);
+        }
 
         // По HeadsetControl
         yield return ("GameBuds: левый 80 %, правый 60 % вне кейса → 60 %; оба в кейсе — не на связи",
