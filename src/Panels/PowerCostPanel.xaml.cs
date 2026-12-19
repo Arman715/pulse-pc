@@ -368,7 +368,8 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
                 g.CpuMeasured && g.CpuSensorShare >= 0.99
                     ? new PartRow(L.T("Процессор"), L.T("средняя по датчику MSI Afterburner или HWiNFO"), g.CpuW, L.T("измерено"), ink2, false)
                 : g.CpuMeasured
-                    ? new PartRow(L.T("Процессор"), L.F("по датчику {0:0} % времени, остальное — по его прошлым замерам", g.CpuSensorShare * 100), g.CpuW,
+                    ? new PartRow(L.T("Процессор"), (r.CpuCalibrated ? L.F("по датчику {0:0} % времени, остальное — по его прошлым замерам", g.CpuSensorShare * 100)
+                                                   : L.F("по датчику {0:0} % времени, остальное — паспорт × загрузка", g.CpuSensorShare * 100)), g.CpuW,
                                   g.CpuSensorShare >= 0.5 ? L.T("измерено") : L.T("оценка"), ink2, g.CpuSensorShare < 0.5)
                 : r.CpuCalibrated
                     ? new PartRow(L.T("Процессор"), L.F("по прошлым замерам датчика при загрузке {0:0} %", g.CpuLoad), g.CpuW, L.T("оценка"), ink2, true)
@@ -411,8 +412,10 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
                 ? L.F("Материнская плата, память, диски и вентиляторы — около 50 Вт. Потери в блоке питания {0} Вт — по его обычному КПД при такой нагрузке: в простое теряется больше, чем в игре. Это тоже оценка.", r.PsuW)
                 : L.T("Материнская плата, память, диски и вентиляторы — около 50 Вт; ещё около 10 % теряется в блоке питания. Это тоже оценка.");
         string cpu = ShortCpu(r.CpuName);
-        HowCpu.Text = r.CpuCalibrated || g.CpuMeasured || i.CpuMeasured
+        HowCpu.Text = r.CpuCalibrated
             ? L.T("Процессор — по его датчику: мощность берётся из MSI Afterburner или HWiNFO, пока один из них запущен. В строках по играм и там, где датчика не было, — расход по этим замерам при той же загрузке.")
+            : g.CpuMeasured || i.CpuMeasured
+            ? L.F("Процессор — по его датчику: мощность берётся из MSI Afterburner или HWiNFO, пока один из них запущен. Замеров пока мало, поэтому в строках по играм и там, где датчика не было, — паспортная мощность {0} Вт × загрузка.", r.Tdp)
             : r.TdpKnown
             ? cpu.Length > 0
                 ? L.F("Процессор — оценка: паспортная мощность {0} — {1} Вт, умноженная на его среднюю загрузку. Под нагрузкой настоящий расход бывает и больше, и меньше.", cpu, r.Tdp)

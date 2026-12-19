@@ -510,14 +510,17 @@ public static class PowerCost
         r.CpuCalibrated = true;
     }
 
-    /// <summary>Процессор в режиме: минута с датчиком — его замер, без датчика — оценка по её загрузке. Датчика не было — не трогаем.</summary>
+    /// <summary>
+    /// Процессор в режиме: минута с датчиком — его замер, без датчика — оценка по её загрузке (нет и загрузки — по средней загрузке режима).
+    /// Датчика не было — не трогаем.
+    /// </summary>
     private static void Blend(PowerMode p, IEnumerable<FanMinute> mins, PowerReport r)
     {
         double sum = 0; int n = 0, sensed = 0;
         foreach (var m in mins)
         {
             if (!float.IsNaN(m.CpuW)) { sum += m.CpuW; n++; sensed++; }
-            else if (!float.IsNaN(m.Cpu)) { sum += r.CpuEstimate(m.Cpu); n++; }
+            else { sum += r.CpuEstimate(float.IsNaN(m.Cpu) ? p.CpuLoad : m.Cpu); n++; }
         }
         if (sensed == 0) return;
         p.CpuSensorW = sum / n;
