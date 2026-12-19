@@ -21,6 +21,12 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
     private PanelHost host;
     private PowerReport report;
     private bool loading;
+    /// <summary>Расчёт идёт в фоне; again — за это время его попросили снова (сохранили тариф), посчитать ещё раз.</summary>
+    private bool recalcBusy, recalcAgain;
+    private int ticks;
+    private DateTime recalcAt = DateTime.MinValue;
+    /// <summary>Сводка пересчитывается раз в минуту (30 тактов по 2 с): статистика пополняется поминутно.</summary>
+    private const int RecalcTicks = 30;
 
     public PowerCostPanel()
     {
@@ -31,8 +37,9 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         // Единицы в разметке заданы по-русски; по-английски деньги — без знака валюты (тариф вписывает сам пользователь).
         NowGpu.Unit = NowCpu.Unit = NowRest.Unit = NowTotal.Unit = L.T("Вт");
         DayMain.Unit = WeekMain.Unit = MonthMain.Unit = L.T("кВт·ч");
-        tick.Tick += (_, _) => RefreshNow();
-        IsVisibleChanged += (_, _) => { if (IsVisible && host != null) { tick.Start(); RefreshNow(); } else tick.Stop(); };
+        tick.Tick += (_, _) => { RefreshNow(); if (++ticks % RecalcTicks == 0) Recalc(); };
+        // Окно вернули из трея (там оно скрыто, а не закрыто): сводка за время в трее устарела — пересчитать.
+        IsVisibleChanged += (_, _) => { if (IsVisible && host != null) { tick.Start(); RefreshNow(); RecalcIfStale(); } else tick.Stop(); };
     }
 
     public void Attach(PanelHost h)
@@ -48,7 +55,7 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
     {
         if (host == null) return;
         LoadSaved();
-        Recalc();
+        RecalcIfStale();
         if (IsVisible) tick.Start();
     }
 
@@ -273,15 +280,31 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
     }
 
     // ================================================================== расчёт
+    /// <summary>Раздел открыли или окно вернули из трея: пересчитать, если не считали только что (оба события приходят разом).</summary>
+    private void RecalcIfStale()
+    {
+        if (recalcBusy || (DateTime.Now - recalcAt).TotalSeconds < 5) return;
+        Recalc();
+    }
+
     private void Recalc()
     {
         if (host == null) return;
+        if (recalcBusy) { recalcAgain = true; return; }
+        recalcBusy = true;
+        recalcAt = DateTime.Now;
+        ticks = 0;
         var h = host;
         Task.Run(() =>
         {
-            PowerReport r;
-            try { r = PowerCost.Current(h); } catch { return; }
-            h.Ui(() => Show(r));
+            PowerReport r = null;
+            try { r = PowerCost.Current(h); } catch { }
+            h.Ui(() =>
+            {
+                recalcBusy = false;
+                if (r != null) Show(r);
+                if (recalcAgain) { recalcAgain = false; Recalc(); }
+            });
         });
     }
 
@@ -342,13 +365,21 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
             var list = new List<PartRow>
             {
                 new(L.T("Видеокарта"), r.Games.Count > 0 ? L.T("средняя за игры по записанным сессиям") : L.T("средняя за минуты игры"), g.GpuW, L.T("измерено"), acc, false),
-                new(L.T("Процессор"), L.F("{0} Вт по паспорту × загрузка {1:0} %", r.Tdp, g.CpuLoad)
+                g.CpuMeasured && g.CpuSensorShare >= 0.99
+                    ? new PartRow(L.T("Процессор"), L.T("средняя по датчику MSI Afterburner или HWiNFO"), g.CpuW, L.T("измерено"), ink2, false)
+                : g.CpuMeasured
+                    ? new PartRow(L.T("Процессор"), (r.CpuCalibrated ? L.F("по датчику {0:0} % времени, остальное — по его прошлым замерам", g.CpuSensorShare * 100)
+                                                   : L.F("по датчику {0:0} % времени, остальное — паспорт × загрузка", g.CpuSensorShare * 100)), g.CpuW,
+                                  g.CpuSensorShare >= 0.5 ? L.T("измерено") : L.T("оценка"), ink2, g.CpuSensorShare < 0.5)
+                : r.CpuCalibrated
+                    ? new PartRow(L.T("Процессор"), L.F("по прошлым замерам датчика при загрузке {0:0} %", g.CpuLoad), g.CpuW, L.T("оценка"), ink2, true)
+                    : new PartRow(L.T("Процессор"), L.F("{0} Вт по паспорту × загрузка {1:0} %", r.Tdp, g.CpuLoad)
                                       + (g.LoadMeasured ? "" : " " + L.T("(принято, нет записей)")) + (r.TdpKnown ? "" : L.T("; модель не узнана")),
-                    g.CpuW, L.T("оценка"), ink2, true),
+                        g.CpuW, L.T("оценка"), ink2, true),
                 // У ноутбука постоянная часть — около 15 Вт (PowerCost.LaptopBaseW), а потери — в адаптере питания.
                 IsLaptop() ? new PartRow(L.T("Плата, память, SSD, экран ноутбука"), L.T("около 15 Вт"), g.BaseW, L.T("оценка"), ink3, true)
                            : new PartRow(L.T("Плата, память, диски, вентиляторы"), L.T("обычно 40–60 Вт"), g.BaseW, L.T("оценка"), ink3, true),
-                new(IsLaptop() ? L.T("Потери в адаптере питания") : L.T("Потери в блоке питания"), L.T("около 10 % от всего остального"), g.LossW, L.T("оценка"), strong, true),
+                new(IsLaptop() ? L.T("Потери в адаптере питания") : L.T("Потери в блоке питания"), LossNote(g, r), g.LossW, L.T("оценка"), strong, true),
             };
             if (g.MonitorW > 0) list.Add(new(L.T("Монитор"), L.T("по вашим данным"), g.MonitorW, L.T("вписано вами"), ToolsInk.Mix(ink3, acc, 0.4), false));
             Bar.SetParts(list.Select(p => new PartsStack.Part(p.W, p.Color, p.Estimate)));
@@ -375,15 +406,23 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         GamesNote.Visibility = r.HasTariff && r.Games.All(c => !double.IsNaN(c.GpuW)) ? Visibility.Collapsed : Visibility.Visible;
 
         // ---- как считается
+        // Постоянная часть и потери: при указанном блоке питания потери — по его КПД, а не 10 %.
+        if (!IsLaptop())
+            HowBase.Text = r.PsuW > 0
+                ? L.F("Материнская плата, память, диски и вентиляторы — около 50 Вт. Потери в блоке питания {0} Вт — по его обычному КПД при такой нагрузке: в простое теряется больше, чем в игре. Это тоже оценка.", r.PsuW)
+                : L.T("Материнская плата, память, диски и вентиляторы — около 50 Вт; ещё около 10 % теряется в блоке питания. Это тоже оценка.");
         string cpu = ShortCpu(r.CpuName);
-        HowCpu.Text = r.TdpKnown
+        HowCpu.Text = r.CpuCalibrated
+            ? L.T("Процессор — по его датчику: мощность берётся из MSI Afterburner или HWiNFO, пока один из них запущен. В строках по играм и там, где датчика не было, — расход по этим замерам при той же загрузке.")
+            : g.CpuMeasured || i.CpuMeasured
+            ? L.F("Процессор — по его датчику: мощность берётся из MSI Afterburner или HWiNFO, пока один из них запущен. Замеров пока мало, поэтому в строках по играм и там, где датчика не было, — паспортная мощность {0} Вт × загрузка.", r.Tdp)
+            : r.TdpKnown
             ? cpu.Length > 0
                 ? L.F("Процессор — оценка: паспортная мощность {0} — {1} Вт, умноженная на его среднюю загрузку. Под нагрузкой настоящий расход бывает и больше, и меньше.", cpu, r.Tdp)
                 : L.F("Процессор — оценка: паспортная мощность {0} Вт, умноженная на его среднюю загрузку. Под нагрузкой настоящий расход бывает и больше, и меньше.", r.Tdp)
             : cpu.Length > 0
                 ? L.F("Процессор — оценка: модель «{0}» программа не знает, поэтому взято {1} Вт, как у обычного настольного процессора, и умножено на среднюю загрузку.", cpu, r.Tdp)
                 : L.F("Процессор — оценка: модель программа не знает, поэтому взято {0} Вт, как у обычного настольного процессора, и умножено на среднюю загрузку.", r.Tdp);
-        NowCpuCaption.Text = L.T("процессор · оценка");
         RefreshNow();
     }
 
@@ -463,6 +502,12 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
         rub.Text = r.HasTariff && !double.IsNaN(p.KwhPerDay) ? Money(p.RubPerDay * 30) : "—";
     }
 
+    /// <summary>Подпись потерь: при указанном блоке питания — его КПД при этой нагрузке, иначе «около 10 %».</summary>
+    private static string LossNote(PowerMode p, PowerReport r) =>
+        r.PsuW > 0 && p.DcW > 0 && !double.IsNaN(p.LossW)
+            ? L.F("блок {0} Вт, КПД около {1:0} % при такой нагрузке", r.PsuW, 100 * p.DcW / (p.DcW + p.LossW))
+            : L.T("около 10 % от всего остального");
+
     private static string Hours(double h) => h <= 0 || double.IsNaN(h) ? L.T("0 мин") : Fmt.Duration(TimeSpan.FromHours(h));
 
     /// <summary>«12th Gen Intel(R) Core(TM) i5-12400F» → «Intel Core i5-12400F».</summary>
@@ -475,15 +520,19 @@ public partial class PowerCostPanel : UserControl, ISystemPanel
     private void RefreshNow()
     {
         if (host == null || report == null) return;
-        var p = PowerCost.Now(host.Live(), report.Tdp, report.MonitorW);
+        var p = PowerCost.Now(host.Live(), report.CpuFloorW, report.CpuWPerLoad, report.MonitorW, report.PsuW, Afterburner.CpuPowerW());
         NowGpu.Value = p.GpuW;
         NowCpu.Value = p.CpuW;
         NowRest.Value = double.IsNaN(p.LossW) ? p.BaseW : p.BaseW + p.LossW + p.MonitorW;
         NowTotal.Value = p.TotalW;
         NowTotal.Prefix = double.IsNaN(p.TotalW) ? "" : "≈ ";
+        NowCpuCaption.Text = p.CpuMeasured ? L.T("процессор · датчик") : L.T("процессор · оценка");
         NowNote.Text = double.IsNaN(p.GpuW)
             ? L.T("Видеокарта сейчас не сообщает потребление, поэтому общий расход не посчитан.")
-            : double.IsNaN(p.CpuLoad) ? "" : L.F("Процессор загружен на {0:0} %: {1} Вт × {0:0} % ≈ {2:0} Вт.", p.CpuLoad, report.Tdp, p.CpuW);
+            : p.CpuMeasured ? (double.IsNaN(p.CpuLoad) ? L.F("Процессор по датчику: {0:0} Вт.", p.CpuW) : L.F("Процессор по датчику: {0:0} Вт при загрузке {1:0} %.", p.CpuW, p.CpuLoad))
+            : double.IsNaN(p.CpuLoad) ? ""
+            : report.CpuCalibrated ? L.F("Процессор загружен на {0:0} %: по прошлым замерам датчика это ≈ {1:0} Вт.", p.CpuLoad, p.CpuW)
+            : L.F("Процессор загружен на {0:0} %: {1} Вт × {0:0} % ≈ {2:0} Вт.", p.CpuLoad, report.Tdp, p.CpuW);
         NowNote.Visibility = NowNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 

@@ -1,0 +1,14 @@
+{
+  "средняя по датчику MSI Afterburner или HWiNFO": "average from the MSI Afterburner or HWiNFO sensor",
+  "блок {0} Вт, КПД около {1:0} % при такой нагрузке": "{0} W power supply, about {1:0}% efficient at this load",
+  "процессор · датчик": "CPU · sensor",
+  "Процессор по датчику: {0:0} Вт при загрузке {1:0} %.": "CPU sensor: {0:0} W at {1:0}% load.",
+  "Материнская плата, память, диски и вентиляторы — около 50 Вт. Потери в блоке питания {0} Вт — по его обычному КПД при такой нагрузке: в простое теряется больше, чем в игре. Это тоже оценка.": "Motherboard, RAM, drives, and fans: about 50 W. Losses in the {0} W power supply follow its typical efficiency at this load: more is lost at idle than in games. This is an estimate too.",
+  "Процессор — по его датчику: мощность берётся из MSI Afterburner или HWiNFO, пока один из них запущен. В строках по играм и там, где датчика не было, — расход по этим замерам при той же загрузке.": "CPU: from its sensor, via MSI Afterburner or HWiNFO while one of them is running. Per-game rows and times without the sensor use what these readings show at the same load.",
+  "по датчику {0:0} % времени, остальное — по его прошлым замерам": "sensor {0:0}% of the time, the rest from its past readings",
+  "по прошлым замерам датчика при загрузке {0:0} %": "from past sensor readings at {0:0}% load",
+  "Процессор по датчику: {0:0} Вт.": "CPU sensor: {0:0} W.",
+  "Процессор загружен на {0:0} %: по прошлым замерам датчика это ≈ {1:0} Вт.": "CPU load is {0:0}%: past sensor readings put that at ≈ {1:0} W.",
+  "по датчику {0:0} % времени, остальное — паспорт × загрузка": "sensor {0:0}% of the time, the rest rated power × load",
+  "Процессор — по его датчику: мощность берётся из MSI Afterburner или HWiNFO, пока один из них запущен. Замеров пока мало, поэтому в строках по играм и там, где датчика не было, — паспортная мощность {0} Вт × загрузка.": "CPU: from its sensor, via MSI Afterburner or HWiNFO while one of them is running. There are few readings yet, so per-game rows and times without the sensor use the rated {0} W × load."
+}

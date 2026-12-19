@@ -30,6 +30,10 @@ public sealed class FanMinute
     public float Watts { get; set; } = float.NaN;
     /// <summary>Средняя загрузка процессора, % (для оценки расхода электричества).</summary>
     public float Cpu { get; set; } = float.NaN;
+    /// <summary>Средняя мощность процессора, Вт: по MSI Afterburner или HWiNFO, если запущен (с 1.6.2).</summary>
+    public float CpuW { get; set; } = float.NaN;
+    /// <summary>Есть показания вентиляторов. С 1.6.2 минута пишется и без них (для «Электричества»); раздел вентиляторов берёт только такие.</summary>
+    [JsonIgnore] public bool HasFan => !float.IsNaN(Fan) || !float.IsNaN(Rpm);
 }
 
 /// <summary>
@@ -195,6 +199,8 @@ public static class FanControl
     private static int fN, rN, stopN, allN;
     private static double lSum, wSum, cSum;          // загрузка и потребление видеокарты, загрузка процессора (с 1.4.0)
     private static int lN, wN, cN;
+    private static double pSum;                      // мощность процессора по датчику (с 1.6.2)
+    private static int pN;
     private static bool gameAny;
     private static bool loaded;
 
@@ -327,8 +333,15 @@ public static class FanControl
             // Вентиляторы у драйвера, игры нет и раздел закрыт — спешить некуда: раз в 10 секунд, а спящую отдельную карту ноутбука не будим вовсе.
             bool quiet = readOnce && !Watched && applied < 0 && DateTime.Now >= testUntil && !GameHooks.InGame
                          && CurrentMode(h.Settings) == Mode.Driver && !h.Settings.GetBool(KHeld);
-            if (quiet && (Metrics.DiscreteAsleep || ++calmTicks % 5 != 0)) return;
+            if (quiet && Metrics.DiscreteAsleep)
+            {
+                // Отдельную карту ноутбука не будим, но минуту для «Электричества» записываем: без неё простой ноутбука не учитывается.
+                if (++calmTicks % 5 == 0) RecordAsleep(h);
+                return;
+            }
+            if (quiet && ++calmTicks % 5 != 0) return;
             var live = h.Live();
+            double cpuW = Afterburner.CpuPowerW();
             bool nv = Nv.Ready(out _);
 
             lock (Gate)
@@ -352,7 +365,7 @@ public static class FanControl
                 else if ((DateTime.Now - tempAt).TotalSeconds > 6) { temp = double.NaN; smooth = double.NaN; }
 
                 readOnce = true;
-                Record(live.Recording || GameHooks.InGame, live);
+                Record(live.Recording || GameHooks.InGame, live, cpuW);
 
                 if (nv && coolers > 0 && h.Admin)
                 {
@@ -570,21 +583,36 @@ public static class FanControl
     }
 
     // ================================================================== статистика
-    private static void Record(bool game, LiveData live)
+    /// <summary>Такт без опроса видеокарты (она спит): в минуту идут только процессор и признак игры.</summary>
+    private static void RecordAsleep(PanelHost h)
+    {
+        var live = h.Live();
+        double cpuW = Afterburner.CpuPowerW();
+        lock (Gate)
+            if (!shuttingDown) Record(live.Recording || GameHooks.InGame, live, cpuW, gpuAsleep: true);
+    }
+
+    private static void Record(bool game, LiveData live, double cpuW, bool gpuAsleep = false)
     {
         if (!loaded) return;
         var now = DateTime.Now;
         var thisMinute = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0);
         if (thisMinute != minute) { Flush(); minute = thisMinute; }
-        if (!double.IsNaN(temp)) { tSum += temp; tMax = Math.Max(tMax, temp); }
-        if (!double.IsNaN(level)) { fSum += level; fN++; }
-        if (!double.IsNaN(rpm)) { rSum += rpm; rN++; if (rpm < 1) stopN++; }
+        if (!gpuAsleep)
+        {
+            if (!double.IsNaN(temp)) { tSum += temp; tMax = Math.Max(tMax, temp); }
+            if (!double.IsNaN(level)) { fSum += level; fN++; }
+            if (!double.IsNaN(rpm)) { rSum += rpm; rN++; if (rpm < 1) stopN++; }
+        }
         if (live != null)
         {
-            if (live.GpuLoad is >= 0 and <= 100) { lSum += live.GpuLoad; lN++; }
-            if (live.GpuPowerW is > 0 and < 2000) { wSum += live.GpuPowerW; wN++; }
+            if (!gpuAsleep && live.GpuLoad is >= 0 and <= 100) { lSum += live.GpuLoad; lN++; }
+            if (!gpuAsleep && live.GpuPowerW is > 0 and < 2000) { wSum += live.GpuPowerW; wN++; }
+            // Отдельная карта ноутбука с переключаемой графикой спит — она почти не берёт ток, а не «неизвестно» (тогда была бы оценка 15 Вт).
+            else if (gpuAsleep && Metrics.HybridLaptop) wN++;
             if (live.CpuLoad is >= 0 and <= 100) { cSum += live.CpuLoad; cN++; }
         }
+        if (cpuW is > 0 and < 1000) { pSum += cpuW; pN++; }
         allN++;
         gameAny |= game;
         // Неделя статистики — сотни килобайт: раз в полчаса и не во время игры (при выходе сохраняется всегда).
@@ -593,7 +621,8 @@ public static class FanControl
 
     private static void Flush()
     {
-        if (minute != DateTime.MinValue && (fN > 0 || rN > 0))
+        // Минута пишется и без датчиков вентиляторов (ноутбуки, часть AMD): по ней «Электричество» знает время работы.
+        if (minute != DateTime.MinValue && (fN > 0 || rN > 0 || wN > 0 || cN > 0 || pN > 0))
         {
             minutes.Add(new FanMinute
             {
@@ -606,12 +635,13 @@ public static class FanControl
                 Load = lN > 0 ? (float)(lSum / lN) : float.NaN,
                 Watts = wN > 0 ? (float)(wSum / wN) : float.NaN,
                 Cpu = cN > 0 ? (float)(cSum / cN) : float.NaN,
+                CpuW = pN > 0 ? (float)(pSum / pN) : float.NaN,
             });
             DateTime cutoff = DateTime.Now.AddMinutes(-KeepMinutes);
             if (minutes.Count > 0 && minutes[0].T <= cutoff) minutes.RemoveAll(p => p.T <= cutoff);
         }
         tSum = fSum = rSum = tMax = 0; fN = rN = stopN = allN = 0; gameAny = false;
-        lSum = wSum = cSum = 0; lN = wN = cN = 0;
+        lSum = wSum = cSum = pSum = 0; lN = wN = cN = pN = 0;
     }
 
     private static void LoadStats()
@@ -676,7 +706,7 @@ public static class FanControl
     {
         DateTime cutoff = DateTime.Now.AddMinutes(-span);
         List<FanMinute> pick;
-        lock (Gate) pick = minutes.Where(p => p.T > cutoff && p.Game == game).ToList();
+        lock (Gate) pick = minutes.Where(p => p.T > cutoff && p.Game == game && p.HasFan).ToList();
         return Summarize(pick);
     }
 
@@ -857,7 +887,7 @@ public static class FanControl
         var h = host;
         var s = h?.Settings;
         if (s == null) return new DustView { Text = "" };
-        var mins = History();
+        var mins = History().Where(m => m.HasFan).ToList();
         DustView v;
         bool changed;
         lock (DustGate) changed = DustStep(s, mins, DateTime.Now, DustSignature(s), CurrentMode(s) == Mode.Fixed, out v);

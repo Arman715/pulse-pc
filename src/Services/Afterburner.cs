@@ -19,8 +19,8 @@ public static class Afterburner
     private const uint GpuTempId = 0x00;            // MONITORING_SOURCE_ID_GPU_TEMPERATURE
     private const uint MemTempId = 0x02;            // MONITORING_SOURCE_ID_MEMORY_TEMPERATURE (видеопамять)
 
-    /// <summary>Показания из общей памяти Afterburner: процессор, видеокарта, видеопамять (°C, NaN — нет).</summary>
-    public readonly record struct Temps(double Cpu, double Gpu, double Mem)
+    /// <summary>Показания из общей памяти Afterburner: процессор, видеокарта, видеопамять (°C) и мощность процессора (Вт); NaN — нет.</summary>
+    public readonly record struct Temps(double Cpu, double Gpu, double Mem, double CpuW = double.NaN)
     {
         public static readonly Temps None = new(double.NaN, double.NaN, double.NaN);
     }
@@ -29,6 +29,9 @@ public static class Afterburner
     private static DateTime readAt = DateTime.MinValue;
     private static Temps last = Temps.None;
     private static bool seen;
+    /// <summary>Мощность процессора из HWiNFO, когда Afterburner её не отдаёт: его память читается ради неё не чаще раза в 10 секунд.</summary>
+    private static double hwPower = double.NaN;
+    private static DateTime hwPowerAt = DateTime.MinValue;
     private static string source = "MSI Afterburner";
 
     /// <summary>Все показания разом. Общая память читается не чаще раза в секунду.</summary>
@@ -39,13 +42,16 @@ public static class Afterburner
             if ((DateTime.UtcNow - readAt).TotalSeconds < 1) return last;
             readAt = DateTime.UtcNow;
             last = Read();
-            // Afterburner температуру процессора не отдаёт — запасной источник HWiNFO (его общая память, только чтение).
+            // Afterburner температуру или мощность процессора не отдаёт — запасной источник HWiNFO (его общая память, только чтение).
             if (!double.IsNaN(last.Cpu)) source = "MSI Afterburner";
-            else
+            bool needTemp = double.IsNaN(last.Cpu);
+            if (needTemp || double.IsNaN(last.CpuW) && (DateTime.UtcNow - hwPowerAt).TotalSeconds >= 10)
             {
-                double hw = HwInfo.CpuTempC();
-                if (!double.IsNaN(hw)) { last = last with { Cpu = hw }; source = "HWiNFO"; }
+                var hw = HwInfo.Read();
+                hwPower = hw.Power; hwPowerAt = DateTime.UtcNow;
+                if (needTemp && !double.IsNaN(hw.Temp)) { last = last with { Cpu = hw.Temp }; source = "HWiNFO"; }
             }
+            if (double.IsNaN(last.CpuW)) last = last with { CpuW = hwPower };
             if (!double.IsNaN(last.Cpu)) seen = true;
             return last;
         }
@@ -53,6 +59,12 @@ public static class Afterburner
 
     /// <summary>Температура процессора, °C (NaN — Afterburner не запущен или не следит за ней).</summary>
     public static double CpuTempC() => Now().Cpu;
+
+    /// <summary>
+    /// Мощность всего процессора, Вт: «CPU power» в Afterburner (её нужно отметить в «Настройки → Мониторинг»)
+    /// или «CPU Package Power» в HWiNFO. NaN — ни один не отдаёт; тогда «Электричество» оценивает процессор по паспорту.
+    /// </summary>
+    public static double CpuPowerW() => Now().CpuW;
 
     /// <summary>
     /// Температура видеокарты по Afterburner — запасной источник, когда драйвер её не отдаёт (старые и ноутбучные карты:
@@ -112,7 +124,7 @@ public static class Afterburner
         uint count = BitConverter.ToUInt32(b.Slice(12, 4));
         uint entrySize = BitConverter.ToUInt32(b.Slice(16, 4));
         if (headerSize < 24 || entrySize < 5 * MaxPath + 16 || count > 512) return Temps.None;
-        double total = double.NaN, cores = double.NaN, gpu = double.NaN, mem = double.NaN;
+        double total = double.NaN, cores = double.NaN, gpu = double.NaN, mem = double.NaN, power = double.NaN;
         for (uint i = 0; i < count; i++)
         {
             long at = headerSize + (long)i * entrySize;
@@ -121,6 +133,12 @@ public static class Afterburner
             string name = Ascii(e[..MaxPath]);
             float data = BitConverter.ToSingle(e.Slice(5 * MaxPath, 4));
             uint id = entrySize >= 5 * MaxPath + 24 ? BitConverter.ToUInt32(e.Slice(5 * MaxPath + 20, 4)) : uint.MaxValue;
+            // Мощность — до проверки на 150: процессор под нагрузкой берёт и больше.
+            if (name.Equals("CPU power", StringComparison.OrdinalIgnoreCase))
+            {
+                if (data > 0 && data < 1000) power = data;
+                continue;
+            }
             if (float.IsNaN(data) || data <= 0 || data > 150 || data == float.MaxValue) continue;
             // У Afterburner один и тот же id (0x80) и у общей температуры, и у каждого ядра («CPU1 temperature»…) — различаем по имени.
             bool core = name.StartsWith("CPU", StringComparison.OrdinalIgnoreCase) && name.Length > 3 && char.IsDigit(name[3]);
@@ -133,7 +151,7 @@ public static class Afterburner
             else if (IsGpuName(name, "memory temperature") || name.Equals("Memory temperature", StringComparison.OrdinalIgnoreCase) || (id == MemTempId && name.EndsWith("temperature", StringComparison.OrdinalIgnoreCase)))
                 mem = double.IsNaN(mem) ? data : Math.Max(mem, data);
         }
-        return new Temps(!double.IsNaN(total) ? total : cores, gpu, mem);
+        return new Temps(!double.IsNaN(total) ? total : cores, gpu, mem, power);
     }
 
     /// <summary>«GPU temperature» или «GPU2 temperature» (у нескольких карт Afterburner нумерует их).</summary>
@@ -186,6 +204,9 @@ public static class Afterburner
         Check("видеокарта 61, видеопамять 78, процессор 55", all.Gpu == 61 && all.Mem == 78 && all.Cpu == 55);
         var two = ParseAll(Build(("GPU1 temperature", 48, GpuTempId), ("GPU2 temperature", 66, GpuTempId)));
         Check("две карты — самая горячая, видеопамяти нет", two.Gpu == 66 && double.IsNaN(two.Mem) && double.IsNaN(two.Cpu));
+        var pw = ParseAll(Build(("CPU temperature", 70, CpuTempId), ("CPU power", 212, 0x86)));
+        Check("мощность процессора 212 Вт (выше предела температуры), температура 70", pw.CpuW == 212 && pw.Cpu == 70);
+        Check("без «CPU power» — мощности нет", double.IsNaN(all.CpuW));
         Check("загрузка видеокарты температурой не считается", double.IsNaN(ParseAll(Build(("GPU usage", 40, 0x30))).Gpu));
         return (failed == 0 ? "OK" : $"FAIL {failed}") + Environment.NewLine + sb;
     }
