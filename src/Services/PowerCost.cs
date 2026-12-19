@@ -15,8 +15,12 @@ public sealed class PowerMode
     /// <summary>Загрузка процессора, %. LoadMeasured — средняя по записям; иначе принято.</summary>
     public double CpuLoad = double.NaN;
     public bool LoadMeasured;
-    /// <summary>Процессор по датчику, Вт (MSI Afterburner или HWiNFO); NaN — датчика нет, тогда оценка по паспорту и загрузке.</summary>
+    /// <summary>
+    /// Процессор с учётом датчика, Вт (MSI Afterburner или HWiNFO): минуты с датчиком — его замер, остальные — оценка по загрузке.
+    /// NaN — датчика не было ни разу, тогда всё — оценка. CpuSensorShare — доля минут с датчиком, 0..1.
+    /// </summary>
     public double CpuSensorW = double.NaN;
+    public double CpuSensorShare;
     public bool CpuMeasured => !double.IsNaN(CpuSensorW);
     public double CpuW, BaseW, LossW, MonitorW;
     /// <summary>Сколько часов в сутки компьютер в этом состоянии (NaN — неизвестно).</summary>
@@ -67,12 +71,13 @@ public sealed class PowerReport
     public int Tdp = PowerCost.DefaultTdp;
     public bool TdpKnown;
     /// <summary>
-    /// Паспортная мощность, уточнённая по датчику процессора в играх: сколько ватт он на деле берёт на 100 % загрузки.
-    /// Нужна там, где датчика нет: строки по играм (у сессий только загрузка) и «Сейчас», если Afterburner закрыли. NaN — не уточнялась.
+    /// Оценка процессора без датчика: Вт = CpuFloorW + CpuWPerLoad × загрузка (%). Без замеров — паспорт × загрузка (постоянной части нет);
+    /// с замерами датчика (CpuCalibrated) — прямая по ним. Нужна там, где датчика нет: строки по играм (у сессий только загрузка),
+    /// минуты без Afterburner и HWiNFO, «Сейчас», если их закрыли.
     /// </summary>
-    public double CalibratedTdp = double.NaN;
-    /// <summary>Мощность процессора на 100 % загрузки для оценки: уточнённая, если есть, иначе паспортная.</summary>
-    public double CpuTdp => double.IsNaN(CalibratedTdp) ? Tdp : CalibratedTdp;
+    public double CpuFloorW, CpuWPerLoad = PowerCost.DefaultTdp / 100.0;
+    public bool CpuCalibrated;
+    public double CpuEstimate(double load) => CpuFloorW + CpuWPerLoad * Math.Clamp(double.IsNaN(load) ? 0 : load, 0, 100);
     /// <summary>Мощность блока питания, Вт (0 — не указана или ноутбук: тогда потери около 10 %).</summary>
     public int PsuW;
     /// <summary>Тариф, ₽ за кВт·ч (NaN, если не задан). При зонах это основная цена: она действует в часы, не занятые зонами.</summary>
@@ -353,9 +358,9 @@ public static class PowerCost
     // ================================================================== расчёт
     /// <summary>Заполнить части расхода: процессор по TDP и загрузке, постоянная часть, потери блока питания, монитор.</summary>
     /// <summary>Процессор по датчику, если он есть; потери блока питания — по его КПД при этой нагрузке, если мощность блока указана.</summary>
-    public static void Finish(PowerMode p, double tdp, double monitorW, int psuW = 0)
+    public static void Finish(PowerMode p, double floorW, double wPerLoad, double monitorW, int psuW = 0)
     {
-        p.CpuW = p.CpuMeasured ? p.CpuSensorW : tdp * Math.Clamp(double.IsNaN(p.CpuLoad) ? 0 : p.CpuLoad, 0, 100) / 100;
+        p.CpuW = p.CpuMeasured ? p.CpuSensorW : floorW + wPerLoad * Math.Clamp(double.IsNaN(p.CpuLoad) ? 0 : p.CpuLoad, 0, 100);
         p.BaseW = BaseNow;
         p.LossW = double.IsNaN(p.GpuW) ? double.NaN : p.DcW * LossFactor(p.DcW, psuW);
         p.MonitorW = Math.Max(0, monitorW);
@@ -406,6 +411,7 @@ public static class PowerCost
             Zones = zones?.ToList() ?? new(),
         };
         r.Tdp = CpuTdp(cpuName, out r.TdpKnown);
+        r.CpuWPerLoad = r.Tdp / 100.0;
 
         var mins = (minutes ?? Array.Empty<FanMinute>()).Where(m => m.T > now.AddDays(-UsageDays) && m.T <= now).ToList();
         var recent = (sessions ?? Array.Empty<GameSession>()).Where(s => s.End > now.AddDays(-GameDays) && s.End > s.Start).ToList();
@@ -443,15 +449,13 @@ public static class PowerCost
         r.Idle.LoadMeasured = !double.IsNaN(r.Idle.CpuLoad);
         if (!r.Idle.LoadMeasured) r.Idle.CpuLoad = IdleCpuGuess;
 
-        // ---- процессор по датчику (Afterburner или HWiNFO): там, где он был запущен, вместо оценки
-        r.Game.CpuSensorW = Avg(mins.Where(m => m.Game).Select(m => m.CpuW));
-        r.Idle.CpuSensorW = Avg(mins.Where(m => !m.Game).Select(m => m.CpuW));
-        var sensed = mins.Where(m => m.Game && !float.IsNaN(m.CpuW) && m.Cpu > 0).ToList();
-        if (sensed.Count >= CalibrateMinutes)
-            r.CalibratedTdp = Math.Clamp(sensed.Sum(m => (double)m.CpuW) / sensed.Sum(m => (double)m.Cpu) * 100, 5, 500);
+        // ---- процессор: по замерам датчика (Afterburner или HWiNFO) — оценка без него, затем каждая минута — замер или эта оценка
+        Calibrate(r, mins);
+        Blend(r.Game, mins.Where(m => m.Game), r);
+        Blend(r.Idle, mins.Where(m => !m.Game), r);
 
-        Finish(r.Game, r.Tdp, monitorW, r.PsuW);
-        Finish(r.Idle, r.Tdp, monitorW, r.PsuW);
+        Finish(r.Game, r.CpuFloorW, r.CpuWPerLoad, monitorW, r.PsuW);
+        Finish(r.Idle, r.CpuFloorW, r.CpuWPerLoad, monitorW, r.PsuW);
 
         // ---- цена: по тем же минутам, по которым посчитано время работы, каждая минута по цене своей зоны
         var time = mins.Count > 0 ? mins.Select(m => (m.T, W: 1.0, m.Game)).ToList() : SessionMinutes(week).Select(x => (x.T, x.W, Game: true)).ToList();
@@ -475,13 +479,49 @@ public static class PowerCost
                 CpuLoad = Weighted(g.Where(s => s.AvgCpu > 0).Select(s => (s.AvgCpu, s.Duration.TotalSeconds))),
             };
             var p = new PowerMode { GpuW = c.GpuW, CpuLoad = double.IsNaN(c.CpuLoad) ? GameCpuGuess : c.CpuLoad };
-            Finish(p, r.CpuTdp, monitorW, r.PsuW);
+            Finish(p, r.CpuFloorW, r.CpuWPerLoad, monitorW, r.PsuW);
             c.TotalW = p.TotalW;
             c.Price = AvgPrice(r, SessionMinutes(g));
             r.Games.Add(c);
         }
         r.Games = r.Games.OrderByDescending(c => c.Hours).ToList();
         return r;
+    }
+
+    /// <summary>
+    /// Прямая «ватты процессора от загрузки» по минутам с датчиком: у процессора есть постоянная часть, поэтому не просто
+    /// ватты / загрузку. Загрузка почти не менялась (разброс меньше 5 %) — прямую не построить, тогда пропорционально.
+    /// </summary>
+    private static void Calibrate(PowerReport r, IEnumerable<FanMinute> mins)
+    {
+        double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+        foreach (var m in mins)
+        {
+            if (float.IsNaN(m.CpuW) || float.IsNaN(m.Cpu)) continue;
+            n++; sx += m.Cpu; sy += m.CpuW; sxx += (double)m.Cpu * m.Cpu; sxy += (double)m.Cpu * m.CpuW;
+        }
+        if (n < CalibrateMinutes) return;
+        double mx = sx / n, my = sy / n, varX = sxx / n - mx * mx;
+        double b = varX >= 25 ? (sxy / n - mx * my) / varX : double.NaN, a = my - b * mx;
+        if (!(b > 0) || a < 0) { a = 0; b = mx > 0 ? my / mx : double.NaN; }
+        if (!(b > 0)) return;
+        r.CpuFloorW = Math.Min(a, 150);
+        r.CpuWPerLoad = Math.Clamp(b, 0.05, 5);
+        r.CpuCalibrated = true;
+    }
+
+    /// <summary>Процессор в режиме: минута с датчиком — его замер, без датчика — оценка по её загрузке. Датчика не было — не трогаем.</summary>
+    private static void Blend(PowerMode p, IEnumerable<FanMinute> mins, PowerReport r)
+    {
+        double sum = 0; int n = 0, sensed = 0;
+        foreach (var m in mins)
+        {
+            if (!float.IsNaN(m.CpuW)) { sum += m.CpuW; n++; sensed++; }
+            else if (!float.IsNaN(m.Cpu)) { sum += r.CpuEstimate(m.Cpu); n++; }
+        }
+        if (sensed == 0) return;
+        p.CpuSensorW = sum / n;
+        p.CpuSensorShare = (double)sensed / n;
     }
 
     /// <summary>Минуты сессий: начало минуты и её доля (последняя бывает неполной).</summary>
@@ -517,7 +557,7 @@ public static class PowerCost
     }
 
     /// <summary>Сейчас: видеокарта по датчику, процессор — по своему датчику (cpuW), иначе оценка по загрузке.</summary>
-    public static PowerMode Now(LiveData live, double tdp, double monitorW, int psuW = 0, double cpuW = double.NaN)
+    public static PowerMode Now(LiveData live, double floorW, double wPerLoad, double monitorW, int psuW = 0, double cpuW = double.NaN)
     {
         var p = new PowerMode
         {
@@ -525,9 +565,10 @@ public static class PowerCost
             CpuLoad = live?.CpuLoad ?? double.NaN,
             CpuSensorW = cpuW is > 0 and < 1000 ? cpuW : double.NaN,
         };
+        p.CpuSensorShare = p.CpuMeasured ? 1 : 0;
         p.GpuMeasured = !double.IsNaN(p.GpuW);
         p.LoadMeasured = !double.IsNaN(p.CpuLoad);
-        Finish(p, tdp, monitorW, psuW);
+        Finish(p, floorW, wPerLoad, monitorW, psuW);
         return p;
     }
 
@@ -601,12 +642,19 @@ public static class PowerCost
                        "Intel(R) Core(TM) i5-12400F", 6, 0, now);
         // Игра: (150 + 80 + 50) × 1,1 = 308 Вт; простой: (15 + 20 + 50) × 1,1 = 93,5 Вт.
         Check("датчик процессора: в игре 308 Вт, без игр 93,5 Вт", rc.Game.CpuMeasured && Math.Abs(rc.Game.TotalW - 308) < 0.01 && Math.Abs(rc.Idle.TotalW - 93.5) < 0.01);
-        // 80 Вт на 50 % — 160 Вт на 100 %: сессия с загрузкой 60 % — 96 Вт процессора, (150 + 96 + 50) × 1,1 = 325,6 Вт.
-        Check("датчик процессора уточняет паспорт: 160 Вт вместо 65, по игре 325,6 Вт",
-            Math.Abs(rc.CalibratedTdp - 160) < 0.01 && Math.Abs(rc.Games[0].TotalW - 325.6) < 0.01);
-        Check("датчика нет — паспорт не уточняется", double.IsNaN(r.CalibratedTdp) && r.CpuTdp == 65 && !r.Game.CpuMeasured);
+        // Прямая через (10 %, 20 Вт) и (50 %, 80 Вт): 5 Вт + 1,5 Вт на процент. Сессия с загрузкой 60 % — 95 Вт, (150 + 95 + 50) × 1,1 = 324,5 Вт.
+        Check("датчик процессора: прямая 5 Вт + 1,5 Вт × загрузка, по игре 324,5 Вт",
+            rc.CpuCalibrated && Math.Abs(rc.CpuFloorW - 5) < 1e-6 && Math.Abs(rc.CpuWPerLoad - 1.5) < 1e-6 && Math.Abs(rc.Games[0].TotalW - 324.5) < 0.01);
+        Check("датчика нет — паспорт × загрузка без постоянной части", !r.CpuCalibrated && r.CpuFloorW == 0 && r.CpuWPerLoad == 0.65 && !r.Game.CpuMeasured);
+        // HWiNFO открыли на 10 минут теста (не игра, загрузка 100 %, 150 Вт): остальные 710 минут простоя — по оценке, а не по 150 Вт.
+        var bench = mins.Select((m, k) => k < 10 ? new FanMinute { T = m.T, Watts = m.Watts, Cpu = 100, CpuW = 150 } : m).ToList();
+        var rb = Build(bench, Array.Empty<GameSession>(), "Intel(R) Core(TM) i5-12400F", 6, 0, now);
+        // Загрузка одна (100 %) — пропорционально: 1,5 Вт на процент; простой: (10 × 150 + 710 × 15) / 720 = 16,875 Вт.
+        Check("датчик был 10 минут из 720 — простой 16,9 Вт, а не 150",
+            Math.Abs(rb.Idle.CpuW - 16.875) < 1e-6 && Math.Abs(rb.Idle.CpuSensorShare - 10 / 720.0) < 1e-9);
+        var nowLive = new LiveData { GpuPowerW = 100, CpuLoad = 30 };
         Check("сейчас: процессор по датчику 42 Вт, без датчика — 65 Вт × 30 %",
-            Now(new LiveData { GpuPowerW = 100, CpuLoad = 30 }, 65, 0, 0, 42).CpuW == 42 && Math.Abs(Now(new LiveData { GpuPowerW = 100, CpuLoad = 30 }, 65, 0).CpuW - 19.5) < 1e-9);
+            Now(nowLive, 0, 0.65, 0, 0, 42).CpuW == 42 && Math.Abs(Now(nowLive, 0, 0.65, 0).CpuW - 19.5) < 1e-9);
 
         // КПД блока питания 750 Вт: 10 % нагрузки — 82 %, 50 % — 90 %, 15 % — посередине (84,5 %); мощность не указана — 10 % потерь.
         Check("блок питания: потери по КПД при 75, 375 и 112,5 Вт из 750, без мощности — 10 %",

@@ -29,6 +29,9 @@ public static class Afterburner
     private static DateTime readAt = DateTime.MinValue;
     private static Temps last = Temps.None;
     private static bool seen;
+    /// <summary>Мощность процессора из HWiNFO, когда Afterburner её не отдаёт: его память читается ради неё не чаще раза в 10 секунд.</summary>
+    private static double hwPower = double.NaN;
+    private static DateTime hwPowerAt = DateTime.MinValue;
     private static string source = "MSI Afterburner";
 
     /// <summary>Все показания разом. Общая память читается не чаще раза в секунду.</summary>
@@ -41,12 +44,14 @@ public static class Afterburner
             last = Read();
             // Afterburner температуру или мощность процессора не отдаёт — запасной источник HWiNFO (его общая память, только чтение).
             if (!double.IsNaN(last.Cpu)) source = "MSI Afterburner";
-            if (double.IsNaN(last.Cpu) || double.IsNaN(last.CpuW))
+            bool needTemp = double.IsNaN(last.Cpu);
+            if (needTemp || double.IsNaN(last.CpuW) && (DateTime.UtcNow - hwPowerAt).TotalSeconds >= 10)
             {
                 var hw = HwInfo.Read();
-                if (double.IsNaN(last.Cpu) && !double.IsNaN(hw.Temp)) { last = last with { Cpu = hw.Temp }; source = "HWiNFO"; }
-                if (double.IsNaN(last.CpuW)) last = last with { CpuW = hw.Power };
+                hwPower = hw.Power; hwPowerAt = DateTime.UtcNow;
+                if (needTemp && !double.IsNaN(hw.Temp)) { last = last with { Cpu = hw.Temp }; source = "HWiNFO"; }
             }
+            if (double.IsNaN(last.CpuW)) last = last with { CpuW = hwPower };
             if (!double.IsNaN(last.Cpu)) seen = true;
             return last;
         }

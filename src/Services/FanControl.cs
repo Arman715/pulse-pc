@@ -32,6 +32,8 @@ public sealed class FanMinute
     public float Cpu { get; set; } = float.NaN;
     /// <summary>Средняя мощность процессора, Вт: по MSI Afterburner или HWiNFO, если запущен (с 1.6.2).</summary>
     public float CpuW { get; set; } = float.NaN;
+    /// <summary>Есть показания вентиляторов. С 1.6.2 минута пишется и без них (для «Электричества»); раздел вентиляторов берёт только такие.</summary>
+    [JsonIgnore] public bool HasFan => !float.IsNaN(Fan) || !float.IsNaN(Rpm);
 }
 
 /// <summary>
@@ -606,6 +608,8 @@ public static class FanControl
         {
             if (!gpuAsleep && live.GpuLoad is >= 0 and <= 100) { lSum += live.GpuLoad; lN++; }
             if (!gpuAsleep && live.GpuPowerW is > 0 and < 2000) { wSum += live.GpuPowerW; wN++; }
+            // Отдельная карта ноутбука с переключаемой графикой спит — она почти не берёт ток, а не «неизвестно» (тогда была бы оценка 15 Вт).
+            else if (gpuAsleep && Metrics.HybridLaptop) wN++;
             if (live.CpuLoad is >= 0 and <= 100) { cSum += live.CpuLoad; cN++; }
         }
         if (cpuW is > 0 and < 1000) { pSum += cpuW; pN++; }
@@ -702,7 +706,7 @@ public static class FanControl
     {
         DateTime cutoff = DateTime.Now.AddMinutes(-span);
         List<FanMinute> pick;
-        lock (Gate) pick = minutes.Where(p => p.T > cutoff && p.Game == game).ToList();
+        lock (Gate) pick = minutes.Where(p => p.T > cutoff && p.Game == game && p.HasFan).ToList();
         return Summarize(pick);
     }
 
@@ -883,7 +887,7 @@ public static class FanControl
         var h = host;
         var s = h?.Settings;
         if (s == null) return new DustView { Text = "" };
-        var mins = History();
+        var mins = History().Where(m => m.HasFan).ToList();
         DustView v;
         bool changed;
         lock (DustGate) changed = DustStep(s, mins, DateTime.Now, DustSignature(s), CurrentMode(s) == Mode.Fixed, out v);
